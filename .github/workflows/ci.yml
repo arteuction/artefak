@@ -375,6 +375,9 @@ jobs:
         run: npm run typecheck
 
       - name: Vitest
+        # laravel-vite-plugin refuses the dev server that Vitest starts when CI is set
+        env:
+          LARAVEL_BYPASS_ENV_CHECK: '1'
         run: npm test
 
       - name: Vite production build
