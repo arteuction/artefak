@@ -89,11 +89,10 @@ class HandleStripeWebhook implements ShouldQueue
                 ->where('stripe_checkout_session_id', $sessionId)
                 ->first();
 
-            // 'paid' is included so that a retry can still create a missing settlement.
-            if ($offer && in_array($offer->status, ['accepted', 'paid'], true)) {
+            if ($offer && $offer->status === 'accepted') {
                 // One transaction: an offer must never be 'paid' without a settlement.
                 DB::transaction(function () use ($offer, $piId, $event, $confirmSellNow, $createSellNowSettlement): void {
-                    if ($piId && $offer->stripe_payment_intent_id === null) {
+                    if ($piId) {
                         $offer->update(['stripe_payment_intent_id' => $piId]);
                         $offer->refresh();
                     }

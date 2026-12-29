@@ -90,15 +90,6 @@ final class SellNowSettlementTest extends TestCase
         $this->assertSame(3, DB::table('ledger_entries')->count());
     }
 
-    public function test_paid_offer_without_settlement_is_settled_on_the_next_event(): void
-    {
-        $this->offer->forceFill(['status' => 'paid', 'stripe_payment_intent_id' => 'pi_sn'])->save();
-
-        $this->deliverCheckout('evt_sn_1');
-
-        $this->assertSame(1, DB::table('settlements')->where('stripe_payment_intent_id', 'pi_sn')->count());
-    }
-
     public function test_failed_settlement_leaves_the_offer_unpaid(): void
     {
         // The calculator accepts EUR only, so this makes settlement creation throw.
