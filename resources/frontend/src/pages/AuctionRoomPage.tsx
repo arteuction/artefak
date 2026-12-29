@@ -1,9 +1,9 @@
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
-import { echo } from '@/lib/echo';
-import { useAuth } from '@/context/AuthContext';
+import { onBidPlaced, onLotClosed, onRealtimeStatus, subscribeLot, unsubscribeLot } from '@/lib/echo';
+import type { BidPlacedEvent, LotClosedEvent, RealtimeStatus } from '@/lib/echo';
 import type { Auction, ArtLot } from '@/lib/api';
 import { Badge, Spinner } from '@/components/ui';
 import { useDocTitle } from '@/lib/useDocTitle';
@@ -11,32 +11,10 @@ import AuctionTimer from '@/components/AuctionTimer';
 import BidControl from '@/components/BidControl';
 import type { BidResult, OutbidEvent as BidControlOutbidEvent } from '@/components/BidControl';
 
-type BidEvent = {
-    bidId: number;
-    auctionItemId: number;
-    amountCents: number;
-    currency: string;
-    nextBidCents: number;
-    bidderId?: number;
-};
-
-type OutbidEvent = {
-    auctionItemId: number;
-    previousBidCents: number;
-    newLeadingBidCents: number;
-    currency: string;
-};
-
-type ItemStatusEvent = {
-    auctionItemId: number;
-    newStatus: string;
-    hammerPriceCents: number | null;
-    currency: string | null;
-};
+/** Events can be missed, so a live auction is also re-read from the API. */
+const RECONCILE_MS = 15_000;
 
 type AuctionWithItems = Auction & { items?: ArtLot[] };
-
-type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 
 function formatEur(cents: number, currency = 'EUR'): string {
     return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
@@ -44,15 +22,15 @@ function formatEur(cents: number, currency = 'EUR'): string {
 
 export default function AuctionRoomPage() {
     const { id } = useParams<{ id: string }>();
-    const { user } = useAuth();
     const queryClient = useQueryClient();
-    const [liveBids, setLiveBids] = useState<Record<number, BidEvent>>({});
-    const [recentBids, setRecentBids] = useState<BidEvent[]>([]);
+    const [liveBids, setLiveBids] = useState<Record<number, BidPlacedEvent>>({});
+    const [recentBids, setRecentBids] = useState<BidPlacedEvent[]>([]);
     const [outbidByLot, setOutbidByLot] = useState<Record<number, BidControlOutbidEvent>>({});
-    const [closedLots, setClosedLots] = useState<Record<number, ItemStatusEvent>>({});
-    const [connStatus, setConnStatus] = useState<ConnectionStatus>('connecting');
-    const channelRef = useRef<ReturnType<typeof echo.channel> | null>(null);
-    const privateChannelRef = useRef<ReturnType<typeof echo.private> | null>(null);
+    const [closedLots, setClosedLots] = useState<Record<number, LotClosedEvent>>({});
+    const [connStatus, setConnStatus] = useState<RealtimeStatus>('connecting');
+    // Highest bid of ours the server accepted, per lot, and lots with a bid in flight.
+    const [myBids, setMyBids] = useState<Record<number, number>>({});
+    const [pendingLots, setPendingLots] = useState<Record<number, boolean>>({});
 
     const { data: auction, isLoading } = useQuery({
         queryKey: ['auction', id],
@@ -61,91 +39,73 @@ export default function AuctionRoomPage() {
             return res.data;
         },
         enabled: !!id,
+        refetchInterval: (query) => (query.state.data?.status === 'live' ? RECONCILE_MS : false),
     });
 
     useDocTitle(auction?.title ?? null);
 
-    // Subscribe to real-time events via Reverb
+    const lotKey = (auction?.items ?? []).map((lot) => lot.id).join(',');
+
+    // Live updates from the NestJS bid gateway, one room per lot
     useEffect(() => {
-        if (!id) return;
+        if (!lotKey) return;
+        const lotIds = lotKey.split(',').map(Number);
+        const refetch = () => void queryClient.invalidateQueries({ queryKey: ['auction', id] });
 
-        const channel = echo.channel(`auction.${id}`);
-        channelRef.current = channel;
-        setConnStatus('connecting');
-
-        channel
-            .subscribed(() => setConnStatus('connected'))
-            .error(() => {
-                setConnStatus('disconnected');
-                // Attempt reconnect after 3s
-                setTimeout(() => {
-                    echo.leave(`auction.${id}`);
-                    channelRef.current = null;
-                    setConnStatus('connecting');
-                    const retry = echo.channel(`auction.${id}`);
-                    channelRef.current = retry;
-                    retry
-                        .subscribed(() => setConnStatus('connected'))
-                        .error(() => setConnStatus('disconnected'))
-                        .listen('.bid.placed', (e: BidEvent) => {
-                            setLiveBids((prev) => ({ ...prev, [e.auctionItemId]: e }));
-                            setRecentBids((prev) => [e, ...prev].slice(0, 20));
-                            void queryClient.invalidateQueries({ queryKey: ['auction', id] });
-                        })
-                        .listen('.auction-item.status-changed', (e: ItemStatusEvent) => {
-                            setClosedLots((prev) => ({ ...prev, [e.auctionItemId]: e }));
-                            void queryClient.invalidateQueries({ queryKey: ['auction', id] });
-                        });
-                }, 3_000);
-            })
-            .listen('.bid.placed', (e: BidEvent) => {
-                setLiveBids((prev) => ({ ...prev, [e.auctionItemId]: e }));
+        const cleanups = lotIds.flatMap((lotId) => [
+            onBidPlaced(lotId, (e) => {
+                setLiveBids((prev) => ({ ...prev, [lotId]: e }));
                 setRecentBids((prev) => [e, ...prev].slice(0, 20));
-                void queryClient.invalidateQueries({ queryKey: ['auction', id] });
-            })
-            .listen('.auction-item.status-changed', (e: ItemStatusEvent) => {
-                setClosedLots((prev) => ({ ...prev, [e.auctionItemId]: e }));
-                void queryClient.invalidateQueries({ queryKey: ['auction', id] });
-            });
+                refetch();
+            }),
+            onLotClosed(lotId, (e) => {
+                setClosedLots((prev) => ({ ...prev, [lotId]: e }));
+                refetch();
+            }),
+        ]);
+
+        let dropped = false;
+        cleanups.push(
+            onRealtimeStatus((next) => {
+                setConnStatus(next);
+                if (next === 'disconnected') dropped = true;
+                if (next === 'connected' && dropped) {
+                    dropped = false;
+                    refetch(); // recover whatever was missed while offline
+                }
+            }),
+        );
+        lotIds.forEach(subscribeLot);
 
         return () => {
-            channel.stopListening('.bid.placed');
-            channel.stopListening('.auction-item.status-changed');
-            echo.leave(`auction.${id}`);
-            channelRef.current = null;
+            cleanups.forEach((cleanup) => cleanup());
+            lotIds.forEach(unsubscribeLot);
         };
-    }, [id, queryClient]);
+    }, [id, lotKey, queryClient]);
 
-    // Private outbid notifications for the authenticated bidder
+    // The gateway sends no outbid event and hides bidder identity, so compare our
+    // last accepted bid with the leading one. Skipped while a bid is in flight:
+    // its own broadcast can arrive before the HTTP response.
     useEffect(() => {
-        if (!user?.id) return;
-
-        const ch = echo.private(`bidder.${user.id}`);
-        privateChannelRef.current = ch;
-
-        ch.listen('.bid.outbid', (e: OutbidEvent) => {
-            setOutbidByLot((prev) => ({
-                ...prev,
-                [e.auctionItemId]: {
-                    auctionItemId: e.auctionItemId,
-                    newLeadingBidCents: e.newLeadingBidCents,
-                    currency: e.currency,
-                },
-            }));
-            void queryClient.invalidateQueries({ queryKey: ['auction', id] });
+        setOutbidByLot((prev) => {
+            const next: Record<number, BidControlOutbidEvent> = {};
+            for (const lot of auction?.items ?? []) {
+                const mine = myBids[lot.id];
+                const leading = Math.max(lot.current_bid_cents ?? 0, liveBids[lot.id]?.amount_cents ?? 0);
+                if (mine === undefined || pendingLots[lot.id] || leading <= mine) continue;
+                // BidControl reacts to identity, so keep the object while nothing changed.
+                next[lot.id] = prev[lot.id]?.newLeadingBidCents === leading
+                    ? prev[lot.id]
+                    : { auctionItemId: lot.id, newLeadingBidCents: leading, currency: lot.currency };
+            }
+            return next;
         });
-
-        return () => {
-            ch.stopListening('.bid.outbid');
-            echo.leave(`bidder.${user.id}`);
-            privateChannelRef.current = null;
-        };
-    }, [user?.id, id, queryClient]);
+    }, [auction, liveBids, myBids, pendingLots]);
 
     const bidMutation = useMutation({
         mutationFn: async ({ lotId, amountCents }: { lotId: number; amountCents: number }) => {
             const res = await api.post(`/auctions/${id}/items/${lotId}/bids`, { amount_cents: amountCents });
-            return res.data as { id: number; amount_cents: number };
+            return res.data as { bid_id: string; amount_cents: string };
         },
         onSuccess: () => {
             void queryClient.invalidateQueries({ queryKey: ['auction', id] });
@@ -155,9 +115,12 @@ export default function AuctionRoomPage() {
     const handleBid = useCallback(
         (lotId: number) =>
             async (amountCents: number): Promise<BidResult> => {
+                setPendingLots((prev) => ({ ...prev, [lotId]: true }));
                 try {
                     const data = await bidMutation.mutateAsync({ lotId, amountCents });
-                    return { status: 'accepted', amountCents: data.amount_cents ?? amountCents };
+                    const accepted = Number(data.amount_cents);
+                    setMyBids((prev) => ({ ...prev, [lotId]: accepted }));
+                    return { status: 'accepted', amountCents: accepted };
                 } catch (err: unknown) {
                     const status = (err as { response?: { status?: number } })?.response?.status;
                     if (status === 402) return { status: 'reauthorization_required' };
@@ -165,6 +128,8 @@ export default function AuctionRoomPage() {
                         (err as { response?: { data?: { message?: string } } })?.response?.data?.message
                         ?? 'Bid failed. Please check the amount and try again.';
                     return { status: 'rejected', message };
+                } finally {
+                    setPendingLots((prev) => ({ ...prev, [lotId]: false }));
                 }
             },
         [id, bidMutation],
@@ -248,10 +213,13 @@ export default function AuctionRoomPage() {
                     {(auction.items ?? []).map((lot) => {
                         const live = liveBids[lot.id];
                         const closed = closedLots[lot.id];
-                        const effectiveStatus = closed?.newStatus ?? lot.status;
-                        const currentBidCents = closed?.hammerPriceCents ?? live?.amountCents ?? lot.current_bid_cents;
-                        const minNextCents = live?.nextBidCents
-                            ?? (currentBidCents ? currentBidCents + 1 : lot.starting_bid_cents ?? 0);
+                        // The API wins once it reports a final status; the event covers the gap before.
+                        const effectiveStatus = closed && lot.status === 'active'
+                            ? (closed.winning_bid_cents !== null ? 'sold' : 'unsold')
+                            : lot.status;
+                        const currentBidCents = closed?.winning_bid_cents
+                            ?? (Math.max(lot.current_bid_cents ?? 0, live?.amount_cents ?? 0) || null);
+                        const minNextCents = currentBidCents ? currentBidCents + 1 : lot.starting_bid_cents ?? 0;
 
                         const lotOutbidEvent = outbidByLot[lot.id] ?? null;
 
@@ -314,9 +282,9 @@ export default function AuctionRoomPage() {
                             key={`${bid.bidId}-${i}`}
                             className="flex justify-between items-center text-xs border-b border-[var(--color-border)] pb-2"
                         >
-                            <span className="text-[var(--color-text-muted)]">Lot #{bid.auctionItemId}</span>
+                            <span className="text-[var(--color-text-muted)]">Lot #{bid.lotId}</span>
                             <span className="font-medium text-[var(--color-text)]">
-                                {formatEur(bid.amountCents, bid.currency)}
+                                {formatEur(bid.amount_cents, bid.currency)}
                             </span>
                         </div>
                     ))}
