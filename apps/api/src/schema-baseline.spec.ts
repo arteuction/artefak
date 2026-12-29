@@ -75,7 +75,7 @@ describeWithDb('Schema baseline — Prisma schema parity with live DB', () => {
       { cwd, env: { ...process.env }, encoding: 'utf8' },
     ).trim();
     // Empty output = schema matches DB
-    expect(result).toBe('');
+    expect(result.replace('-- This is an empty migration.', '')).toBe('');
   });
 
   // ── SB2-SB6: critical financial table column presence ─────────────────────

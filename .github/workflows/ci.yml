@@ -374,6 +374,9 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
+      - name: Vitest
+        run: npm test
+
       - name: Vite production build
         run: npm run build
 
@@ -406,3 +409,79 @@ jobs:
 
       - name: Vite production build
         run: npm run build
+
+  # Job 6: NestJS API, including the suites that need a real MariaDB.
+  # Laravel owns the schema, so its migrations run before the Prisma one.
+  api:
+    name: apps/api - tests on MariaDB 11
+    runs-on: ubuntu-latest
+
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: arteuction_test
+          MARIADB_USER: arteuction_test
+          MARIADB_PASSWORD: arteuction_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=3s
+          --health-timeout=5s
+          --health-retries=20
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+
+      - name: Setup PHP 8.5
+        uses: shivammathur/setup-php@7c071dfe9dc99bdf297fa79cb49ea005b9fcadbc  # v2.37.1 (fixes CVE-2026-46420)
+        with:
+          php-version: '8.5'
+          extensions: mbstring, xml, curl, gd, zip, bcmath, intl, pdo_mysql, mysqli, pcntl
+          coverage: none
+          tools: composer:v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: apps/api/package-lock.json
+
+      - name: Cache Composer packages
+        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772146be0bf  # v4.2.2
+        with:
+          path: ~/.composer/cache/files
+          key: composer-php85-api-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-php85-
+
+      - name: composer install
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Laravel migrations
+        run: |
+          cp .env.testing.example .env.testing
+          php artisan key:generate --env=testing
+          php artisan migrate --force --env=testing
+
+      - name: npm ci
+        working-directory: apps/api
+        run: npm ci --legacy-peer-deps
+
+      - name: Prisma migration and client
+        working-directory: apps/api
+        env:
+          DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+        run: |
+          npx prisma migrate resolve --applied 0_laravel_baseline
+          npx prisma migrate deploy
+          npx prisma generate
+
+      - name: Jest
+        working-directory: apps/api
+        env:
+          DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+          NODE_OPTIONS: --experimental-vm-modules
+        run: npx jest --no-coverage

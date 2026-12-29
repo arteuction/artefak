@@ -34,6 +34,8 @@ model User {
   book_entitlements                                           book_entitlements[]
   book_files                                                  book_files[]
   book_purchases                                              book_purchases[]
+  book_reviews_book_reviews_approved_byTousers                book_reviews[]            @relation("book_reviews_approved_byTousers")
+  book_reviews_book_reviews_user_idTousers                    book_reviews[]            @relation("book_reviews_user_idTousers")
   ownedBooks                                                  Book[]                    @relation("BookOwner")
   books_books_reviewed_byTousers                              Book[]                    @relation("books_reviewed_byTousers")
   collections                                                 collections[]
@@ -60,43 +62,51 @@ model User {
 }
 
 model Book {
-  id                             BigInt              @id @default(autoincrement()) @db.UnsignedBigInt
-  owner_id                       BigInt              @db.UnsignedBigInt
-  title                          String              @db.VarChar(255)
-  slug                           String              @unique(map: "books_slug_unique") @db.VarChar(255)
-  description                    String?             @db.Text
-  short_description              String?             @db.Text
-  isbn                           String?             @db.VarChar(20)
-  publisher                      String?             @db.VarChar(200)
-  language                       String?             @db.VarChar(10)
-  edition                        String?             @db.VarChar(50)
-  page_count                     Int?                @db.UnsignedSmallInt
-  publication_year               Int?                @db.Year
-  country_origin                 String?             @db.VarChar(60)
-  price_cents                    Int                 @default(0) @db.UnsignedInt
-  currency                       String              @default("EUR") @db.Char(3)
-  is_free                        Boolean             @default(false)
-  preview_pages                  Int                 @default(0) @db.UnsignedSmallInt
-  status                         books_status        @default(draft)
-  reviewed_by                    BigInt?             @db.UnsignedBigInt
-  reviewed_at                    DateTime?           @db.Timestamp(0)
-  review_note                    String?             @db.Text
-  is_featured                    Boolean             @default(false)
-  current_file_version           BigInt?             @db.UnsignedBigInt
-  created_at                     DateTime?           @db.Timestamp(0)
-  updated_at                     DateTime?           @updatedAt @db.Timestamp(0)
-  deleted_at                     DateTime?           @db.Timestamp(0)
+  id                             BigInt               @id @default(autoincrement()) @db.UnsignedBigInt
+  owner_id                       BigInt               @db.UnsignedBigInt
+  title                          String               @db.VarChar(255)
+  slug                           String               @unique(map: "books_slug_unique") @db.VarChar(255)
+  description                    String?              @db.Text
+  short_description              String?              @db.Text
+  isbn                           String?              @db.VarChar(20)
+  publisher                      String?              @db.VarChar(200)
+  language                       String?              @db.VarChar(10)
+  edition                        String?              @db.VarChar(50)
+  page_count                     Int?                 @db.UnsignedSmallInt
+  publication_year               Int?                 @db.Year
+  country_origin                 String?              @db.VarChar(60)
+  price_cents                    Int                  @default(0) @db.UnsignedInt
+  currency                       String               @default("EUR") @db.Char(3)
+  is_free                        Boolean              @default(false)
+  preview_pages                  Int                  @default(0) @db.UnsignedSmallInt
+  external_url                   String?              @db.VarChar(500)
+  embed_code                     String?              @db.Text
+  access_password                String?              @db.VarChar(255)
+  status                         books_status         @default(draft)
+  reviewed_by                    BigInt?              @db.UnsignedBigInt
+  reviewed_at                    DateTime?            @db.Timestamp(0)
+  review_note                    String?              @db.Text
+  is_featured                    Boolean              @default(false)
+  avg_rating                     Decimal?             @db.Decimal(3, 2)
+  review_count                   Int                  @default(0) @db.UnsignedInt
+  current_file_version           BigInt?              @db.UnsignedBigInt
+  created_at                     DateTime?            @db.Timestamp(0)
+  updated_at                     DateTime?            @updatedAt @db.Timestamp(0)
+  deleted_at                     DateTime?            @db.Timestamp(0)
   authors                        BookAuthor[]
+  book_category_book             book_category_book[]
   book_entitlements              book_entitlements[]
   book_files                     book_files[]
   book_purchases                 book_purchases[]
-  owner                          User                @relation("BookOwner", fields: [owner_id], references: [id], onUpdate: Restrict, map: "books_owner_id_foreign")
-  users_books_reviewed_byTousers User?               @relation("books_reviewed_byTousers", fields: [reviewed_by], references: [id], onUpdate: Restrict, map: "books_reviewed_by_foreign")
+  book_reviews                   book_reviews[]
+  owner                          User                 @relation("BookOwner", fields: [owner_id], references: [id], onUpdate: Restrict, map: "books_owner_id_foreign")
+  users_books_reviewed_byTousers User?                @relation("books_reviewed_byTousers", fields: [reviewed_by], references: [id], onUpdate: Restrict, map: "books_reviewed_by_foreign")
 
   @@index([isbn], map: "books_isbn_index")
   @@index([owner_id], map: "books_owner_id_index")
   @@index([reviewed_by], map: "books_reviewed_by_foreign")
   @@index([status, is_featured], map: "books_status_is_featured_index")
+  @@index([avg_rating], map: "books_avg_rating_index")
   @@map("books")
 }
 
@@ -868,7 +878,7 @@ model domain_events {
   last_error            String?              @db.Text
   next_attempt_at       DateTime?            @db.Timestamp(0)
   processing_started_at DateTime?            @db.Timestamp(0)
-  lease_expires_at      DateTime?            @db.DateTime
+  lease_expires_at      DateTime?            @db.DateTime(0)
   dispatched_at         DateTime?            @db.Timestamp(0)
   created_at            DateTime?            @db.Timestamp(0)
   updated_at            DateTime?            @db.Timestamp(0)
@@ -1718,7 +1728,7 @@ model transfer_outbox {
   last_error             String?                @db.Text
   next_attempt_at        DateTime?              @db.Timestamp(0)
   processing_started_at  DateTime?              @db.Timestamp(0)
-  lease_expires_at       DateTime?              @db.DateTime
+  lease_expires_at       DateTime?              @db.DateTime(0)
   stripe_transfer_id     String?                @db.VarChar(255)
   external_ref           String?                @unique(map: "to_external_ref_unique") @db.VarChar(64)
   dispatched_at          DateTime?              @db.Timestamp(0)
@@ -1823,6 +1833,70 @@ model webhook_events {
   error           String?               @db.Text
   created_at      DateTime?             @db.Timestamp(0)
   updated_at      DateTime?             @db.Timestamp(0)
+}
+
+model book_reviews {
+  id                                    BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  book_id                               BigInt    @db.UnsignedBigInt
+  user_id                               BigInt    @db.UnsignedBigInt
+  rating                                Int       @db.UnsignedTinyInt
+  headline                              String?   @db.VarChar(200)
+  body                                  String?   @db.Text
+  is_approved                           Boolean   @default(false)
+  approved_by                           BigInt?   @db.UnsignedBigInt
+  approved_at                           DateTime? @db.Timestamp(0)
+  created_at                            DateTime? @db.Timestamp(0)
+  updated_at                            DateTime? @db.Timestamp(0)
+  deleted_at                            DateTime? @db.Timestamp(0)
+  users_book_reviews_approved_byTousers User?     @relation("book_reviews_approved_byTousers", fields: [approved_by], references: [id], onUpdate: Restrict, map: "book_reviews_approved_by_foreign")
+  books                                 Book      @relation(fields: [book_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "book_reviews_book_id_foreign")
+  users_book_reviews_user_idTousers     User      @relation("book_reviews_user_idTousers", fields: [user_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "book_reviews_user_id_foreign")
+
+  @@unique([book_id, user_id], map: "book_reviews_book_id_user_id_unique")
+  @@index([approved_by], map: "book_reviews_approved_by_foreign")
+  @@index([book_id, is_approved], map: "book_reviews_book_id_is_approved_index")
+  @@index([user_id], map: "book_reviews_user_id_foreign")
+  @@map("book_reviews")
+}
+
+model refresh_tokens {
+  id         BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  user_id    BigInt    @db.UnsignedBigInt
+  token_hash String    @unique @db.VarChar(255)
+  expires_at DateTime  @db.Timestamp(0)
+  revoked_at DateTime? @db.Timestamp(0)
+  created_at DateTime? @db.Timestamp(0)
+
+  @@index([user_id])
+  @@index([expires_at])
+  @@map("refresh_tokens")
+}
+
+model book_categories {
+  id                    BigInt               @id @default(autoincrement()) @db.UnsignedBigInt
+  slug                  String               @unique(map: "book_categories_slug_unique") @db.VarChar(100)
+  name                  String               @db.VarChar(150)
+  description           String?              @db.Text
+  parent_id             BigInt?              @db.UnsignedBigInt
+  sort_order            Int                  @default(0) @db.UnsignedSmallInt
+  is_active             Boolean              @default(true)
+  created_at            DateTime?            @db.Timestamp(0)
+  updated_at            DateTime?            @db.Timestamp(0)
+  book_categories       book_categories?     @relation("book_categoriesTobook_categories", fields: [parent_id], references: [id], onUpdate: Restrict, map: "book_categories_parent_id_foreign")
+  other_book_categories book_categories[]    @relation("book_categoriesTobook_categories")
+  book_category_book    book_category_book[]
+
+  @@index([parent_id, is_active, sort_order], map: "book_categories_parent_id_is_active_sort_order_index")
+}
+
+model book_category_book {
+  book_id          BigInt          @db.UnsignedBigInt
+  book_category_id BigInt          @db.UnsignedBigInt
+  book_categories  book_categories @relation(fields: [book_category_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "book_category_book_book_category_id_foreign")
+  books            Book            @relation(fields: [book_id], references: [id], onDelete: Cascade, onUpdate: Restrict, map: "book_category_book_book_id_foreign")
+
+  @@id([book_id, book_category_id])
+  @@index([book_category_id], map: "book_category_book_book_category_id_foreign")
 }
 
 enum governance_policies_type {
@@ -2034,12 +2108,6 @@ enum notification_records_status {
   queued
   sent
   failed
-}
-
-enum refund_lines_recipient_type {
-  artist
-  fund
-  ops
 }
 
 enum artwork_evidence_verification_status {
@@ -2343,34 +2411,10 @@ enum artworks_status {
   archived
 }
 
-model book_reviews {
-  id          BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
-  book_id     BigInt    @db.UnsignedBigInt
-  user_id     BigInt    @db.UnsignedBigInt
-  rating      Int       @db.UnsignedTinyInt
-  headline    String?   @db.VarChar(200)
-  body        String?   @db.Text
-  is_approved Boolean   @default(false)
-  approved_by BigInt?   @db.UnsignedBigInt
-  approved_at DateTime? @db.Timestamp(0)
-  created_at  DateTime? @db.Timestamp(0)
-  updated_at  DateTime? @db.Timestamp(0)
-  deleted_at  DateTime? @db.Timestamp(0)
-
-  @@unique([book_id, user_id])
-  @@index([book_id, is_approved])
-  @@map("book_reviews")
-}
-
-model refresh_tokens {
-  id         BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
-  user_id    BigInt    @db.UnsignedBigInt
-  token_hash String    @unique @db.VarChar(255)
-  expires_at DateTime  @db.Timestamp(0)
-  revoked_at DateTime? @db.Timestamp(0)
-  created_at DateTime? @db.Timestamp(0)
-
-  @@index([user_id])
-  @@index([expires_at])
-  @@map("refresh_tokens")
+enum refund_lines_recipient_type {
+  artist
+  fund
+  ops
+  author
+  co_author
 }

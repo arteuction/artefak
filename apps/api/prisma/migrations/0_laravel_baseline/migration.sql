@@ -1,0 +1,4 @@
+-- Baseline: the initial schema is created by the Laravel migrations, not by Prisma.
+-- Intentionally empty. On a database Prisma has not managed yet, run once:
+--   npx prisma migrate resolve --applied 0_laravel_baseline
+-- and then `npx prisma migrate deploy`. Without it deploy fails with P3005.
