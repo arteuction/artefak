@@ -1,12 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
-import { StripeService } from '../stripe/stripe.service';
+import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 
 @Injectable()
 export class AdminService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly stripe: StripeService,
+    private readonly closeItem: CloseAuctionItemService,
   ) {}
 
   // ── Settlements ──────────────────────────────────────────────────────────────
@@ -163,29 +163,34 @@ export class AdminService {
     return { data, meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
   }
 
+  /**
+   * Releases the pending transfer of one line; the transfer cron sends it to Stripe.
+   * Never calls Stripe here: only the cron claims the row, sends its idempotency key and
+   * records the result, so a second click cannot pay twice.
+   */
   async disburseSettlementLine(lineId: number) {
     const line = await this.prisma.settlement_lines.findUnique({
       where: { id: BigInt(lineId) },
-      select: { id: true, amount_cents: true, currency: true, stripe_account_id: true, status: true },
+      select: { id: true, status: true },
     });
     if (!line) throw new NotFoundException(`Settlement line ${lineId} not found`);
-    if ((line as any).status === 'paid') return { disbursed: false, reason: 'already_paid' };
+    if (line.status !== 'pending')
+      throw new UnprocessableEntityException(`Cannot disburse a line in status [${line.status}].`);
 
-    if (line.stripe_account_id && this.stripe.enabled) {
-      await this.stripe.createTransfer({
-        amount_cents: Number(line.amount_cents),
-        currency: (line.currency ?? 'EUR').toLowerCase(),
-        destination: line.stripe_account_id,
-        metadata: { settlement_line_id: String(lineId) },
-      });
-    }
-
-    await this.prisma.settlement_lines.update({
-      where: { id: line.id },
-      data: { status: 'paid' as any, updated_at: new Date() },
+    const outbox = await this.prisma.transfer_outbox.findFirst({
+      where: { settlement_line_id: line.id, status: 'pending' },
+      orderBy: { id: 'desc' },
+      select: { id: true },
     });
+    const now = new Date();
+    const released = outbox && await this.prisma.transfer_outbox.updateMany({
+      where: { id: outbox.id, status: 'pending' },
+      data:  { next_attempt_at: now, updated_at: now },
+    });
+    if (!outbox || released?.count !== 1)
+      throw new UnprocessableEntityException('No pending transfer_outbox row found for this settlement line.');
 
-    return { disbursed: true, line_id: lineId };
+    return { message: 'Transfer queued.', outbox_id: Number(outbox.id), line_id: lineId };
   }
 
   // ── Auctions admin ───────────────────────────────────────────────────────────
@@ -218,34 +223,38 @@ export class AdminService {
     });
   }
 
+  /** draft → published. Visible to the public, bidding not open yet. */
   async publishAuction(auctionId: number) {
-    const auction = await this.prisma.auction.findUnique({ where: { id: BigInt(auctionId) } });
-    if (!auction) throw new NotFoundException(`Auction ${auctionId} not found`);
-    return this.prisma.auction.update({
-      where: { id: BigInt(auctionId) },
-      data: { status: 'published' as any },
-      select: { id: true, status: true },
-    });
+    const id = await this.requireAuctionStatus(auctionId, 'draft', 'publish');
+    const pending = await this.prisma.auctionItem.count({ where: { auction_id: id, status: 'pending' } });
+    if (pending === 0) throw new UnprocessableEntityException('Auction must have at least one pending item before publishing.');
+    return this.prisma.auction.update({ where: { id }, data: { status: 'published' }, select: { id: true, status: true } });
   }
 
+  /** published → live. Opens all pending items for bidding. */
   async openAuction(auctionId: number) {
-    const auction = await this.prisma.auction.findUnique({ where: { id: BigInt(auctionId) } });
-    if (!auction) throw new NotFoundException(`Auction ${auctionId} not found`);
-    return this.prisma.auction.update({
-      where: { id: BigInt(auctionId) },
-      data: { status: 'open' as any },
-      select: { id: true, status: true },
-    });
+    const id = await this.requireAuctionStatus(auctionId, 'published', 'open');
+    const [auction] = await this.prisma.$transaction([
+      this.prisma.auction.update({ where: { id }, data: { status: 'live' }, select: { id: true, status: true } }),
+      this.prisma.auctionItem.updateMany({ where: { auction_id: id, status: 'pending' }, data: { status: 'open' } }),
+    ]);
+    return auction;
   }
 
+  /** live → closed. Closes every open lot first, so each one gets its winner. */
   async closeAuction(auctionId: number) {
-    const auction = await this.prisma.auction.findUnique({ where: { id: BigInt(auctionId) } });
+    const id = await this.requireAuctionStatus(auctionId, 'live', 'close');
+    const open = await this.prisma.auctionItem.findMany({ where: { auction_id: id, status: 'open' }, select: { id: true } });
+    for (const item of open) await this.closeItem.execute(item.id);
+    return this.prisma.auction.update({ where: { id }, data: { status: 'closed' }, select: { id: true, status: true } });
+  }
+
+  private async requireAuctionStatus(auctionId: number, status: string, action: string): Promise<bigint> {
+    const auction = await this.prisma.auction.findUnique({ where: { id: BigInt(auctionId) }, select: { id: true, status: true } });
     if (!auction) throw new NotFoundException(`Auction ${auctionId} not found`);
-    return this.prisma.auction.update({
-      where: { id: BigInt(auctionId) },
-      data: { status: 'closed' as any },
-      select: { id: true, status: true },
-    });
+    if (auction.status !== status)
+      throw new UnprocessableEntityException(`Auction must be in [${status}] to ${action}. Current status: [${auction.status}].`);
+    return auction.id;
   }
 
   async addAuctionItem(auctionId: number, dto: { art_lot_id: number; lot_number: number; bid_increment_cents?: number }) {

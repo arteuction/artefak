@@ -22,6 +22,15 @@ export interface BidPlacedEvent {
   placed_at: string;
 }
 
+/** Sent only to the bidder who has just lost the lead. */
+export interface BidOutbidEvent {
+  user_id: number;
+  lotId: number;
+  previous_bid_cents: number;
+  leading_bid_cents: number;
+  currency: string;
+}
+
 export interface LotClosedEvent {
   lotId: number;
   winner_user_id: number | null;
@@ -162,7 +171,11 @@ export class BidGateway implements OnGatewayInit, OnGatewayConnection, OnGateway
     this.server?.to(`lot:${event.lotId}`).emit('bid:placed', publicEvent);
   }
 
-  /** Called by SchedulerService.closeExpiredLots when a lot closes. */
+  emitBidOutbid({ user_id, ...event }: BidOutbidEvent): void {
+    this.server?.to(`user:${user_id}`).emit('bid:outbid', event);
+  }
+
+  /** Called by CloseAuctionItemService after a lot has closed. */
   emitLotClosed(event: LotClosedEvent): void {
     // winner_user_id is included only in the private user room notification,
     // not in the public lot room broadcast

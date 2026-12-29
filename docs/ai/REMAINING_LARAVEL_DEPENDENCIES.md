@@ -141,8 +141,8 @@ Found by comparing NestJS against Laravel `ProcessRefund`, `DispatchStripeTransf
 | # | Gap | Note |
 |---|---|---|
 | ~~O1~~ | `payout.paid/failed/canceled` not handled | Fixed 2026-12-30: `ConnectedPayoutService`. Unlike Laravel, a later `failed` replaces `paid` |
-| O2 | NestJS transfers never reach `failed` (Laravel stops after 5 attempts); backoff is capped, so a permanently rejected transfer retries forever | Needs a max-attempt rule |
-| O3 | Race: a refund arriving while a line is `processing` sets `reversal_pending`, but if the transfer then succeeds no reversal order is created — in **both** stacks (Laravel comment says the worker creates it, but `DispatchStripeTransfer` does not) | Money transferred but not reversed; needs a design decision |
+| ~~O2~~ | Transfers never reached `failed` | Fixed 2026-12-30: `failed` after 5 attempts, retries 2^attempt minutes apart, the same idempotency key as Laravel |
+| O3 | Race: a refund arrives while a transfer is `processing`, then the transfer succeeds, and no reversal order is created | Fixed in NestJS 2026-12-30: the order is created when the transfer is recorded. **Still open in Laravel** (`DispatchStripeTransfer`) |
 | O4 | `refund.created/updated` events not routed; a refund first seen as `pending` is never re-evaluated when it succeeds (idempotency returns early) — same in Laravel | Parity gap to decide on |
 | O5 | `charge.refunded` handler reads `charge.refunds.data`. Newer Stripe API versions omit `refunds` from the event unless expanded | Unverified; check the webhook endpoint API version and test in Stripe test mode |
 | ~~O6~~ | Wrong: Laravel migration `2026_10_14_000002` already allows `author`/`co_author`; only the Prisma schema was stale | Fixed 2026-12-30: author lines can be refunded |
@@ -178,6 +178,21 @@ The first run against MariaDB showed that no NestJS payment path could have work
 |---|---|
 | G8 | `POST` book purchase and checkout do not create a `book_purchases` row. Blocked by L2, because the row stores the split |
 | G9 | Auction checkout sessions require item status `won`, which does not exist, so the endpoint always refuses. Winning bids are paid by capture. Decide whether to remove it |
-| G10 | `payout.service.ts` `galleryPayouts` filters by `recipient_type = 'gallery'`, which is not in the enum. Laravel matches `entity_name` to the gallery name, as a temporary proxy |
-| G11 | New `transfer_outbox` rows have `next_attempt_at = NULL` and the cron selects only `<= now`, so it never picks them up. In Laravel an admin starts each transfer. Keep it manual: the NestJS disburse endpoint should set `next_attempt_at` |
 | G12 | The domain event cron marks events `dispatched` without running Laravel's consumers. Keep `SCHEDULER_ENABLED=false` on a shared database |
+
+## Section H: Lot closing, transfers and payouts (2026-12-30)
+
+Covered by `scheduler/lots-and-transfers-db.spec.ts` on MariaDB in CI. Stripe's API is faked there.
+
+| # | Defect, fixed in NestJS |
+|---|---|
+| H1 | A lot without bids was set to `unsold`, which is not in the enum. It is now `passed` |
+| H2 | The reserve price was ignored. A lot below it now becomes `reserve_not_met` and waits for the seller |
+| H3 | A sold lot had no payment deadline, no domain events, and left its art lot and artwork for sale |
+| H4 | The admin "disburse" endpoint called Stripe without an idempotency key, then failed to save, so a second click could pay twice. It now only releases the outbox row; the cron sends it. New rows still wait for an admin, as in Laravel |
+| H5 | Admin "open" wrote an invalid auction status, and "close" did not close the lots. Transitions now follow draft, published, live, closed |
+| H6 | Any signed-in user could read any gallery's payouts. Only its active owner or finance staff can now |
+| H7 | Bids were broadcast before the commit. They are now sent after it, and the previous leader is told they were outbid |
+| H8 | Expired and outbid authorizations were not canceled on Stripe |
+
+Open: the seller's decision on a lot below the reserve (waive, approve, counter-offer, decline) and L4, who captures the winning bid.

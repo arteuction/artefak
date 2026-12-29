@@ -26,10 +26,10 @@ export class PayoutController {
   @ApiOperation({ summary: "List gallery's payouts" })
   galleryPayouts(
     @Param('gallery', ParseIntPipe) galleryId: number,
-    @CurrentUser() _user: AuthenticatedUser,
+    @CurrentUser() user: AuthenticatedUser,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
   ) {
-    return this.payoutService.galleryPayouts(galleryId, page, perPage);
+    return this.payoutService.galleryPayouts(galleryId, user.id, page, perPage);
   }
 }
