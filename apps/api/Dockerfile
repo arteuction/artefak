@@ -4,12 +4,15 @@ FROM node:22-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+# Dev dependencies are needed to build. --legacy-peer-deps: same as CI.
+RUN npm ci --legacy-peer-deps
 
 COPY . .
 
-RUN npx prisma generate
+# prisma generate only reads the schema, but prisma.config needs a URL to load.
+RUN DATABASE_URL=mysql://build:build@localhost:3306/build npx prisma generate
 RUN npm run build
+RUN npm prune --omit=dev --legacy-peer-deps
 
 # ── Runtime stage ─────────────────────────────────────────────────────────────
 FROM node:22-alpine AS runtime

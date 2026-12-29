@@ -3,10 +3,10 @@
  *
  * OP1  summary — counts pending/failed events and open reserves via $transaction
  * OP2  pendingDomainEvents — queries domain_events where status=pending
- * OP3  failedOutbox — queries domain_events where status=failed
- * OP4  openReserves — queries reserves where status != released
- * OP5  retryOutboxItem — found: sets status pending, returns { retried: true }
- * OP6  retryOutboxItem — not found: returns { retried: false }
+ * OP3  failedOutbox — queries transfer_outbox where status=failed
+ * OP4  openReserves — queries reserves where status = not_reached
+ * OP5  retryTransfer — failed row: pending with a new key
+ * OP6  retryTransfer — 404 when missing, 422 when not failed
  */
 
 import { jest } from '@jest/globals';
@@ -17,6 +17,7 @@ import { PrismaService } from '../prisma.service';
 const fn = () => jest.fn() as any;
 const mockPrisma = {
   domain_events: { findMany: fn(), findFirst: fn(), count: fn(), update: fn() },
+  transfer_outbox: { findMany: fn(), findUnique: fn(), updateMany: fn(), count: fn() },
   reserves: { findMany: fn(), count: fn() },
   $transaction: fn(),
 };
@@ -53,38 +54,37 @@ describe('Phase 0.3V — OpsService', () => {
     expect(result.meta.count).toBe(1);
   });
 
-  it('OP3: failedOutbox — queries domain_events status=failed', async () => {
-    mockPrisma.domain_events.findMany.mockResolvedValueOnce([]);
+  it('OP3: failedOutbox — queries transfer_outbox status=failed', async () => {
+    mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([]);
     const result = await svc.failedOutbox();
-    const arg = mockPrisma.domain_events.findMany.mock.calls[0][0] as any;
+    const arg = mockPrisma.transfer_outbox.findMany.mock.calls[0][0] as any;
     expect(arg.where.status).toBe('failed');
     expect(result.data).toHaveLength(0);
   });
 
-  it('OP4: openReserves — queries reserves where status != released', async () => {
+  it('OP4: openReserves — queries reserves where status = not_reached', async () => {
     const row = { id: BigInt(1), auction_item_id: BigInt(5), reserve_price_cents: BigInt(10000), highest_bid_cents: BigInt(8000), status: 'not_reached', created_at: new Date() };
     mockPrisma.reserves.findMany.mockResolvedValueOnce([row]);
     const result = await svc.openReserves();
     const arg = mockPrisma.reserves.findMany.mock.calls[0][0] as any;
-    expect(arg.where.status.not).toBe('released');
+    expect(arg.where.status).toBe('not_reached');
     expect(result.data).toHaveLength(1);
   });
 
-  it('OP5: retryOutboxItem — found: resets status, returns retried true', async () => {
-    const row = { id: BigInt(1), status: 'failed' };
-    mockPrisma.domain_events.findFirst.mockResolvedValueOnce(row);
-    mockPrisma.domain_events.update.mockResolvedValueOnce({ id: BigInt(1) });
-    const result = await svc.retryOutboxItem(1);
-    expect(mockPrisma.domain_events.update).toHaveBeenCalledTimes(1);
-    const arg = mockPrisma.domain_events.update.mock.calls[0][0] as any;
-    expect(arg.data.status).toBe('pending');
-    expect(result.retried).toBe(true);
+  it('OP5: retryTransfer — failed row: pending again with a new idempotency key', async () => {
+    mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce({ id: 1n, status: 'failed', stripe_idempotency_key: 'k' });
+    mockPrisma.transfer_outbox.updateMany.mockResolvedValueOnce({ count: 1 });
+    await svc.retryTransfer(1);
+    const arg = mockPrisma.transfer_outbox.updateMany.mock.calls[0][0] as any;
+    expect(arg.where).toEqual({ id: 1n, status: 'failed' });
+    expect(arg.data).toMatchObject({ status: 'pending', stripe_idempotency_key: expect.stringMatching(/^k_retry_\d+$/) });
   });
 
-  it('OP6: retryOutboxItem — not found: returns retried false', async () => {
-    mockPrisma.domain_events.findFirst.mockResolvedValueOnce(null);
-    const result = await svc.retryOutboxItem(999);
-    expect(mockPrisma.domain_events.update).not.toHaveBeenCalled();
-    expect(result.retried).toBe(false);
+  it('OP6: retryTransfer — 404 when missing, 422 when not failed', async () => {
+    mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce(null);
+    await expect(svc.retryTransfer(999)).rejects.toThrow('not found');
+    mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce({ id: 1n, status: 'dispatched', stripe_idempotency_key: 'k' });
+    mockPrisma.transfer_outbox.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(svc.retryTransfer(1)).rejects.toThrow("only 'failed' rows");
   });
 });

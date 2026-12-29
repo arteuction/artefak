@@ -35,17 +35,16 @@ import { AdminModule } from './admin/admin.module';
 import { GatewayModule } from './realtime/gateway.module';
 import { HealthController } from './health.controller';
 import { AuctionService } from './auction/auction.service';
-import { PrismaService } from './prisma.service';
+import { PrismaModule } from './prisma.module';
 import { ConfigValidationService } from './config-validation.service';
 
 @Module({
   imports: [
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
-    S3Module, StripeModule, EmailModule, GatewayModule, AuthModule, LibraryModule, AuctionModule, ProfileModule, ArtworkModule, GalleryModule, ArtistModule, CollectionModule, SellNowModule, ArtLotModule, VenueModule, ExhibitionModule, DisputeModule, DonationModule, ConsignmentModule, ImpactModule, DonationRecipientModule, OwnershipTransferModule, ReserveModule, SearchModule, InstitutionModule, ArtistApplicationModule, GovernanceModule, BookCategoryModule, PayoutModule, AdminModule, SettlementModule, SchedulerModule],
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: Number(process.env.THROTTLE_LIMIT ?? 120) }]),
+    PrismaModule, S3Module, StripeModule, EmailModule, GatewayModule, AuthModule, LibraryModule, AuctionModule, ProfileModule, ArtworkModule, GalleryModule, ArtistModule, CollectionModule, SellNowModule, ArtLotModule, VenueModule, ExhibitionModule, DisputeModule, DonationModule, ConsignmentModule, ImpactModule, DonationRecipientModule, OwnershipTransferModule, ReserveModule, SearchModule, InstitutionModule, ArtistApplicationModule, GovernanceModule, BookCategoryModule, PayoutModule, AdminModule, SettlementModule, SchedulerModule],
   controllers: [HealthController],
   providers: [
     AuctionService,
-    PrismaService,
     ConfigValidationService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
   ],

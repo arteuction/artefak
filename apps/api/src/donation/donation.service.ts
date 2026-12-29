@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma.service';
 
@@ -81,35 +81,28 @@ export class DonationService {
     return donation;
   }
 
+  /** Confirmed donations of one year, with the donor's stored fiscal-year summary. Same shape as Laravel. */
   async taxReceipt(userId: number, year: number) {
-    const start = new Date(`${year}-01-01T00:00:00Z`);
-    const end = new Date(`${year + 1}-01-01T00:00:00Z`);
-
-    const rows = await this.prisma.donations.findMany({
-      where: {
-        donor_id: BigInt(userId),
-        status: 'completed' as any,
-        eligibility_basis: { not: 'voluntary' },
-        created_at: { gte: start, lt: end },
-      },
-      select: {
-        id: true, donated_cents: true, max_deductible_cents: true,
-        deduction_bps: true, currency: true, eligibility_basis: true,
-        donation_recipients: { select: { id: true, name: true } },
-        created_at: true,
-      },
-      orderBy: [{ created_at: 'asc' }],
-    });
-
-    const total_donated_cents = rows.reduce((s, r) => s + Number(r.donated_cents), 0);
-    const total_deductible_cents = rows.reduce((s, r) => s + Number(r.max_deductible_cents), 0);
-
+    if (year < 1901 || year > 2155) throw new BadRequestException('Invalid year');
+    const donorId = BigInt(userId);
+    const [summary, donations] = await Promise.all([
+      this.prisma.donor_fiscal_years.findFirst({ where: { donor_id: donorId, fiscal_year: year } }),
+      this.prisma.donations.findMany({
+        where: {
+          donor_id: donorId, status: 'confirmed',
+          created_at: { gte: new Date(Date.UTC(year, 0, 1)), lt: new Date(Date.UTC(year + 1, 0, 1)) },
+        },
+        select: {
+          id: true, donation_recipient_id: true, donated_cents: true, currency: true, impact_project_id: true, created_at: true,
+          donation_recipients: { select: { id: true, name: true, eik: true } },
+        },
+        orderBy: [{ created_at: 'asc' }],
+      }),
+    ]);
     return {
-      year,
-      currency: rows[0]?.currency ?? 'EUR',
-      total_donated_cents,
-      total_deductible_cents,
-      rows,
+      fiscal_year: year,
+      summary,
+      donations: donations.map(({ donation_recipients: recipient, ...donation }) => ({ ...donation, recipient })),
     };
   }
 }

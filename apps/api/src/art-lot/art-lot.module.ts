@@ -3,7 +3,6 @@ import { Controller, Get, Param } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ArtLotController } from './art-lot.controller';
 import { ArtLotService } from './art-lot.service';
-import { PrismaService } from '../prisma.service';
 
 @ApiTags('lots')
 @Controller('lots')
@@ -15,7 +14,7 @@ class LotsController {
 
 @Module({
   controllers: [ArtLotController, LotsController],
-  providers: [ArtLotService, PrismaService],
+  providers: [ArtLotService],
   exports: [ArtLotService],
 })
 export class ArtLotModule {}

@@ -314,14 +314,14 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     const { refreshToken: first } = await authService.issueTokenPair(user);
 
     const { accessToken: newAccess, refreshToken: newRefresh } =
-      await authService.rotateRefreshToken(user.id, first);
+      await authService.rotateRefreshToken(first);
 
     expect(typeof newAccess).toBe('string');
     expect(typeof newRefresh).toBe('string');
     expect(newRefresh).not.toBe(first);
 
     // Old token is now revoked — rotation must fail
-    await expect(authService.rotateRefreshToken(user.id, first)).rejects.toThrow();
+    await expect(authService.rotateRefreshToken(first)).rejects.toThrow();
   });
 
   // ── A6. Refresh token reuse detection ────────────────────────────────────────
@@ -333,17 +333,29 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     );
     const { refreshToken: original } = await authService.issueTokenPair(user);
     // Rotate once — original is now revoked
-    const { refreshToken: rotated } = await authService.rotateRefreshToken(user.id, original);
+    const { refreshToken: rotated } = await authService.rotateRefreshToken(original);
 
     // Reuse the revoked original — should revoke everything including `rotated`
     await expect(
-      authService.rotateRefreshToken(user.id, original),
+      authService.rotateRefreshToken(original),
     ).rejects.toThrow();
 
     // The rotated token is also now revoked
     await expect(
-      authService.rotateRefreshToken(user.id, rotated),
+      authService.rotateRefreshToken(rotated),
     ).rejects.toThrow();
+  });
+
+  it('A6b: two concurrent uses of one refresh token: one wins, then all sessions end', async () => {
+    const user = await authService.validateCredentials(`${TEST_PREFIX}admin@test.invalid`, PASSWORD);
+    const { refreshToken } = await authService.issueTokenPair(user);
+    const results = await Promise.allSettled([
+      authService.rotateRefreshToken(refreshToken),
+      authService.rotateRefreshToken(refreshToken),
+    ]);
+    const won = results.filter((r) => r.status === 'fulfilled') as PromiseFulfilledResult<{ refreshToken: string }>[];
+    expect(won).toHaveLength(1);
+    await expect(authService.rotateRefreshToken(won[0].value.refreshToken)).rejects.toThrow('reuse detected');
   });
 
   // ── A7. Logout ────────────────────────────────────────────────────────────────
@@ -358,7 +370,7 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     await authService.revokeToken(refreshToken);
 
     await expect(
-      authService.rotateRefreshToken(user.id, refreshToken),
+      authService.rotateRefreshToken(refreshToken),
     ).rejects.toThrow();
   });
 

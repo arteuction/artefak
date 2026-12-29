@@ -10,7 +10,7 @@
  * DN7  getDonation — found, different buyer requesting: throws NotFoundException (scoped visibility)
  * DN8  createDonation — writes to donations table (THREE-LEDGER: donations only, never ledger_entries)
  * DN9  createDonation — uses provided idempotency_key
- * DN10 taxReceipt — aggregates completed deductible donations for year
+ * DN10 taxReceipt — confirmed donations of the year with the stored summary
  */
 
 import { jest } from '@jest/globals';
@@ -34,6 +34,7 @@ const STUB_DONATION = {
 const fn = () => jest.fn() as any;
 const mockPrisma = {
   donations: { findMany: fn(), findFirst: fn(), count: fn(), create: fn() },
+  donor_fiscal_years: { findFirst: fn() },
   $transaction: fn(),
 };
 
@@ -119,21 +120,19 @@ describe('Phase 0.3U â€” DonationService', () => {
     expect(callArg.data.idempotency_key).toBe('idem-123');
   });
 
-  it('DN10: taxReceipt — aggregates completed deductible donations for year', async () => {
-    const row = {
-      id: BigInt(1), donated_cents: BigInt(5000), max_deductible_cents: BigInt(5000),
-      deduction_bps: 1000, currency: 'EUR', eligibility_basis: 'art31',
-      donation_recipients: { id: BigInt(1), name: 'Red Cross BG' }, created_at: new Date(),
-    };
-    mockPrisma.donations.findMany.mockResolvedValueOnce([row]);
+  it('DN10: taxReceipt — confirmed donations of the year with the stored summary', async () => {
+    mockPrisma.donor_fiscal_years.findFirst.mockResolvedValueOnce({ fiscal_year: 2026 });
+    mockPrisma.donations.findMany.mockResolvedValueOnce([{ id: 1n, donated_cents: 5000n, donation_recipients: { id: 1n, name: 'Red Cross BG', eik: '1' } }]);
     const result = await svc.taxReceipt(10, 2026);
-    expect(mockPrisma.donations.findMany).toHaveBeenCalledTimes(1);
-    const callArg = mockPrisma.donations.findMany.mock.calls[0][0] as any;
-    expect(callArg.where.donor_id).toEqual(BigInt(10));
-    expect(callArg.where.status).toBe('completed');
-    expect(result.year).toBe(2026);
-    expect(result.total_donated_cents).toBe(5000);
-    expect(result.total_deductible_cents).toBe(5000);
-    expect(result.rows).toHaveLength(1);
+    const { where } = mockPrisma.donations.findMany.mock.calls[0][0] as any;
+    expect(where).toEqual({
+      donor_id: 10n, status: 'confirmed',
+      created_at: { gte: new Date('2026-01-01T00:00:00Z'), lt: new Date('2027-01-01T00:00:00Z') },
+    });
+    expect(result).toEqual({
+      fiscal_year: 2026, summary: { fiscal_year: 2026 },
+      donations: [{ id: 1n, donated_cents: 5000n, recipient: { id: 1n, name: 'Red Cross BG', eik: '1' } }],
+    });
+    await expect(svc.taxReceipt(10, 1)).rejects.toThrow('Invalid year');
   });
 });
