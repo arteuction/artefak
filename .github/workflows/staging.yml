@@ -141,7 +141,7 @@ jobs:
       - name: Assert Redis reachable
         run: |
           php artisan tinker --execute="
-            \$r = Redis::ping();
+            \$r = \Illuminate\Support\Facades\Redis::ping();
             echo 'Redis: ' . (\$r ? 'OK' : 'FAIL') . PHP_EOL;
             if (!\$r) exit(1);"
 
