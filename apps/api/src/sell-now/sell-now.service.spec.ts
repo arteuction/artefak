@@ -43,7 +43,7 @@ const mockPrisma = {
   $transaction: fn(),
 };
 
-const mockStripe = { enabled: false, createCheckoutSession: jest.fn() as any };
+const mockStripe = { enabled: false, createCheckoutSession: jest.fn() as any, retrieveSession: jest.fn() as any };
 
 describe('Phase 0.3V — SellNowService', () => {
   let svc: SellNowService;
@@ -135,8 +135,22 @@ describe('Phase 0.3V — SellNowService', () => {
     const result = await svc.checkoutSession(1, 10);
     expect(result.checkout_url).toMatch(/stripe/);
     expect(mockStripe.createCheckoutSession).toHaveBeenCalledWith(
-      expect.objectContaining({ clientReferenceId: 'sell_now_offer_1' })
+      expect.objectContaining({ clientReferenceId: 'sell_now_offer_1', metadata: { sell_now_offer_id: '1' } })
     );
+    // Without the stored session id the webhook cannot find the offer.
+    expect(mockPrisma.sell_now_offers.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ stripe_checkout_session_id: 'cs_test123' }) })
+    );
+  });
+
+  it('SN16: checkoutSession — reuses an open session instead of creating a second one', async () => {
+    mockPrisma.sell_now_offers.findFirst.mockResolvedValueOnce({
+      ...STUB_OFFER, status: 'accepted', stripe_checkout_session_id: 'cs_open', art_lots: { artworks: null },
+    });
+    mockStripe.retrieveSession.mockResolvedValueOnce({ id: 'cs_open', status: 'open', url: 'https://stripe.com/open' });
+
+    expect(await svc.checkoutSession(1, 10)).toEqual({ checkout_url: 'https://stripe.com/open', session_id: 'cs_open' });
+    expect(mockStripe.createCheckoutSession).not.toHaveBeenCalled();
   });
 
   it('SN12: checkoutSession — offer not found: throws NotFoundException', async () => {

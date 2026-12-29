@@ -11,7 +11,6 @@ _The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, rea
 
 | Responsibility | Laravel implementation | Risk if missing |
 |---|---|---|
-| Stripe `payout.paid/failed/canceled` webhooks | `HandleStripeWebhook` → `HandleConnectedAccountPayout` | Connected-account payout status never recorded; NestJS ignores these events |
 | Stripe bid re-authorization flow | `BidReAuthorizationController` | Scheduler flags winners who must re-authorize, but no endpoint lets them do it |
 | Artwork image derivatives | `GenerateArtworkDerivativesJob`, `intervention/image` | No `sharp`/image dependency; only originals |
 | PDF generation | `barryvdh/laravel-dompdf` | Tax receipts, settlement statements |
@@ -115,7 +114,7 @@ Stripe shadow comparison (30 days) + post-cutover webhook monitoring (30 days) +
 
 1. ~~Stripe refund/reversal dispatch~~ — ported 2026-11-11 (`RefundService`, reversal cron). Next in the same area: `payout.*` webhook handling and the `reversal_pending` race (Section F).
 2. **Settlement parity vectors** — port Laravel test vectors into `financial-integrity`-style unit tests that need no DB.
-3. ~~Webhook event-coverage audit~~ — done 2026-11-11: Laravel routes 8 event types, NestJS handles 5. The only missing ones are `payout.paid/failed/canceled` (O1).
+3. ~~Webhook event-coverage audit~~ — done 2026-11-11: Laravel routes 8 event types, NestJS handles 5. The missing `payout.*` events (O1) were added 2026-12-30.
 4. **Admin panel decision** (React admin vs keep Filament vs port) — blocks Stage 3 entry; needs a product decision, not code.
 5. **Prove the stub fallbacks cannot activate in production.** `config-validation.service.ts` already throws at startup when `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` or `AWS_*` are missing in production, which mitigates this. Add a test that `S3Service.enabled`/`StripeService.enabled` are true whenever production validation passes, so the `stub-s3.local` URL and stub checkout session stay dev-only.
 
@@ -141,9 +140,44 @@ Found by comparing NestJS against Laravel `ProcessRefund`, `DispatchStripeTransf
 
 | # | Gap | Note |
 |---|---|---|
-| O1 | `payout.paid/failed/canceled` not handled | Laravel `HandleConnectedAccountPayout` |
+| ~~O1~~ | `payout.paid/failed/canceled` not handled | Fixed 2026-12-30: `ConnectedPayoutService`. Unlike Laravel, a later `failed` replaces `paid` |
 | O2 | NestJS transfers never reach `failed` (Laravel stops after 5 attempts); backoff is capped, so a permanently rejected transfer retries forever | Needs a max-attempt rule |
 | O3 | Race: a refund arriving while a line is `processing` sets `reversal_pending`, but if the transfer then succeeds no reversal order is created — in **both** stacks (Laravel comment says the worker creates it, but `DispatchStripeTransfer` does not) | Money transferred but not reversed; needs a design decision |
 | O4 | `refund.created/updated` events not routed; a refund first seen as `pending` is never re-evaluated when it succeeds (idempotency returns early) — same in Laravel | Parity gap to decide on |
 | O5 | `charge.refunded` handler reads `charge.refunds.data`. Newer Stripe API versions omit `refunds` from the event unless expanded | Unverified; check the webhook endpoint API version and test in Stripe test mode |
 | ~~O6~~ | Wrong: Laravel migration `2026_10_14_000002` already allows `author`/`co_author`; only the Prisma schema was stale | Fixed 2026-12-30: author lines can be refunded |
+
+## Section G: Payment webhooks on a real database (2026-12-30)
+
+The first run against MariaDB showed that no NestJS payment path could have worked. Unit tests with mocked Prisma had passed. All rows marked fixed are covered by `settlement/payments-db.spec.ts`, which runs in CI. Stripe's API is faked there; nothing was verified in Stripe test mode.
+
+**Fixed in NestJS:**
+
+| # | Defect |
+|---|---|
+| G1 | Every settlement wrote `recipient_type = 'platform'`, which is not in the enum, so every settlement failed |
+| G2 | Book purchases wrote `completed` and `purchase` (not in the enums), split gross instead of `split_base_cents`, named the buyer as the author, ignored co-authors, and did not check the paid amount |
+| G3 | Winning bids were settled without capturing the PaymentIntent, and wrote item status `settled` (not in the enum) |
+| G4 | Sell-now checkout sent the metadata key `offer_id` and never stored the session id, so the webhook could not find the offer |
+| G5 | The webhook returned 200 when storing or processing failed, so failed events were never retried. It now returns 5xx and Stripe retries |
+| G6 | Webhook signatures had no age limit, so a captured request could be replayed |
+| G7 | `Money.allocate` used floating point; now BigInt |
+
+**Open, in Laravel (production code):**
+
+| # | Defect | Status |
+|---|---|---|
+| L1 | Paid sell-now offers never get a settlement: `ledger_entries.idempotency_key` is missing from the insert | Separate PR to `main` |
+| L2 | Book checkout stores profile `book_default` (70/15/15), which `SplitProfile` does not know, so finalising a paid purchase throws: the buyer is charged and gets no access | Needs a decision: 70/15/15 or `library_80_10_10` |
+| L3 | If `payment_intent.succeeded` arrives before `checkout.session.completed`, a book purchase is never finalised. Stripe does not guarantee the order | Fix together with L2 |
+| L4 | Winning bids are never captured. `SettleAuction` runs only on `payment_intent.amount_capturable_updated`, which Stripe sends when the bid is placed, while the auction is still live. Nothing runs it after the auction closes, so the authorization expires after 7 days | Needs a decision: capture automatically when the auction closes, or by an admin |
+
+**Open, in NestJS:**
+
+| # | Gap |
+|---|---|
+| G8 | `POST` book purchase and checkout do not create a `book_purchases` row. Blocked by L2, because the row stores the split |
+| G9 | Auction checkout sessions require item status `won`, which does not exist, so the endpoint always refuses. Winning bids are paid by capture. Decide whether to remove it |
+| G10 | `payout.service.ts` `galleryPayouts` filters by `recipient_type = 'gallery'`, which is not in the enum. Laravel matches `entity_name` to the gallery name, as a temporary proxy |
+| G11 | New `transfer_outbox` rows have `next_attempt_at = NULL` and the cron selects only `<= now`, so it never picks them up. In Laravel an admin starts each transfer. Keep it manual: the NestJS disburse endpoint should set `next_attempt_at` |
+| G12 | The domain event cron marks events `dispatched` without running Laravel's consumers. Keep `SCHEDULER_ENABLED=false` on a shared database |

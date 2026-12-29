@@ -64,8 +64,8 @@ const FUND_LINE: RecipientLine = {
   stripeAccountId: null, amount: Money.fromCents(4500), weight: 4500,
 };
 const OPS_LINE: RecipientLine = {
-  type: 'platform', legalEntityId: null, userId: null,
-  entityName: 'ARTeuCtion', entityEik: null, entityRole: 'platform',
+  type: 'ops', legalEntityId: null, userId: null,
+  entityName: 'ARTeuCtion', entityEik: null, entityRole: 'ops',
   stripeAccountId: 'acct_platform', amount: Money.fromCents(1000), weight: 1000,
 };
 
