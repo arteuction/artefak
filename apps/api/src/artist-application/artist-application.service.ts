@@ -7,7 +7,7 @@ export class ArtistApplicationService {
 
   async listApplications(userId: number, role: string, page = 1, perPage = 20) {
     const skip = (page - 1) * perPage;
-    const where = role === 'admin' ? {} : { artist_profiles: { user_id: BigInt(userId) } };
+    const where = role === 'admin' || role === 'operator' ? {} : { artist_profiles: { user_id: BigInt(userId) } };
     const [data, total] = await this.prisma.$transaction([
       this.prisma.artist_applications.findMany({
         where,
@@ -27,7 +27,7 @@ export class ArtistApplicationService {
       select: { id: true, status: true, portfolio_url: true, motivation: true, review_note: true, version: true, created_at: true, artist_profile_id: true, artist_profiles: { select: { user_id: true } } },
     });
     if (!app) throw new NotFoundException(`Application ${appId} not found`);
-    if (role !== 'admin' && Number(app.artist_profiles?.user_id) !== userId) throw new ForbiddenException();
+    if (role !== 'admin' && role !== 'operator' && Number(app.artist_profiles?.user_id) !== userId) throw new ForbiddenException();
     return app;
   }
 

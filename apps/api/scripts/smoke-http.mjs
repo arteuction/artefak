@@ -14,7 +14,22 @@ const require = createRequire(import.meta.url);
 const { PrismaService } = require('../dist/prisma.service.js');
 const PORT = process.env.SMOKE_PORT ?? '3987';
 const BASE = `http://127.0.0.1:${PORT}`;
-const EMAIL = 'smoke@test.invalid';
+const EMAIL = 'smoke@test.invalid';       // becomes an admin and owns the rows
+const GALLERY = 'smoke-gallery';
+const BUYER = 'smoke-buyer@test.invalid'; // stays an ordinary user
+
+/** Write routes that an ordinary user must not reach, as in the Laravel policies. {artwork}: a draft of somebody else; {gallery}: one without staff. */
+const FORBIDDEN_WRITES = [
+  'POST donation-recipients', 'PATCH donation-recipients/1', 'POST venues', 'PATCH venues/1',
+  'POST institutions', 'PATCH institutions/1', 'POST institutions/1/artworks',
+  'POST galleries', 'PATCH galleries/{gallery}', 'POST galleries/{gallery}/staff',
+  'POST exhibitions', 'POST artist-applications/1/approve', 'POST artist-applications/1/reject',
+  'POST impact-events/1/evidence', 'POST evidence/1/verify', 'POST api-clients', 'DELETE api-clients/1', 'POST partners/onboard',
+  'POST artworks', 'PATCH artworks/{artwork}', 'POST artworks/{artwork}/submit', 'POST artworks/{artwork}/evidence',
+  'POST artworks/{artwork}/sdg-claims', 'POST artworks/{artwork}/revisions', 'POST artworks/{artwork}/images/presign',
+  'PATCH artworks/{artwork}/rights', 'GET artworks/{artwork}', 'GET evidence', 'GET api-clients', 'GET domain-events',
+  'POST admin/settlement-lines/1/disburse', 'POST ops/transfer-outbox/1/retry',
+];
 const failures = [];
 const check = (ok, label) => { if (!ok) failures.push(label); console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}`); };
 
@@ -25,11 +40,12 @@ if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "
 async function cleanup() {
   await db.auction.deleteMany({ where: { slug: 'smoke-auction' } });
   await db.artworks.deleteMany({ where: { slug: 'smoke-artwork' } });
-  const user = await db.user.findUnique({ where: { email: EMAIL } });
-  if (!user) return;
-  await db.refresh_tokens.deleteMany({ where: { user_id: user.id } });
-  await db.admin_audit_log.deleteMany({ where: { actor_id: user.id } });
-  await db.user.delete({ where: { id: user.id } });
+  await db.galleries.deleteMany({ where: { slug: GALLERY } });
+  for (const user of await db.user.findMany({ where: { email: { in: [EMAIL, BUYER] } } })) {
+    await db.refresh_tokens.deleteMany({ where: { user_id: user.id } });
+    await db.admin_audit_log.deleteMany({ where: { actor_id: user.id } });
+    await db.user.delete({ where: { id: user.id } });
+  }
 }
 
 const server = spawn(process.execPath, [fileURLToPath(new URL('../dist/main.js', import.meta.url))], {
@@ -75,7 +91,8 @@ try {
   const spec = await (await call('GET', '/api/docs-json')).json();
   const routes = Object.keys(spec.paths ?? {}).filter((path) => spec.paths[path].get);
   check(routes.length > 100, `${routes.length} GET routes in the OpenAPI document`);
-  const { access_token: buyerToken } = await registered.json();
+  const buyer = await call('POST', '/api/v1/auth/register', { body: { name: 'Buyer', email: BUYER, password } });
+  const { access_token: buyerToken } = await buyer.json();
   for (const route of routes.filter((path) => /^\/api\/v1\/(admin|ops)\//.test(path))) {
     const { status } = await call('GET', route.replace(/\{[^}]+\}/g, '1'), { headers: { authorization: `Bearer ${buyerToken}` } });
     if (status !== 403) check(false, `GET ${route} as a buyer: ${status}, expected 403`);
@@ -84,11 +101,23 @@ try {
   // Real rows, because BigInt ids fail only when a row is returned.
   const user = await db.user.update({ where: { email: EMAIL }, data: { role: 'admin' } });
   await db.auction.create({ data: { title: 'Smoke', slug: 'smoke-auction', status: 'live', starts_at: new Date(), ends_at: new Date(Date.now() + 864e5) } });
-  await db.artworks.create({ data: { user_id: user.id, title: 'Smoke', slug: 'smoke-artwork', medium: 'painting', status: 'draft' } });
+  const gallery = await db.galleries.create({ data: { name: 'Smoke', slug: GALLERY } });
+  const artwork = await db.artworks.create({ data: { user_id: user.id, title: 'Smoke', slug: 'smoke-artwork', medium: 'painting', status: 'draft' } });
+  for (const entry of FORBIDDEN_WRITES) {
+    const [method, path] = entry.replace('{artwork}', artwork.id).replace('{gallery}', gallery.id).split(' ');
+    const body = method === 'GET' || method === 'DELETE' ? undefined : { venue_id: 1 };
+    const { status } = await call(method, `/api/v1/${path}`, { body, headers: { authorization: `Bearer ${buyerToken}` } });
+    if (status !== 403) check(false, `${entry} as a buyer: ${status}, expected 403`);
+  }
+  check((await call('GET', `/api/v1/artworks/${artwork.id}`)).status === 403, 'a guest cannot open a draft');
+  check(!(await (await call('GET', '/api/v1/artworks?status=draft')).text()).includes('smoke-artwork'), 'drafts are not listed');
+
   const login = await call('POST', '/api/v1/auth/login', { body: { email: EMAIL, password } });
   const { access_token: token } = await login.json();
   check(Boolean(token), `login: ${login.status}`);
 
+  const draft = await call('GET', `/api/v1/artworks/${artwork.id}`, { headers: { authorization: `Bearer ${token}` } });
+  check(draft.status === 200, `the owner opens the draft: ${draft.status}`);
   const auctions = await (await call('GET', '/api/v1/auctions')).text();
   check(/"id":\d+/.test(auctions), 'ids are JSON numbers');
 

@@ -63,7 +63,7 @@ class TestJwtStrategy extends PassportStrategy(Strategy, 'jwt') {
 }
 
 const { sign } = jwt;
-function makeToken(role = 'user') {
+function makeToken(role = 'artist') {
   return sign({ sub: 1, email: 'artist@example.com', role }, JWT_SECRET, { expiresIn: '1h' });
 }
 
@@ -99,7 +99,7 @@ const mockArtworkService = {
     data: [STUB_ARTWORK],
     meta: { current_page: 1, last_page: 1, per_page: 20, total: 1 },
   })) as any,
-  getArtwork: jest.fn(async (id: string) => {
+  getVisibleArtwork: jest.fn(async (id: string) => {
     if (id === 'not-found') throw new NotFoundException('Artwork "not-found" not found');
     return STUB_ARTWORK;
   }) as any,

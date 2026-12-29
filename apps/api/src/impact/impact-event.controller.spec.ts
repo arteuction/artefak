@@ -126,7 +126,7 @@ describe('Phase 0.3N — ImpactEvent controller (auth routes)', () => {
     const res = await app.inject({
       method: 'POST', url: '/api/v1/impact-events/1/evidence',
       payload: { type: 'photo', url: 'https://cdn.example.com/photo2.jpg', description: 'Additional evidence' },
-      headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${makeToken('admin')}`, 'content-type': 'application/json' },
     });
     expect(res.statusCode).toBe(201);
     const body = JSON.parse(res.payload);

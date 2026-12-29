@@ -5,13 +5,16 @@
 import { Controller, Get, Post, Delete, Param, Body, UseGuards, HttpCode } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 
 const empty = () => ({ data: [] });
 const stub = (extra?: object) => ({ status: 'ok', ...extra });
 
 @ApiTags('evidence')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('admin', 'operator')
 @Controller('evidence')
 export class EvidenceController {
   @Get() @ApiOperation({ summary: 'List evidence (admin)' }) index() { return empty(); }
@@ -21,7 +24,8 @@ export class EvidenceController {
 
 @ApiTags('api-clients')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('admin')
 @Controller('api-clients')
 export class ApiClientController {
   @Get() @ApiOperation({ summary: 'List API clients' }) index() { return empty(); }
@@ -31,7 +35,8 @@ export class ApiClientController {
 
 @ApiTags('partners')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('admin')
 @Controller('partners')
 export class PartnerController {
   @Post('onboard') @HttpCode(201) @ApiOperation({ summary: 'Onboard partner' }) onboard(@Body() _body: Record<string, unknown>) { return stub({ onboarded: true }); }
@@ -39,7 +44,8 @@ export class PartnerController {
 
 @ApiTags('domain-events')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('admin')
 @Controller('domain-events')
 export class DomainEventController {
   @Get() @ApiOperation({ summary: 'List domain events (operator)' }) index() { return empty(); }

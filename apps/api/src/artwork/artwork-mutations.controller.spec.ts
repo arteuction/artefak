@@ -37,7 +37,7 @@ const STUB_AW = { id: 1, title: 'Blue Sky', slug: 'blue-sky', medium: 'oil', sta
 
 const mockService = {
   listArtworks: async () => ({ data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } }),
-  getArtwork: async () => STUB_AW,
+  getVisibleArtwork: async () => STUB_AW,
   listArtLots: async () => [],
   createArtwork: async (_uid: number, dto: { title: string }) => ({ ...STUB_AW, title: dto.title }),
   updateArtwork: async (_id: string, _uid: number, _role: string, dto: object) => ({ ...STUB_AW, ...dto }),
@@ -50,7 +50,7 @@ const mockService = {
 
 import jwt from 'jsonwebtoken';
 const { sign } = jwt;
-function makeToken(role = 'user') {
+function makeToken(role = 'artist') {
   return sign({ sub: 1, email: 'user@example.com', role }, JWT_SECRET, { expiresIn: '1h' });
 }
 

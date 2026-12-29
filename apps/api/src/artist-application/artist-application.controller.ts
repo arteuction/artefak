@@ -1,6 +1,8 @@
 import { Controller, Get, Post, Param, Body, Query, DefaultValuePipe, ParseIntPipe, ParseIntPipe as PIP, UseGuards, HttpCode } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { ArtistApplicationService } from './artist-application.service';
@@ -36,6 +38,8 @@ export class ArtistApplicationController {
   }
 
   @Post(':application/approve')
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'operator')
   @HttpCode(200)
   @ApiOperation({ summary: 'Approve artist application (admin)' })
   approve(@CurrentUser() user: AuthenticatedUser, @Param('application', ParseIntPipe) id: number, @Body() body: { review_note?: string }) {
@@ -43,6 +47,8 @@ export class ArtistApplicationController {
   }
 
   @Post(':application/reject')
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'operator')
   @HttpCode(200)
   @ApiOperation({ summary: 'Reject artist application (admin)' })
   reject(@CurrentUser() user: AuthenticatedUser, @Param('application', ParseIntPipe) id: number, @Body() body: { review_note?: string }) {

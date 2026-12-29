@@ -1,6 +1,8 @@
 import { Controller, Get, Post, Patch, Param, Body, Query, DefaultValuePipe, ParseIntPipe, UseGuards, HttpCode } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 import { InstitutionService } from './institution.service';
 
 @ApiTags('institutions')
@@ -25,7 +27,8 @@ export class InstitutionController {
 
   @Post()
   @HttpCode(201)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create institution' })
   store(@Body() body: { name: string; slug: string; type?: string; country_code?: string; website_url?: string; contact_email?: string }) {
@@ -33,7 +36,8 @@ export class InstitutionController {
   }
 
   @Patch(':institution')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update institution' })
   update(@Param('institution') id: string, @Body() body: { name?: string; country_code?: string; website_url?: string; contact_email?: string; is_active?: boolean }) {
@@ -42,7 +46,8 @@ export class InstitutionController {
 
   @Post(':institution/artworks')
   @HttpCode(201)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Attach artwork to institution' })
   attachArtwork(@Param('institution') id: string, @Body() body: { artwork_id: number }) {

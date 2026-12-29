@@ -14,11 +14,16 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { NestFastifyApplication, FastifyAdapter } from '@nestjs/platform-fastify';
-import { INestApplication } from '@nestjs/common';
+import { ExecutionContext, INestApplication } from '@nestjs/common';
 import { EvidenceController, ApiClientController, PartnerController, DomainEventController, SdgClaimImpactController } from './misc.controller';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
-const mockJwtGuard = { canActivate: () => true };
+const mockJwtGuard = {
+  canActivate: (ctx: ExecutionContext) => {
+    ctx.switchToHttp().getRequest().user = { id: 1, role: 'admin' };
+    return true;
+  },
+};
 
 describe('Phase 0.3U — Misc stub controllers', () => {
   let app: INestApplication;
