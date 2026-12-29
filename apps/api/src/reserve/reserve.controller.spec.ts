@@ -44,6 +44,8 @@ const mockService = {
     if (id === 999) throw new NotFoundException(`Reserve ${id} not found`);
     return STUB_RESERVE;
   },
+  waive: async (id: number, user: AuthenticatedUser, notes?: string) => ({ id, status: 'waived', decided_by: user.id, notes }),
+  counterOffer: async (id: number, user: AuthenticatedUser, dto: any) => ({ id, status: 'counter_offered', decided_by: user.id, ...dto }),
 };
 
 import jwt from 'jsonwebtoken';
@@ -92,11 +94,11 @@ describe('Phase 0.3P — Reserve controller', () => {
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
     expect(body.status).toBe('waived');
-    expect(body).toHaveProperty('waived_at');
+    expect(body).toHaveProperty('decided_by', 1);
   });
 
   it('RV5: POST /reserves/:id/counter-offer returns 200 with status counter_offered', async () => {
-    const res = await app.inject({ method: 'POST', url: '/api/v1/reserves/1/counter-offer', payload: { counter_price_cents: 90000 }, headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' } });
+    const res = await app.inject({ method: 'POST', url: '/api/v1/reserves/1/counter-offer', payload: { counter_offer_cents: 90000 }, headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' } });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
     expect(body.status).toBe('counter_offered');
