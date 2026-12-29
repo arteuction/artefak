@@ -171,8 +171,10 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | L2 | Book checkout stores profile `book_default` (70/15/15), which `SplitProfile` does not know, so finalising a paid purchase throws: the buyer is charged and gets no access | Needs a decision: 70/15/15 or `library_80_10_10` |
 | L3 | If `payment_intent.succeeded` arrives before `checkout.session.completed`, a book purchase is never finalised. Stripe does not guarantee the order | Fix together with L2 |
 | L4 | Winning bids are never captured. `SettleAuction` runs only on `payment_intent.amount_capturable_updated`, which Stripe sends when the bid is placed, while the auction is still live. Nothing runs it after the auction closes, so the authorization expires after 7 days | Needs a decision: capture automatically when the auction closes, or by an admin |
-| L5 | Any signed-in user can mark another person's sale as shipped or delivered, close a sell-now sale, and create or change impact projects. `FulfillmentController` and `ImpactProjectController` check only the login. Confirming delivery also records the ownership transfer | Needs a decision on who may do each. NestJS has the same gap |
+| L5 | Any signed-in user can mark another person's sale as shipped or delivered, close a sell-now sale, and create or change impact projects. `FulfillmentController` and `ImpactProjectController` check only the login. Confirming delivery also records the ownership transfer | Needs a decision on who may do each. In NestJS sell-now delivery and closing are for staff only until then |
 | L6 | `DELETE /galleries/{gallery}/staff/{user}` always fails, because the controller passes argument names that `RevokeGalleryStaff` does not have | Small fix in Laravel |
+| L7 | A buyer can accept their own offer. `SellNowOfferPolicy::actOnOffer` allows both sides to accept both an offer and a counter-offer, so somebody can offer 1 cent, accept it, and the lot is marked sold at that price | **Urgent**, needs a fix in Laravel. Fixed in NestJS |
+| L8 | One lot can be sold twice. `AcceptOffer` locks the offer but not the lot, and accepts an offer on a lot that is already sold. `PurchaseAtFixedPrice` has no lock or transaction | Fix together with L7. Fixed in NestJS |
 
 **Open, in NestJS:**
 
@@ -249,4 +251,4 @@ Open:
 
 - L5 above: shipping, delivery, closing a sale and impact projects.
 - The draft check covers `GET /artworks/{artwork}`. Rights, revisions and the IIIF and Linked Art routes of a draft still answer everybody. Laravel does the same for the rights.
-- `auction-items/{item}/re-authorize` and `sell-now-offers/{id}/confirm-payment` are stubs.
+- `auction-items/{item}/re-authorize` is a stub.

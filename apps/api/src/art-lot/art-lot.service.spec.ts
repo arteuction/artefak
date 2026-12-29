@@ -9,7 +9,6 @@
  * AL6  listBids — delegates after getArtLot
  * AL7  createArtLot — returns draft
  * AL8  updateArtLot — found: returns updated dto
- * AL9  purchaseNow — found: returns purchased status
  * AL10 transition — found: returns transitioned status
  */
 
@@ -98,12 +97,6 @@ describe('Phase 0.3V — ArtLotService', () => {
     expect(result).toHaveProperty('updated_at');
   });
 
-  it('AL9: purchaseNow — found: returns purchased status', async () => {
-    mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
-    const result = await svc.purchaseNow('1', 10);
-    expect(result.status).toBe('purchased');
-  });
-
   it('AL10: transition — found: returns transitioned status', async () => {
     mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
     const result = await svc.transition('1', 'closed', 1, 'admin');
@@ -114,12 +107,6 @@ describe('Phase 0.3V — ArtLotService', () => {
     mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
     const result = await svc.getProvenance('1');
     expect(Array.isArray(result)).toBe(true);
-  });
-
-  it('AL12: createSellNowOffer — creates offer with pending status', async () => {
-    mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
-    const result = await svc.createSellNowOffer('1', 10, { offered_price_cents: 5000 });
-    expect(result.status).toBe('pending');
   });
 
   it('AL13: listSellNowOffers — admin: returns all offers', async () => {

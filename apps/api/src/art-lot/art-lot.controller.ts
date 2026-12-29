@@ -66,15 +66,6 @@ export class ArtLotController {
     return this.artLotService.updateArtLot(artLot, user.id, user.role, dto);
   }
 
-  @Post(':artLot/purchase-now')
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @HttpCode(200)
-  @ApiOperation({ summary: 'Purchase art lot at buy-now price' })
-  purchaseNow(@Param('artLot') artLot: string, @CurrentUser() user: AuthenticatedUser) {
-    return this.artLotService.purchaseNow(artLot, user.id);
-  }
-
   @Post(':artLot/transitions/:transition')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
