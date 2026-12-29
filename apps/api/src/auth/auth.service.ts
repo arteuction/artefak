@@ -17,6 +17,18 @@ import { AuthenticatedUser, JwtPayload, TokenPair, UserRole } from './auth.types
 const ACCESS_TOKEN_TTL  = 15 * 60;         // 15 minutes
 const REFRESH_TOKEN_TTL = 30 * 24 * 3600;  // 30 days
 
+/** MariaDB ends one of two deadlocked transactions with error 1213 and expects a retry. */
+async function retryOnDeadlock<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (err: any) {
+      const deadlock = err?.code === 'P2034' || /deadlock|1213/i.test(String(err?.message));
+      if (!deadlock || attempt === attempts) throw err;
+    }
+  }
+}
+
 /**
  * PHP's password_hash() produces $2y$ prefixed bcrypt hashes.
  * Node's bcrypt library only accepts $2b$ and silently returns false for $2y$.
@@ -89,28 +101,29 @@ export class AuthService {
 
   /**
    * Exchanges a refresh token for a new pair. The owner comes from the stored row, never from the caller.
-   * The row lock makes concurrent uses of one token sequential: the first wins, the next is a reuse.
+   * The conditional UPDATE lets exactly one of several concurrent uses through; the others wait for
+   * its commit, so ending every session also ends the one it has just created.
    */
   async rotateRefreshToken(incomingRefreshToken: string): Promise<TokenPair> {
     const tokenHash = crypto.createHash('sha256').update(incomingRefreshToken).digest('hex');
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      const [row] = await tx.$queryRaw<
-        Array<{ id: bigint; user_id: bigint; revoked_at: Date | null; expires_at: Date }>
-      >`
-        SELECT id, user_id, revoked_at, expires_at
-        FROM refresh_tokens
-        WHERE token_hash = ${tokenHash}
-        LIMIT 1
-        FOR UPDATE
-      `;
-      if (!row) throw new UnauthorizedException('Refresh token not found');
-      if (row.revoked_at !== null) return { reusedBy: Number(row.user_id) };
-      if (new Date(row.expires_at) < new Date()) throw new UnauthorizedException('Refresh token expired');
+    const [row] = await this.prisma.$queryRaw<
+      Array<{ id: bigint; user_id: bigint; revoked_at: Date | null; expires_at: Date }>
+    >`
+      SELECT id, user_id, revoked_at, expires_at
+      FROM refresh_tokens
+      WHERE token_hash = ${tokenHash}
+      LIMIT 1
+    `;
+    if (!row) throw new UnauthorizedException('Refresh token not found');
+    if (row.revoked_at === null && new Date(row.expires_at) < new Date())
+      throw new UnauthorizedException('Refresh token expired');
 
-      await tx.$executeRaw`
-        UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE id = ${row.id}
+    const pair = row.revoked_at !== null ? null : await retryOnDeadlock(() => this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.$executeRaw`
+        UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE id = ${row.id} AND revoked_at IS NULL
       `;
+      if (claimed === 0) return null;
 
       const user = await tx.user.findUnique({
         where: { id: row.user_id },
@@ -124,15 +137,14 @@ export class AuthService {
         role: user.role as UserRole,
         emailVerifiedAt: user.email_verified_at,
       }, tx);
-    });
+    }));
 
-    if ('reusedBy' in result) {
+    if (pair === null) {
       // A used token came back: assume theft and end every session of its owner.
-      // Outside the transaction, because the exception would roll the revocation back.
-      await this.revokeAllForUser(result.reusedBy);
+      await retryOnDeadlock(() => this.revokeAllForUser(Number(row.user_id)));
       throw new ForbiddenException('Refresh token reuse detected');
     }
-    return result;
+    return pair;
   }
 
   // â”€â”€ Logout â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
