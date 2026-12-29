@@ -35,7 +35,7 @@
     "bcrypt": "^6.0.0",
     "cookie-parser": "^1.4.7",
     "meilisearch": "^0.62.0",
-    "mysql2": "^3.24.6",
+    "mysql2": "^3.27.0",
     "nodemailer": "^10.3.1",
     "passport": "^0.7.0",
     "passport-custom": "^1.2.1",
@@ -61,6 +61,10 @@
     "prisma": "^7.0.0",
     "ts-jest": "^29.2.6",
     "typescript": "^5.8.2"
+  },
+  "overrides": {
+    "mysql2": "$mysql2",
+    "effect": "^3.22.1"
   },
   "jest": {
     "moduleFileExtensions": [
