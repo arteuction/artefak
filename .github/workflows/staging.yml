@@ -76,15 +76,16 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      # Not a service container: the minio image needs the `server` argument,
-      # which `services:` has no way to pass.
-      - name: Start MinIO
+      # S3-compatible store. MinIO images are no longer publicly pullable.
+      # Not a service container because the gateway needs command arguments.
+      - name: Start S3 gateway
         run: |
-          docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-            minio/minio:latest server /data
-          curl -sf --retry 30 --retry-delay 2 --retry-all-errors \
-            http://localhost:9000/minio/health/live
+          docker run -d --name s3 -p 9000:9000 -v /data \
+            -e ROOT_ACCESS_KEY=minioadmin -e ROOT_SECRET_KEY=minioadmin \
+            versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 \
+            --port :9000 --health /health posix /data
+          curl -sf --retry 15 --retry-delay 2 --retry-all-errors http://localhost:9000/health \
+            || (docker logs s3 && exit 1)
 
       - name: Cache Composer
         uses: actions/cache@d4323d4df104b026a6aa633fdb11d772146be0bf  # v4.2.2
@@ -105,7 +106,7 @@ jobs:
       - name: Build frontend assets
         run: npm run build
 
-      - name: Create MinIO buckets
+      - name: Create S3 buckets
         run: |
           aws configure set aws_access_key_id minioadmin
           aws configure set aws_secret_access_key minioadmin
@@ -147,15 +148,16 @@ jobs:
       - name: Assert Meilisearch reachable
         run: curl -sf http://localhost:7700/health | grep -q '"status":"available"'
 
-      - name: Assert MinIO reachable
+      - name: Assert S3 buckets exist
         run: |
           aws --endpoint-url http://localhost:9000 s3 ls | grep -q arteuction-artworks
           aws --endpoint-url http://localhost:9000 s3 ls | grep -q arteuction-books
 
-      - name: Assert presign endpoint available (S3 integration)
+      - name: Assert S3 upload and presigned download
         run: |
-          OUT=$(php artisan tinker --execute="echo Storage::disk('s3')->temporaryUrl('probe.txt', now()->addMinutes(1));")
-          echo "$OUT" | grep -q "localhost:9000" || (echo "FAIL: no presigned URL: $OUT" && exit 1)
+          OUT=$(php artisan tinker --execute="Storage::disk('s3')->put('probe.txt', 'probe-ok'); echo Storage::disk('s3')->temporaryUrl('probe.txt', now()->addMinutes(1));")
+          URL=$(echo "$OUT" | grep -o 'http://localhost:9000[^[:space:]]*') || (echo "FAIL: no presigned URL: $OUT" && exit 1)
+          curl -sf "$URL" | grep -q "probe-ok"
 
       - name: Assert queue worker processes a job
         run: |
