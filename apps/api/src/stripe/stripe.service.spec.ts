@@ -79,6 +79,7 @@ describe('Phase 0.6A — StripeService', () => {
     const mockStripeClient = {
       checkout: { sessions: { create: jest.fn(async () => mockSession) as any } },
       balanceTransactions: { list: jest.fn() as any },
+      paymentIntents: { create: jest.fn() as any, retrieve: jest.fn() as any },
       transfers: {
         create: jest.fn(async () => mockTransfer) as any,
         retrieve: jest.fn(async () => ({ ...mockTransfer, destination: 'acct_1', currency: 'eur', metadata: {} })) as any,
@@ -96,6 +97,16 @@ describe('Phase 0.6A — StripeService', () => {
 
     afterAll(() => {
       delete process.env.STRIPE_SECRET_KEY;
+    });
+
+    it('ST14: a payment for a bid is reserved, not taken, and says what the browser needs to confirm it', async () => {
+      const intent = { id: 'pi_1', status: 'requires_action', amount: 5000, currency: 'eur', metadata: { bidder_id: '7' }, client_secret: 'pi_1_secret' };
+      const seen = { id: 'pi_1', status: 'requires_action', amountCents: 5000, currency: 'EUR', metadata: { bidder_id: '7' }, clientSecret: 'pi_1_secret' };
+      mockStripeClient.paymentIntents.create.mockResolvedValue(intent);
+      mockStripeClient.paymentIntents.retrieve.mockResolvedValue(intent);
+      expect(await svc.authorizePayment({ amountCents: 5000, currency: 'EUR', paymentMethodId: 'pm_1', metadata: { bidder_id: '7' } })).toEqual(seen);
+      expect(mockStripeClient.paymentIntents.create).toHaveBeenCalledWith(expect.objectContaining({ amount: 5000, currency: 'eur', capture_method: 'manual', confirm: true }));
+      expect(await svc.retrievePaymentIntent('pi_1')).toEqual(seen);
     });
 
     beforeEach(() => { jest.resetAllMocks(); });

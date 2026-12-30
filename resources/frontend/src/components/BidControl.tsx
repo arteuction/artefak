@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { toCents } from '@/lib/money';
 
 // ── Public types ─────────────────────────────────────────────────────────────
 
 export type BidResult =
     | { status: 'accepted'; amountCents: number }
-    | { status: 'rejected'; message: string }
-    | { status: 'reauthorization_required' };
+    | { status: 'rejected'; message: string };
 
 export type OutbidEvent = {
     auctionItemId: number;
@@ -21,8 +21,7 @@ type BidState =
     | { kind: 'idle' }
     | { kind: 'submitting' }
     | { kind: 'confirmed'; amountCents: number }
-    | { kind: 'rejected'; message: string }
-    | { kind: 'reauthorization_required' };
+    | { kind: 'rejected'; message: string };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -95,8 +94,8 @@ export default function BidControl({
     const handleSubmit = async () => {
         if (submittingRef.current || disabled) return;
 
-        const rawCents = Math.round(parseFloat(inputValue) * 100);
-        if (isNaN(rawCents) || rawCents < minBidCents) {
+        const rawCents = toCents(inputValue);
+        if (rawCents === null || rawCents < minBidCents) {
             setBidState({ kind: 'rejected', message: `Minimum bid is ${formatCurrency(minBidCents, currency)}` });
             return;
         }
@@ -112,8 +111,6 @@ export default function BidControl({
             if (result.status === 'accepted') {
                 setInputValue('');
                 setBidState({ kind: 'confirmed', amountCents: result.amountCents });
-            } else if (result.status === 'reauthorization_required') {
-                setBidState({ kind: 'reauthorization_required' });
             } else {
                 setBidState({ kind: 'rejected', message: result.message });
             }
@@ -228,26 +225,6 @@ export default function BidControl({
                     }}
                 >
                     {bidState.message}
-                </div>
-            )}
-
-            {/* Reauthorization required */}
-            {bidState.kind === 'reauthorization_required' && (
-                <div
-                    role="alert"
-                    data-testid="reauth-banner"
-                    style={{
-                        background: '#fefce8',
-                        border: '1px solid #ca8a04',
-                        borderRadius: 'var(--radius-md)',
-                        padding: '0.625rem 0.875rem',
-                        marginBottom: '0.75rem',
-                        fontSize: '0.8125rem',
-                        fontFamily: 'var(--font-ui)',
-                        color: '#713f12',
-                    }}
-                >
-                    Payment authorisation required. Please update your payment method to continue bidding.
                 </div>
             )}
 

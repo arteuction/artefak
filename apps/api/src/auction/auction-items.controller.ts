@@ -7,7 +7,7 @@ import { AuthenticatedUser } from '../auth/auth.types';
 import { AuctionService } from './auction.service';
 import { AuctionFulfillmentService, type ShippingAddressDto } from './auction-fulfillment.service';
 import { BidPaymentService } from './bid-payment.service';
-import { paymentMethod } from './payment-method';
+import { cardPayment } from './payment-method';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 
@@ -31,8 +31,8 @@ export class AuctionItemsController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'The winner authorizes the payment again after it expired' })
-  reAuthorize(@Param('item', ParseIntPipe) itemId: number, @Body() body: { payment_method_id?: string }, @CurrentUser() user: AuthenticatedUser) {
-    return this.payments.reAuthorize(itemId, user.id, paymentMethod(body?.payment_method_id));
+  reAuthorize(@Param('item', ParseIntPipe) itemId: number, @Body() body: { payment_method_id?: unknown; payment_intent_id?: unknown }, @CurrentUser() user: AuthenticatedUser) {
+    return this.payments.reAuthorize(itemId, user.id, cardPayment(body));
   }
 
   /** Not in Laravel, where nothing collects the address and so no item can be shipped (L14). */

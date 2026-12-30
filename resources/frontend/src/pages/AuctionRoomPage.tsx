@@ -1,14 +1,17 @@
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useState } from 'react';
+import axios from 'axios';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { onBidPlaced, onLotClosed, onRealtimeStatus, subscribeLot, unsubscribeLot } from '@/lib/echo';
 import type { BidPlacedEvent, LotClosedEvent, RealtimeStatus } from '@/lib/echo';
 import type { Auction, AuctionItem } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
+import { useAuth } from '@/context/AuthContext';
 import { Badge, Spinner } from '@/components/ui';
 import { useDocTitle } from '@/lib/useDocTitle';
 import AuctionTimer from '@/components/AuctionTimer';
+import CardForm, { CardProblem, type CardFormHandle } from '@/components/CardForm';
 import BidControl from '@/components/BidControl';
 import type { BidResult, OutbidEvent as BidControlOutbidEvent } from '@/components/BidControl';
 
@@ -30,9 +33,17 @@ function formatEur(cents: number, currency = 'EUR'): string {
     return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
 }
 
+/** What the API answers when the bank asks the bidder to confirm. */
+function toConfirm(error: unknown): { payment_intent_id: string; client_secret: string } | null {
+    const data = axios.isAxiosError(error) && error.response?.status === 402 ? error.response.data : null;
+    return data?.code === 'confirmation_required' ? data : null;
+}
+
 export default function AuctionRoomPage() {
     const { id } = useParams<{ id: string }>();
     const queryClient = useQueryClient();
+    const { user, loading: signingIn } = useAuth();
+    const card = useRef<CardFormHandle>(null);
     const [liveBids, setLiveBids] = useState<Record<number, BidPlacedEvent>>({});
     const [recentBids, setRecentBids] = useState<BidPlacedEvent[]>([]);
     const [outbidByLot, setOutbidByLot] = useState<Record<number, BidControlOutbidEvent>>({});
@@ -114,10 +125,22 @@ export default function AuctionRoomPage() {
 
     const bidMutation = useMutation({
         mutationFn: async ({ lotId, amountCents }: { lotId: number; amountCents: number }) => {
-            const res = await api.post(`/auctions/${id}/items/${lotId}/bids`, { amount_cents: amountCents });
-            return res.data as { bid_id: string; amount_cents: string };
+            const send = async (payment: { payment_method_id: string } | { payment_intent_id: string }) =>
+                (await api.post<{ bid_id: string; amount_cents: string }>(
+                    `/auctions/${id}/items/${lotId}/bids`, { amount_cents: amountCents, ...payment },
+                )).data;
+            if (!card.current) throw new CardProblem('Please enter your card first.');
+            try {
+                return await send({ payment_method_id: await card.current.paymentMethod() });
+            } catch (error) {
+                const bank = toConfirm(error);
+                if (!bank) throw error;
+                await card.current.confirm(bank.client_secret);
+                return send({ payment_intent_id: bank.payment_intent_id });
+            }
         },
-        onSuccess: () => {
+        // Also after a failure: somebody else may have been faster, or only the answer was lost.
+        onSettled: () => {
             void queryClient.invalidateQueries({ queryKey: ['auction', id] });
         },
     });
@@ -132,9 +155,11 @@ export default function AuctionRoomPage() {
                     setMyBids((prev) => ({ ...prev, [lotId]: accepted }));
                     return { status: 'accepted', amountCents: accepted };
                 } catch (err: unknown) {
-                    const status = (err as { response?: { status?: number } })?.response?.status;
-                    if (status === 402) return { status: 'reauthorization_required' };
-                    return { status: 'rejected', message: errorMessage(err, 'Bid failed. Please check the amount and try again.') };
+                    if (err instanceof CardProblem) return { status: 'rejected', message: err.message };
+                    return {
+                        status: 'rejected',
+                        message: errorMessage(err, 'We do not know if your bid was placed. Look at the current bid before you try again.'),
+                    };
                 } finally {
                     setPendingLots((prev) => ({ ...prev, [lotId]: false }));
                 }
@@ -217,6 +242,7 @@ export default function AuctionRoomPage() {
             <div className="grid md:grid-cols-3 gap-6">
                 {/* Lots */}
                 <div className="md:col-span-2 space-y-4">
+                    {isLive && user && <CardForm ref={card} />}
                     {(auction.items ?? []).map((lot) => {
                         const live = liveBids[lot.id];
                         const closed = closedLots[lot.id];
@@ -265,7 +291,10 @@ export default function AuctionRoomPage() {
                                     </Badge>
                                 </div>
 
-                                {isLive && effectiveStatus === 'open' && (
+                                {isLive && effectiveStatus === 'open' && !user && !signingIn && (
+                                    <Link to="/login" className="mt-3 inline-block text-sm underline">Sign in to bid</Link>
+                                )}
+                                {isLive && effectiveStatus === 'open' && user && (
                                     <div className="mt-3">
                                         <BidControl
                                             minBidCents={minNextCents}

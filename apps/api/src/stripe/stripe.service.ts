@@ -20,6 +20,17 @@ export interface CreateCheckoutParams {
   paymentIntentMetadata?: Record<string, string>;
 }
 
+export interface PaymentAuthorization {
+  id: string; status: string; amountCents: number; currency: string; metadata: Record<string, string>;
+  /** Lets the browser of the bidder finish this one payment. Never log or store it. */
+  clientSecret: string | null;
+}
+
+const authorization = (intent: Stripe.PaymentIntent): PaymentAuthorization => ({
+  id: intent.id, status: intent.status, amountCents: intent.amount, currency: intent.currency.toUpperCase(),
+  metadata: intent.metadata, clientSecret: intent.client_secret,
+});
+
 @Injectable()
 export class StripeService {
   private readonly logger = new Logger(StripeService.name);
@@ -130,7 +141,7 @@ export class StripeService {
   /** Reserves the amount on the card. The money is taken later by capturePaymentIntent. */
   async authorizePayment(params: {
     amountCents: number; currency: string; paymentMethodId: string; metadata: Record<string, string>;
-  }): Promise<{ id: string; status: string }> {
+  }): Promise<PaymentAuthorization> {
     if (!this.stripe) throw new Error('Stripe is not configured: cannot authorize a payment');
     const intent = await this.stripe.paymentIntents.create({
       amount: params.amountCents,
@@ -141,7 +152,13 @@ export class StripeService {
       confirm: true,
       metadata: params.metadata,
     });
-    return { id: intent.id, status: intent.status };
+    return authorization(intent);
+  }
+
+  /** A payment that the bidder has just confirmed with the bank. */
+  async retrievePaymentIntent(paymentIntentId: string): Promise<PaymentAuthorization> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read a payment');
+    return authorization(await this.stripe.paymentIntents.retrieve(paymentIntentId));
   }
 
   /**

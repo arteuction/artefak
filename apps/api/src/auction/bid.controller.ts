@@ -19,7 +19,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { BidRejected } from './bid-concurrency.service';
 import { BidPaymentService } from './bid-payment.service';
-import { paymentMethod } from './payment-method';
+import { cardPayment } from './payment-method';
 
 @ApiTags('auctions')
 @ApiBearerAuth()
@@ -30,6 +30,9 @@ export class BidController {
   /**
    * POST /api/v1/auctions/:auction/items/:item/bids
    * Mirrors Laravel PlaceBid action — requires authenticated buyer.
+   *
+   * Answers 402 with `code: confirmation_required` when the bank asks the bidder to confirm (3-D Secure).
+   * The browser does that with `client_secret`, and sends the same bid again with `payment_intent_id`.
    */
   @Post()
   @PerMinute(30)
@@ -38,13 +41,13 @@ export class BidController {
   async store(
     @Param('auction') auction: string,
     @Param('item', ParseIntPipe) auctionItemId: number,
-    @Body() body: { amount_cents?: unknown; payment_method_id?: unknown },
+    @Body() body: { amount_cents?: unknown; payment_method_id?: unknown; payment_intent_id?: unknown },
     @Req() req: Request,
     @CurrentUser() user: AuthenticatedUser,
   ) {
     const amountCents = Number(body?.amount_cents);
     if (!Number.isSafeInteger(amountCents) || amountCents < 1) throw new BadRequestException('amount_cents must be a positive integer');
-    const paymentMethodId = paymentMethod(body?.payment_method_id);
+    const payment = cardPayment(body);
 
     try {
       const result = await this.bidService.placeBid({
@@ -52,7 +55,7 @@ export class BidController {
         auctionItemId,
         bidderId: user.id,
         amountCents,
-        paymentMethodId,
+        payment,
         ipAddress: req.ip,
       });
 

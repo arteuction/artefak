@@ -123,7 +123,18 @@ describe('Phase 0.3U â€” BidController', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it.each([{ amount_cents: 'abc', payment_method_id: 'pm_1' }, { amount_cents: 5000 }, { amount_cents: 5000, payment_method_id: 'card' }])(
+  it('BID7: takes the payment that the bidder has confirmed', async () => {
+    mockBidService.placeBid.mockResolvedValueOnce({ bidId: 99n, amountCents: 5000n, status: 'accepted' });
+    const res = await (app as NestFastifyApplication).inject({
+      method: 'POST', url: '/api/v1/auctions/1/items/1/bids', headers: { authorization: `Bearer ${buyerToken}` },
+      payload: { amount_cents: 5000, payment_intent_id: 'pi_1' },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(mockBidService.placeBid).toHaveBeenLastCalledWith(expect.objectContaining({ payment: { paymentIntentId: 'pi_1' } }));
+  });
+
+  it.each([{ amount_cents: 'abc', payment_method_id: 'pm_1' }, { amount_cents: 5000 }, { amount_cents: 5000, payment_method_id: 'card' },
+    { amount_cents: 5000, payment_intent_id: 'pi_1?x' }, { amount_cents: 5000, payment_method_id: 'pm_1', payment_intent_id: 'pi_1' }])(
     'BID6: refuses %j with 400', async (payload) => {
       const res = await (app as NestFastifyApplication).inject({
         method: 'POST', url: '/api/v1/auctions/1/items/1/bids', headers: { authorization: `Bearer ${buyerToken}` }, payload,
