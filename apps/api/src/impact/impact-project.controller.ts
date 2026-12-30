@@ -20,18 +20,15 @@ export class ImpactProjectController {
   }
 
   @Get()
-  @ApiOperation({ summary: 'List impact projects (public)' })
-  list(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.impactProjectService.listProjects(page, perPage);
+  @ApiOperation({ summary: 'List impact projects (public); filters: status, sdg' })
+  list(@Query() query: Record<string, unknown>) {
+    return this.impactProjectService.listProjects(query);
   }
 
   @Get(':impactProject')
-  @ApiOperation({ summary: 'Get impact project by ID or slug' })
+  @ApiOperation({ summary: 'An impact project by ID or slug, with its partners' })
   getOne(@Param('impactProject') impactProject: string) {
-    return this.impactProjectService.getProject(impactProject);
+    return this.impactProjectService.showProject(impactProject);
   }
 
   @Post()
@@ -40,7 +37,7 @@ export class ImpactProjectController {
   @Roles('admin', 'operator')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create impact project' })
-  store(@Body() body: { title: string; slug: string; sdg_number: number; funding_target_cents: number; currency?: string; description?: string; starts_on?: string; ends_on?: string }) {
+  store(@Body() body: Record<string, unknown>) {
     return this.impactProjectService.createProject(body);
   }
 
@@ -50,7 +47,7 @@ export class ImpactProjectController {
   @ApiBearerAuth()
   @HttpCode(200)
   @ApiOperation({ summary: 'Update impact project' })
-  update(@Param('impactProject') impactProject: string, @Body() body: { title?: string; description?: string; status?: string; ends_on?: string }) {
+  update(@Param('impactProject') impactProject: string, @Body() body: Record<string, unknown>) {
     return this.impactProjectService.updateProject(impactProject, body);
   }
 

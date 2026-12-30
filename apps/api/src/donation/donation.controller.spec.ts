@@ -48,9 +48,7 @@ const mockDonationService = {
     if (id === 999) throw new NotFoundException(`Donation ${id} not found`);
     return STUB_DONATION;
   },
-  taxReceipt: async (_userId: number, year: number) => ({
-    year, currency: 'EUR', total_donated_cents: 5000, total_deductible_cents: 5000, rows: [],
-  }),
+  taxReceipt: async (_userId: number, year?: string) => ({ fiscal_year: year ?? 'this one', summary: null, donations: [] }),
   createDonation: async () => ({ ...STUB_DONATION, id: 2 }),
 };
 
@@ -107,12 +105,10 @@ describe('Phase 0.3M — Donation controller', () => {
     expect(res.statusCode).toBe(404);
   });
 
-  it('DN5: GET /donations/tax-receipt/2026 returns 200 (route ordering fix)', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/donations/tax-receipt/2026', headers: { authorization: `Bearer ${makeToken()}` } });
+  it.each([['/2026', '2026'], ['', 'this one']])('DN5: GET /donations/tax-receipt%s is not read as the number of a donation', async (year, fiscal_year) => {
+    const res = await app.inject({ method: 'GET', url: `/api/v1/donations/tax-receipt${year}`, headers: { authorization: `Bearer ${makeToken()}` } });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.year).toBe(2026);
-    expect(body).toHaveProperty('total_donated_cents');
+    expect(JSON.parse(res.payload)).toMatchObject({ fiscal_year });
   });
 
   it('DN6: POST /donations creates donation and returns 201', async () => {

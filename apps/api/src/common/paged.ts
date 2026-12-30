@@ -27,6 +27,12 @@ export function idOf<F extends string>(query: Record<string, unknown>, field: F)
   return (value === undefined || value === '' ? {} : { [field]: BigInt(whole(typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value, field, 1)) }) as { [K in F]?: bigint };
 }
 
+/** A filter by one of the 17 goals of the United Nations, whatever the parameter is called. */
+export function sdgOf(query: Record<string, unknown>, parameter: string): { sdg_number?: number } {
+  const value = query[parameter];
+  return value === undefined || value === '' ? {} : { sdg_number: whole(Number(value), parameter, 1, 17) };
+}
+
 /** What somebody typed into the search field `q`, or null. */
 export const searchText = ({ q }: Record<string, unknown>): string | null => (typeof q === 'string' && q.trim() !== '' ? q.trim().slice(0, 100) : null);
 

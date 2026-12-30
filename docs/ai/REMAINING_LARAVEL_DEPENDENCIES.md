@@ -443,3 +443,15 @@ Tested on MariaDB in `venue/places-db.spec.ts`.
 - **Venues**: the map shows open venues with coordinates.
 - **Transfers of ownership** are visible to the two people and to admins. Operators see only their own.
 - **A slug** comes from the title, stays when the title changes, and is never only digits, because digits are read as an id. Institutions are the exception: they are looked up by slug first.
+
+### Donations and impact
+
+Tested on MariaDB in `impact/giving-db.spec.ts`. Donations, the ledger and impact events stay three separate records: nothing here writes to two of them.
+
+- **Donations**: the tax data comes from the recipient and the law (`DEDUCTION_BPS`), never from the donor, and stays as it was when the recipient changes. The amount is in whole cents, at least 1 EUR, always in EUR. A donation names at most one sale as its source. People see their own donations, admins see all. An operator sees only their own.
+- **No donation is paid for yet.** `POST /donations` records what somebody wants to give, as `pending`. Neither application takes money for it or confirms it.
+- **Recipients**: visitors see the active ones, without the Stripe account. The number of the organisation (`eik`) does not change.
+- **Impact projects**: nobody sets the collected amount by hand. The list says how much evidence and how many active partners a project has. Where a document is stored is for staff.
+- **SDG claims of a work**: one for each goal. Sending it again replaces the text, and staff must look at it again. Staff decide once, with `decision` (`approved` or `rejected`) and an optional `review_note`; a decision is in the audit log. A reviewer sends the `updated_at` of the text they have read, so a text that was changed in the meantime is not approved unseen.
+- **Rights of a work**: the licence must be an SPDX identifier, and the resale royalty is stored (at most 50%).
+- **Revisions of a work** keep all seven fields of Laravel. Two at the same time get two numbers.

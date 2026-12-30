@@ -97,7 +97,7 @@ export class ArtworkController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create SDG claim for artwork' })
-  createSdgClaim(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { sdg_number: number; rationale: string }) {
+  createSdgClaim(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.artworkService.createSdgClaim(artwork, user.id, user.role, body);
   }
 
@@ -134,7 +134,7 @@ export class ArtworkController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update rights statement for artwork' })
-  updateRights(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { rights_statement?: string; license_url?: string }) {
+  updateRights(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.artworkService.updateRights(artwork, user.id, user.role, body);
   }
 
@@ -153,7 +153,7 @@ export class ArtworkController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create revision for artwork' })
-  createRevision(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { title: string; medium?: string; description?: string; reason?: string }) {
+  createRevision(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.artworkService.createRevision(artwork, user.id, user.role, body);
   }
 
@@ -169,7 +169,7 @@ export class ArtworkController {
   @Get(':artwork/sdg-claims/:claim')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get a single SDG claim' })
-  showSdgClaim(@Param('artwork') artwork: string, @Param('claim') claim: string, @CurrentUser() user: AuthenticatedUser | null) {
+  showSdgClaim(@Param('artwork') artwork: string, @Param('claim', ParseIntPipe) claim: number, @CurrentUser() user: AuthenticatedUser | null) {
     return this.artworkService.getSdgClaim(artwork, claim, user);
   }
 
@@ -177,8 +177,8 @@ export class ArtworkController {
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Review (approve/reject) an SDG claim' })
-  reviewSdgClaim(@Param('artwork') artwork: string, @Param('claim') claim: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { approved: boolean; notes?: string }) {
+  @ApiOperation({ summary: 'Decide about an SDG claim: decision (approved or rejected), review_note' })
+  reviewSdgClaim(@Param('artwork') artwork: string, @Param('claim', ParseIntPipe) claim: number, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.artworkService.reviewSdgClaim(artwork, claim, user.id, user.role, body);
   }
 
