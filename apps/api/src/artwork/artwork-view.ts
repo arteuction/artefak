@@ -40,8 +40,8 @@ export function artworkView<T extends Row>({ users, image_derivatives, ...artwor
   };
 }
 
-/** Reads the fields that the artist may change. Fields that were not sent stay out of the result. */
-export function artworkInput(dto: Record<string, unknown> = {}) {
+/** Reads the fields that the artist may change. Fields that were not sent stay out of the result. `stored` is the artwork before a change. */
+export function artworkInput(dto: Record<string, unknown> = {}, stored?: { edition_number: number | null; edition_total: number | null }) {
   const data: Prisma.artworksUncheckedUpdateInput = {};
   const set = <K extends keyof typeof data>(field: K, read: (value: unknown, name: string) => (typeof data)[K]) => {
     if (dto[field] !== undefined) data[field] = read(dto[field], field);
@@ -55,9 +55,11 @@ export function artworkInput(dto: Record<string, unknown> = {}) {
   set('is_original', flag);
   set('edition_number', (v, f) => optionalWhole(v, f, 1, 65_535));
   set('edition_total', (v, f) => optionalWhole(v, f, 1, 65_535));
-  const { edition_number: number, edition_total: total } = data;
-  if (typeof number === 'number' && typeof total === 'number' && number > total)
-    throw new UnprocessableEntityException('edition_number must not be more than edition_total.');
+  if (data.edition_number !== undefined || data.edition_total !== undefined) {
+    const { edition_number: number = stored?.edition_number, edition_total: total = stored?.edition_total } = data;
+    if (typeof number === 'number' && typeof total === 'number' && number > total)
+      throw new UnprocessableEntityException('edition_number must not be more than edition_total.');
+  }
   return data;
 }
 

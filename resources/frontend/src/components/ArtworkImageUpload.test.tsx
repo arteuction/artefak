@@ -19,9 +19,10 @@ vi.mock('@uppy/aws-s3', () => ({
 }));
 
 const done = vi.fn();
+let leave: () => void;
 beforeEach(() => {
     vi.resetAllMocks();
-    render(<ArtworkImageUpload artworkId={7} onComplete={done} />);
+    leave = render(<ArtworkImageUpload artworkId={7} onComplete={done} />).unmount;
 });
 const uploaded = () => s3.uppy.emit('upload-success', { id: 'f' }, { status: 200, body: { key: 'quarantine/7/1.png' } });
 
@@ -37,6 +38,13 @@ describe('ArtworkImageUpload', () => {
         uploaded();
         await waitFor(() => expect(done).toHaveBeenCalledWith('quarantine/7/1.png'));
         expect(post).toHaveBeenCalledWith('/artworks/7/images/confirm', { key: 'quarantine/7/1.png' });
+    });
+
+    it('confirms an upload that ends after the artist left the page', async () => {
+        post.mockResolvedValue({ data: {} });
+        leave();
+        uploaded();
+        await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     });
 
     it('does not report success when the confirmation fails', async () => {

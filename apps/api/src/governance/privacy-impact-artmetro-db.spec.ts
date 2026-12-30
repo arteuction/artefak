@@ -205,6 +205,11 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
     expect(JSON.stringify(shown, (_k, v) => (typeof v === 'bigint' ? Number(v) : v))).not.toContain('9999');
     await db.bid.create({ data: { auction_item_id: id.item, user_id: id.buyer, amount_cents: 6000n, status: 'accepted' } as any });
     expect((await artmetro.artifact(`${P}-token`)).artifact.sale!.auction_item).toMatchObject({ current_bid_cents: 6000n, next_bid_cents: 6700n });
+    const { auction_id } = await db.auctionItem.findUniqueOrThrow({ where: { id: id.item } });
+    const { status } = await db.auction.findUniqueOrThrow({ where: { id: auction_id } });
+    await db.auction.update({ where: { id: auction_id }, data: { status: 'draft' } });
+    expect((await artmetro.artifact(`${P}-token`)).artifact.sale!.auction_item).toBeNull(); // not announced yet
+    await db.auction.update({ where: { id: auction_id }, data: { status } });
 
     await db.art_lots.update({ where: { id: id.lot }, data: { status: 'sold' } });
     await expect(artmetro.linkLot(n('artifact'), { id: n('admin'), role: 'admin' }, { art_lot_id: n('lot') })).rejects.toThrow('must be active');

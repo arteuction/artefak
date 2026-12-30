@@ -20,7 +20,7 @@ export class ArtmetroService {
       where: { id: artifact.art_lot_id },
       include: {
         artworks: { select: { id: true, title: true, slug: true } },
-        auction_items: { orderBy: { id: 'desc' }, take: 1, include: { auction: { include: { auction_rulesets: true } } } },
+        auction_items: { where: { auction: { status: { not: 'draft' } } }, orderBy: { id: 'desc' }, take: 1, include: { auction: { include: { auction_rulesets: true } } } },
       },
     });
     if (!lot) return { artifact: { ...label(artifact), sale: null }, artwork: await this.labelled(artifact) };

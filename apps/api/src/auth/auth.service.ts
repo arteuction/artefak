@@ -17,6 +17,7 @@ import { isErased } from './erased-user';
 
 const ACCESS_TOKEN_TTL  = 15 * 60;         // 15 minutes
 const REFRESH_TOKEN_TTL = 30 * 24 * 3600;  // 30 days
+const USED_TOKEN_SECONDS = 20;             // how long a used refresh token still works
 
 /** Its own key, so that a link from an e-mail can never be used as an access token. */
 const verificationSecret = () =>
@@ -108,8 +109,8 @@ export class AuthService {
 
   /**
    * Exchanges a refresh token for a new pair. The owner comes from the stored row, never from the caller.
-   * The conditional UPDATE lets exactly one of several concurrent uses through; the others wait for
-   * its commit, so ending every session also ends the one it has just created.
+   * A page that is reloaded or loses its connection may never get the answer, and then sends the same
+   * token again. So a token works for a few more seconds after its use. After that, a second use means theft.
    */
   async rotateRefreshToken(incomingRefreshToken: string): Promise<TokenPair> {
     const tokenHash = crypto.createHash('sha256').update(incomingRefreshToken).digest('hex');
@@ -126,11 +127,14 @@ export class AuthService {
     if (row.revoked_at === null && new Date(row.expires_at) < new Date())
       throw new UnauthorizedException('Refresh token expired');
 
-    const pair = row.revoked_at !== null ? null : await retryOnDeadlock(() => this.prisma.$transaction(async (tx) => {
-      const claimed = await tx.$executeRaw`
-        UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE id = ${row.id} AND revoked_at IS NULL
+    const pair = await retryOnDeadlock(() => this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE id = ${row.id} AND revoked_at IS NULL`;
+      const usable = await tx.$queryRaw<unknown[]>`
+        SELECT id FROM refresh_tokens
+        WHERE id = ${row.id} AND expires_at > UTC_TIMESTAMP() AND revoked_at >= UTC_TIMESTAMP() - INTERVAL ${USED_TOKEN_SECONDS} SECOND
+        FOR UPDATE
       `;
-      if (claimed === 0) return null;
+      if (usable.length === 0) return null;
 
       const user = await tx.user.findUnique({
         where: { id: row.user_id },
@@ -144,7 +148,7 @@ export class AuthService {
         role: user.role as UserRole,
         emailVerifiedAt: user.email_verified_at,
       }, tx);
-    }));
+    }, { isolationLevel: 'ReadCommitted' }));
 
     if (pair === null) {
       // A used token came back: assume theft and end every session of its owner.
@@ -160,16 +164,17 @@ export class AuthService {
     const tokenHash = crypto.createHash('sha256').update(incomingRefreshToken).digest('hex');
     await this.prisma.$executeRaw`
       UPDATE refresh_tokens
-      SET revoked_at = UTC_TIMESTAMP()
+      SET revoked_at = UTC_TIMESTAMP(), expires_at = UTC_TIMESTAMP()
       WHERE token_hash = ${tokenHash} AND revoked_at IS NULL
     `;
   }
 
   async revokeAllForUser(userId: number): Promise<void> {
+    // Also the tokens that were just used: they expire now, so they get no more seconds.
     await this.prisma.$executeRaw`
       UPDATE refresh_tokens
-      SET revoked_at = UTC_TIMESTAMP()
-      WHERE user_id = ${userId} AND revoked_at IS NULL
+      SET revoked_at = COALESCE(revoked_at, UTC_TIMESTAMP()), expires_at = UTC_TIMESTAMP()
+      WHERE user_id = ${userId} AND expires_at > UTC_TIMESTAMP()
     `;
   }
 

@@ -110,7 +110,7 @@ export class ArtworkService {
   async updateArtwork(idOrSlug: string, userId: number, role: string, dto: Record<string, unknown>) {
     const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
     return this.saved(() => this.prisma.artworks.update({
-      where: { id: artwork.id }, data: { ...artworkInput(dto), updated_at: new Date() }, select: ARTWORK_FIELDS,
+      where: { id: artwork.id }, data: { ...artworkInput(dto, artwork), updated_at: new Date() }, select: ARTWORK_FIELDS,
     }));
   }
 

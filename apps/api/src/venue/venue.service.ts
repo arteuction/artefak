@@ -56,10 +56,12 @@ export class VenueService {
   async showVenue(idOrSlug: string) {
     const { id } = await this.getVenue(idOrSlug);
     const now = new Date();
+    const today = new Date(now); // an exhibition is open on its last day, and most end dates have no time
+    today.setUTCHours(0, 0, 0, 0);
     const [venue, labels] = await Promise.all([
       this.prisma.venues.findUniqueOrThrow({ where: { id }, select: { ...VENUE_FIELDS, phone: true, email: true } }),
       this.prisma.artmetro_artifacts.findMany({
-        where: { is_active: true, deleted_at: null, exhibitions: { venue_id: id, is_active: true, starts_at: { lte: now }, ends_at: { gte: now } } },
+        where: { is_active: true, deleted_at: null, exhibitions: { venue_id: id, is_active: true, starts_at: { lte: now }, ends_at: { gte: today } } },
         orderBy: [{ exhibition_id: 'asc' }, { sort_order: 'asc' }, { id: 'asc' }], take: 200,
         select: { id: true, sellable_type: true, sellable_id: true, art_lots: { select: { artwork_id: true } } },
       }),

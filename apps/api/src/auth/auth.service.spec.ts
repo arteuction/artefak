@@ -134,7 +134,8 @@ describe('Phase 0.3V — AuthService', () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([{
       id: 1, user_id: 1, revoked_at: new Date(), expires_at: new Date(Date.now() + 10000),
     }]);
-    mockPrisma.$executeRaw.mockResolvedValueOnce(1); // revokeAll
+    mockPrisma.$queryRaw.mockResolvedValueOnce([]); // used too long ago
+    mockPrisma.$executeRaw.mockResolvedValue(1);
     await expect(svc.rotateRefreshToken('revoked-token')).rejects.toThrow(ForbiddenException);
   });
 
@@ -221,6 +222,7 @@ describe('Phase 0.3V — AuthService', () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([{
       id: 1, user_id: 1, revoked_at: null, expires_at: new Date(Date.now() + 60_000),
     }]);
+    mockPrisma.$queryRaw.mockResolvedValueOnce([{ id: 1 }]);
     mockPrisma.$executeRaw.mockResolvedValueOnce(1); // revoke used token
     mockPrisma.user.findUnique.mockResolvedValueOnce(null); // user gone
     await expect(svc.rotateRefreshToken('valid-token')).rejects.toThrow(UnauthorizedException);

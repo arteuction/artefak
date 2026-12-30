@@ -1,4 +1,5 @@
 import { Outlet, NavLink, Link, useNavigate } from 'react-router-dom';
+import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/context/AuthContext';
 import { Spinner } from '@/components/ui';
@@ -10,8 +11,16 @@ export default function Layout() {
     const navigate = useNavigate();
     const queryClient = useQueryClient();
 
+    const [failed, setFailed] = useState(false);
+
     const handleLogout = async () => {
-        await logout();
+        setFailed(false);
+        try {
+            await logout();
+        } catch {
+            setFailed(true);
+            return;
+        }
         queryClient.clear(); // the next person at this computer must not see these pages
         await refresh();
         navigate('/');
@@ -78,6 +87,12 @@ export default function Layout() {
             </header>
 
             {user?.email_verified_at === null && <ConfirmEmailNotice email={user.email} />}
+
+            {failed && (
+                <p role="alert" className="px-6 py-2 text-center text-sm text-red-600">
+                    You are still signed in. Please try to sign out again.
+                </p>
+            )}
 
             <main className="mx-auto max-w-7xl px-6 py-8">
                 {/* Pages ask who is signed in when they open, so they wait for the answer. */}

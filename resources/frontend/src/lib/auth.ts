@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { api } from './api';
-import { API_BASE, currentToken, isStatus, setAccessToken } from './session';
+import { API_BASE, currentToken, hasSession, isStatus, setAccessToken } from './session';
 
 export type AuthUser = {
     id: number;
@@ -11,7 +11,7 @@ export type AuthUser = {
     email_verified_at?: string | null;
 };
 
-/** The signed-in user, or null. Guests need no request. */
+/** The signed-in user, or null. Guests need no request. Null while `hasSession()` means: ask again later. */
 export async function getAuthUser(): Promise<AuthUser | null> {
     try {
         if ((await currentToken()) === null) return null;
@@ -37,7 +37,8 @@ export async function logout(): Promise<void> {
     try {
         await api.post('/auth/logout', null, { withCredentials: true }); // the cookie says which session to end
     } catch (error) {
-        if (!isStatus(error, 401)) throw error; // 401: the session had already ended
+        // 401 without a session: it had already ended. With one, the token could not be renewed, so nobody was signed out.
+        if (!isStatus(error, 401) || hasSession()) throw error;
     }
     setAccessToken(null);
 }

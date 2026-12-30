@@ -2,7 +2,9 @@
 import axios, { AxiosError, type AxiosAdapter, type AxiosInstance, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const token = (id: number, minutes: number) => `h.${btoa(JSON.stringify({ sub: id, exp: Date.now() / 1000 + minutes * 60 }))}.s`;
+let clockError = 0; // how many seconds the server is ahead of this computer
+const serverTime = () => Date.now() / 1000 + clockError;
+const token = (id: number, minutes: number) => `h.${btoa(JSON.stringify({ sub: id, iat: serverTime(), exp: serverTime() + minutes * 60 }))}.s`;
 
 let api: AxiosInstance;
 let session: typeof import('./session');
@@ -29,6 +31,7 @@ const server: AxiosAdapter = async (config: InternalAxiosRequestConfig) => {
         return answer(200, { access_token: accepted });
     }
     if (config.url === '/auth/logout' && logoutStatus !== 204) return answer(logoutStatus);
+    if (config.url === '/auth/logout' && !sent) return answer(401);
     if (sent && sent !== `Bearer ${accepted}`) return answer(401);
     if (config.url === '/me' && !sent) return answer(401);
     return answer(200, { id: 1, data: config.data });
@@ -37,6 +40,7 @@ const server: AxiosAdapter = async (config: InternalAxiosRequestConfig) => {
 beforeEach(async () => {
     vi.resetModules();
     localStorage.clear();
+    clockError = 0;
     [seen, accepted, refreshStatus, logoutStatus, loginStatus, issued] = [[], null, 200, 204, 200, 0];
     axios.defaults.adapter = server;
     ({ api } = await import('./api'));
@@ -70,6 +74,41 @@ describe('session with the NestJS API', () => {
         session.setAccessToken(accepted);
         await api.get('/artworks/draft');
         expect(seen).toEqual(['post /api/v1/auth/refresh', 'get /artworks/draft +token']);
+    });
+
+    it.each([-3600, 3600])('a wrong clock (%i s) does not change when a token is renewed', async (error) => {
+        clockError = error;
+        await auth.login('a@b.c', 'secret');
+        await api.get('/artworks/draft');
+        expect(seen).toEqual(['post /api/v1/auth/login', 'get /artworks/draft +token']);
+    });
+
+    it('tells the page when the session was refused, or when another tab changed the user', async () => {
+        const changed = vi.fn();
+        const stop = session.onSessionChange(changed);
+        const elsewhere = (oldValue: string | null, newValue: string | null) =>
+            window.dispatchEvent(new StorageEvent('storage', { key: 'signed_in', oldValue, newValue }));
+        elsewhere('1', '1'); // only a renewal
+        expect(changed).not.toHaveBeenCalled();
+        elsewhere('1', '2');
+        elsewhere('2', null);
+        expect(changed.mock.calls).toEqual([[false], [false]]);
+
+        localStorage.setItem('signed_in', '1');
+        refreshStatus = 503;
+        await session.currentToken();
+        expect(changed).toHaveBeenCalledTimes(2);
+        refreshStatus = 401;
+        await session.currentToken();
+        expect(changed).toHaveBeenLastCalledWith(true);
+        stop();
+    });
+
+    it('does not say "signed out" when the server never heard of it', async () => {
+        localStorage.setItem('signed_in', '1');
+        refreshStatus = 503;
+        await expect(auth.logout()).rejects.toThrow();
+        expect(session.hasSession()).toBe(true);
     });
 
     it('repeats a refused request once with a new token and the same body', async () => {

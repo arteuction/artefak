@@ -99,7 +99,7 @@ export default function ConsignmentListPage() {
                                     )}
                                     <div className="flex items-center gap-3 mt-1 text-xs text-[var(--color-text-muted)]">
                                         {c.artwork?.medium && <span>{c.artwork.medium}</span>}
-                                        <span>Commission: {(c.commission_bps / 100).toFixed(0)}%</span>
+                                        <span>Commission: {c.commission_bps / 100}%</span>
                                     </div>
                                     {c.notes && (
                                         <p className="text-xs text-[var(--color-text-muted)] mt-1 line-clamp-2">
