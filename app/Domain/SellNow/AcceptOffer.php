@@ -6,6 +6,7 @@ namespace App\Domain\SellNow;
 
 use App\Domain\Asset\CloseArtLot;
 use App\Domain\Outbox\AppendDomainEvent;
+use App\Models\ArtLot;
 use App\Models\SellNowOffer;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -15,6 +16,8 @@ final class AcceptOffer
     public function execute(SellNowOffer $offer): SellNowOffer
     {
         return DB::transaction(function () use ($offer): SellNowOffer {
+            // Lock the lot first, so that two offers on one lot cannot both be accepted.
+            $artLot = ArtLot::lockForUpdate()->find($offer->art_lot_id);
             $locked = SellNowOffer::lockForUpdate()->findOrFail($offer->id);
 
             if ($locked->status === 'accepted') {
@@ -23,6 +26,15 @@ final class AcceptOffer
 
             if (! in_array($locked->status, ['submitted', 'countered'], true)) {
                 throw new InvalidArgumentException("Cannot accept offer in status: {$locked->status}.");
+            }
+
+            // The caller was authorized for the status it saw: a counter-offer needs the buyer's consent.
+            if ($locked->status !== $offer->status) {
+                throw new InvalidArgumentException('The offer has changed. Please reload it.');
+            }
+
+            if ($artLot !== null && $artLot->status !== 'active') {
+                throw new InvalidArgumentException("ArtLot is no longer available (status: {$artLot->status}).");
             }
 
             $agreedPrice = $locked->status === 'countered'
@@ -34,7 +46,6 @@ final class AcceptOffer
                 'status'             => 'accepted',
             ]);
 
-            $artLot = $locked->artLot;
             if ($artLot) {
                 (new AppendDomainEvent())->execute(
                     aggregate: $artLot,

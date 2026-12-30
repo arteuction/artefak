@@ -83,7 +83,7 @@ final class SellNowOfferController extends Controller
     /** POST /api/v1/sell-now-offers/{offer}/accept */
     public function accept(Request $request, SellNowOffer $offer): JsonResponse
     {
-        $this->authorize('actOnOffer', $offer);
+        $this->authorize('accept', $offer);
 
         try {
             $offer = (new AcceptOffer())->execute($offer);

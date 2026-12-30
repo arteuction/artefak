@@ -20,7 +20,21 @@ final class SellNowOfferPolicy
             || in_array($user->role, self::STAFF, true);
     }
 
-    /** Accept or reject an offer — must be a party (buyer or consignor) or staff. */
+    /** Accept — the other side decides: the consignor on an offer, the buyer on a counter-offer. */
+    public function accept(User $user, SellNowOffer $offer): bool
+    {
+        if (in_array($user->role, self::STAFF, true)) {
+            return true;
+        }
+
+        return match ($offer->status) {
+            'submitted' => $offer->artLot->consignor_id === $user->id,
+            'countered' => $offer->buyer_id === $user->id,
+            default     => $this->actOnOffer($user, $offer),
+        };
+    }
+
+    /** Reject an offer — must be a party (buyer or consignor) or staff. */
     public function actOnOffer(User $user, SellNowOffer $offer): bool
     {
         $lot = $offer->artLot;

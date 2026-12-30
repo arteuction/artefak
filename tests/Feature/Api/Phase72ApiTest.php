@@ -221,6 +221,72 @@ final class Phase72ApiTest extends TestCase
         $this->assertSame('accepted', $response->json('status'));
     }
 
+    public function test_buyer_cannot_accept_their_own_offer(): void
+    {
+        $lot   = $this->makeActiveSellNowLot($this->makeArtist());
+        $buyer = $this->makeBuyer();
+        $offer = $this->makeOffer($lot, $buyer);
+
+        $this->actingAs($buyer)->postJson("/api/v1/sell-now-offers/{$offer->id}/accept")->assertForbidden();
+
+        $this->assertSame('submitted', $offer->fresh()->status);
+        $this->assertSame('active', $lot->fresh()->status);
+    }
+
+    public function test_only_the_buyer_can_accept_a_counter_offer(): void
+    {
+        $artist = $this->makeArtist();
+        $buyer  = $this->makeBuyer();
+        $offer  = $this->makeOffer($this->makeActiveSellNowLot($artist), $buyer, 'countered');
+        $offer->update(['counter_price_cents' => 95000]);
+
+        $this->actingAs($artist)->postJson("/api/v1/sell-now-offers/{$offer->id}/accept")->assertForbidden();
+        $this->actingAs($buyer)->postJson("/api/v1/sell-now-offers/{$offer->id}/accept")->assertOk();
+
+        $this->assertSame(95000, (int) $offer->fresh()->agreed_price_cents);
+    }
+
+    public function test_staff_can_accept_an_offer(): void
+    {
+        $offer = $this->makeOffer($this->makeActiveSellNowLot($this->makeArtist()), $this->makeBuyer());
+
+        $this->actingAs($this->makeAdmin())->postJson("/api/v1/sell-now-offers/{$offer->id}/accept")->assertOk();
+    }
+
+    public function test_a_lot_is_sold_through_one_offer_only(): void
+    {
+        $artist = $this->makeArtist();
+        $lot    = $this->makeActiveSellNowLot($artist);
+        $first  = $this->makeOffer($lot, $this->makeBuyer());
+        $second = $this->makeOffer($lot, $this->makeBuyer());
+
+        $this->actingAs($artist)->postJson("/api/v1/sell-now-offers/{$first->id}/accept")->assertOk();
+        $this->actingAs($artist)->postJson("/api/v1/sell-now-offers/{$second->id}/accept")->assertStatus(422);
+
+        $this->assertSame('submitted', $second->fresh()->status);
+    }
+
+    public function test_acceptance_is_refused_when_the_offer_changed_after_authorization(): void
+    {
+        $offer = $this->makeOffer($this->makeActiveSellNowLot($this->makeArtist()), $this->makeBuyer());
+        SellNowOffer::whereKey($offer->id)->update(['status' => 'countered', 'counter_price_cents' => 500000]);
+
+        $this->expectException(\InvalidArgumentException::class);
+        (new \App\Domain\SellNow\AcceptOffer())->execute($offer);
+    }
+
+    public function test_purchase_checks_the_current_state_of_the_lot(): void
+    {
+        $lot = $this->makeActiveSellNowLot($this->makeArtist());
+        $lot->update(['buy_now_price_cents' => 90000]);
+        $stale = $lot->fresh(); // what a second buyer's request loaded
+
+        (new \App\Domain\SellNow\PurchaseAtFixedPrice())->execute($lot, $this->makeBuyer());
+
+        $this->expectException(\InvalidArgumentException::class);
+        (new \App\Domain\SellNow\PurchaseAtFixedPrice())->execute($stale, $this->makeBuyer());
+    }
+
     /** @test */
     public function test_unauthenticated_cannot_reject_offer(): void
     {
