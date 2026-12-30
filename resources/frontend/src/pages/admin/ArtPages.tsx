@@ -80,12 +80,15 @@ type Lot = {
     starting_bid_cents: number | null; reserve_price_cents: number | null; buy_now_price_cents: number | null; estimate_low_cents: number | null; estimate_high_cents: number | null;
     auction: { id: number; title: string } | null;
 };
-/** What the staff does next with a lot that the seller has submitted. */
-const NEXT: Record<string, [string, string, string]> = {
-    submitted:    ['verify', 'Start the check', 'The seller sees that the lot is being checked.'],
-    verification: ['approve', 'Approve', 'The lot is in order. Visitors do not see it yet.'],
-    approved:     ['catalogue', 'Put in the catalogue', 'Everybody will see the lot. It can join an auction.'],
-};
+/** What the staff does next with a lot that the seller has submitted: the transition, the button and what it means. */
+function nextStep({ status, sale_mode }: Lot): [string, string, string] | null {
+    const [auction, direct] = [sale_mode === 'auction' || sale_mode === 'hybrid', sale_mode !== 'auction'];
+    if (status === 'submitted') return ['verify', 'Start the check', 'The seller sees that the lot is being checked.'];
+    if (status === 'verification') return ['approve', 'Approve', 'The lot is in order. Visitors do not see it yet.'];
+    if (status === 'approved') return ['catalogue', 'Put in the catalogue', `Everybody will see the lot.${auction ? ' It can join an auction.' : ''}${direct ? ' Nobody can buy it before you put it on sale.' : ''}`];
+    if (status === 'catalogued' && direct) return ['activate', 'Put on sale', 'From now on people can buy it at its price or make an offer.'];
+    return null;
+}
 
 export function LotsPage() {
     return (
@@ -110,7 +113,7 @@ export function LotsPage() {
                 }} />;
             }}
             actions={(row) => {
-                const [step, label, question] = NEXT[row.status] ?? [];
+                const [step, label, question] = nextStep(row) ?? [];
                 return step && <Action label={label!} about={row.artwork.title} question={question} run={() => api.post(`/art-lots/${row.id}/transitions/${step}`)} />;
             }} />
     );

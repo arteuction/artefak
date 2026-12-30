@@ -2,13 +2,14 @@ import { Injectable, NotFoundException, UnprocessableEntityException } from '@ne
 import type { Auction, Prisma } from '@prisma/client';
 import { randomBytes } from 'node:crypto';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
+import { declineUndecided, releaseOutbid, UNDECIDED } from '../auction/undecided-bids';
 import { FOR_SALE } from '../art-lot/mark-lot-sold';
 import { logged, loggedCreate } from '../common/activity-log';
 import { moment, oneOf, optionalText, optionalWhole, text, whole } from '../common/input';
 import { containing, paged, searchText } from '../common/paged';
 import { slugify } from '../library/book-content.service';
 import { PrismaService } from '../prisma.service';
-import { appendDomainEvent } from '../settlement/append-domain-event';
+import { StripeService } from '../stripe/stripe.service';
 
 type Json = Record<string, unknown>;
 type Tx = Prisma.TransactionClient;
@@ -16,14 +17,14 @@ const refuse = (message: string): never => { throw new UnprocessableEntityExcept
 
 /** Lots that an auction can take: only these can be sold when it closes. */
 const AUCTION_MODES = ['auction', 'hybrid'] as const;
-/** A bid below the reserve waits for the seller. Until then the lot may still be sold to that bidder. */
-const UNDECIDED = { status: 'reserve_not_met', reserves: { is: { status: { in: ['not_reached', 'counter_offered'] } } } } satisfies Prisma.AuctionItemWhereInput;
 const person = { select: { id: true, name: true } } as const;
+
+const save = (tx: Tx, id: bigint, data: Prisma.AuctionUncheckedUpdateInput) => logged(tx, 'auction', id, () => tx.auction.update({ where: { id }, data }));
 
 /** Creates and runs auctions: draft → published → live → closed. A person takes each step; only bidding ends by itself. */
 @Injectable()
 export class AuctionAdminService {
-  constructor(private readonly prisma: PrismaService, private readonly closeItem: CloseAuctionItemService) {}
+  constructor(private readonly prisma: PrismaService, private readonly closeItem: CloseAuctionItemService, private readonly stripe: StripeService) {}
 
   /** The auction with its lots, their reserve prices and highest bids. Not for visitors. */
   async show(auctionId: number) {
@@ -100,7 +101,7 @@ export class AuctionAdminService {
       if (next.currency && next.currency !== auction.currency && await tx.auctionItem.count({ where: { auction_id: auction.id } }))
         refuse('The currency cannot change once the auction has lots.');
       if (next.status === 'published') await this.assertReady(tx, auction.id, next.ends_at);
-      return tx.auction.update({ where: { id: auction.id }, data: next });
+      return save(tx, auction.id, next);
     }) };
   }
 
@@ -108,7 +109,7 @@ export class AuctionAdminService {
   async publish(auctionId: number) {
     return { data: await this.withAuction(auctionId, ['draft'], 'publish', async (tx, auction) => {
       await this.assertReady(tx, auction.id, auction.ends_at);
-      return tx.auction.update({ where: { id: auction.id }, data: { status: 'published' } });
+      return save(tx, auction.id, { status: 'published' });
     }) };
   }
 
@@ -117,7 +118,7 @@ export class AuctionAdminService {
     return { data: await this.withAuction(auctionId, ['published'], 'open', async (tx, auction) => {
       await this.assertReady(tx, auction.id, auction.ends_at);
       await tx.auctionItem.updateMany({ where: { auction_id: auction.id, status: 'pending' }, data: { status: 'open' } });
-      return tx.auction.update({ where: { id: auction.id }, data: { status: 'live' } });
+      return save(tx, auction.id, { status: 'live' });
     }) };
   }
 
@@ -127,7 +128,7 @@ export class AuctionAdminService {
     if (!auction) throw new NotFoundException(`Auction ${auctionId} not found`);
     if (auction.status === 'live')
       for (const { id } of await this.prisma.auctionItem.findMany({ where: { auction_id: auction.id, status: 'open' }, select: { id: true } })) await this.closeItem.execute(id);
-    return { data: await this.withAuction(auctionId, ['live'], 'close', (tx, { id }) => tx.auction.update({ where: { id }, data: { status: 'closed' } })) };
+    return { data: await this.withAuction(auctionId, ['live'], 'close', (tx, { id }) => save(tx, id, { status: 'closed' })) };
   }
 
   /** Without `lot_number` the lot gets the next one. `decline_bid` ends an undecided bid from an earlier auction. */
@@ -135,7 +136,8 @@ export class AuctionAdminService {
     const lotId = BigInt(whole(dto?.art_lot_id, 'art_lot_id', 1));
     const wanted = optionalWhole(dto.lot_number, 'lot_number', 1, 65_535);
     const step = optionalWhole(dto.bid_increment_cents, 'bid_increment_cents', 100);
-    return { data: await this.withAuction(auctionId, ['draft', 'published'], 'add lots to', async (tx, auction) => {
+    const freed: bigint[] = [];
+    const item = await this.withAuction(auctionId, ['draft', 'published'], 'add lots to', async (tx, auction) => {
       if (await tx.auctionItem.count({ where: { auction_id: auction.id, art_lot_id: lotId } })) refuse('This lot is already in the auction.');
       if (wanted !== null && await tx.auctionItem.count({ where: { auction_id: auction.id, lot_number: wanted } })) refuse(`The number ${wanted} is taken.`);
 
@@ -149,7 +151,9 @@ export class AuctionAdminService {
       if (lot.currency !== auction.currency) refuse(`The prices of this lot are in ${lot.currency}, the auction is in ${auction.currency}.`);
       const other = await tx.auctionItem.findFirst({ where: { art_lot_id: lotId, status: { in: ['pending', 'open'] } }, select: { auction: { select: { title: true } } } });
       if (other) refuse(`This lot is already in the auction "${other.auction.title}".`);
-      await this.declineUndecided(tx, lotId, dto.decline_bid === true, actorId);
+      const undecided = await tx.auctionItem.findFirst({ where: { art_lot_id: lotId, ...UNDECIDED }, select: { auction: { select: { title: true } } } });
+      if (undecided && dto.decline_bid !== true) refuse(`The highest bid for this lot in "${undecided.auction.title}" is still waiting for the seller. Decline it to use the lot here.`);
+      freed.push(...await declineUndecided(tx, lotId, actorId, new Date()));
 
       const { _max } = await tx.auctionItem.aggregate({ where: { auction_id: auction.id }, _max: { lot_number: true } });
       const now = new Date();
@@ -160,7 +164,9 @@ export class AuctionAdminService {
         },
         select: { id: true, auction_id: true, art_lot_id: true, lot_number: true, bid_increment_cents: true, status: true },
       });
-    }) };
+    });
+    await releaseOutbid(this.prisma, this.stripe, freed);
+    return { data: item };
   }
 
   async removeItem(auctionId: number, itemId: number): Promise<void> {
@@ -204,19 +210,6 @@ export class AuctionAdminService {
     if (gone.length > 0) refuse(`These lots can no longer be sold, remove them first: ${gone.map(({ lot_number, art_lots }) => `${lot_number} (${art_lots.status})`).join(', ')}.`);
   }
 
-  /** Otherwise the seller could accept that bid while somebody else wins the same lot here. */
-  private async declineUndecided(tx: Tx, lotId: bigint, confirmed: boolean, actorId: number): Promise<void> {
-    for (const { reserves, auction } of await tx.auctionItem.findMany({ where: { art_lot_id: lotId, ...UNDECIDED }, select: { reserves: true, auction: { select: { title: true } } } })) {
-      if (!confirmed) refuse(`The highest bid for this lot in "${auction.title}" is still waiting for the seller. Decline it to use the lot here.`);
-      const now = new Date();
-      await tx.reserves.update({ where: { id: reserves!.id }, data: { status: 'declined', decided_by: BigInt(actorId), decided_at: now, updated_at: now } });
-      await appendDomainEvent(tx, {
-        aggregateType: 'Reserve', aggregateId: reserves!.id, eventType: 'reserve.declined',
-        payload: { auction_item_id: Number(reserves!.auction_item_id), decided_by: actorId }, idempotencyKey: `reserve.declined:${reserves!.id}`,
-      });
-    }
-  }
-
   /** Runs `work` with the auction locked, if it has one of `statuses`. The lots are locked first, as for a bid. */
   private withAuction<T>(auctionId: number, statuses: Auction['status'][], action: string, work: (tx: Tx, auction: Auction) => Promise<T>): Promise<T> {
     const id = BigInt(auctionId);
@@ -226,7 +219,7 @@ export class AuctionAdminService {
       const auction = await tx.auction.findUnique({ where: { id } });
       if (!auction) throw new NotFoundException(`Auction ${auctionId} not found`);
       if (!statuses.includes(auction.status)) refuse(`Auction must be in [${statuses.join(', ')}] to ${action}. Current status: [${auction.status}].`);
-      return logged(tx, 'auction', id, () => work(tx, auction));
+      return work(tx, auction);
     }, { isolationLevel: 'ReadCommitted' });
   }
 }

@@ -38,6 +38,7 @@ export const optionalDay = (value: unknown, field: string): Date | null => (miss
 /** A moment in ISO format. Without a time zone it is UTC, as everywhere in the database. */
 export function moment(value: unknown, field: string): Date {
   const [, date, time = '00:00', zone = 'Z'] = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)(Z|[+-]\d{2}:\d{2})?)?$/.exec(typeof value === 'string' ? value : '') ?? [];
+  if (date) day(date, field); // 30 February would become 2 March
   const result = date ? new Date(`${date}T${time}${zone}`) : null;
   // A TIMESTAMP column of MariaDB ends in January 2038.
   return result && !isNaN(result.getTime()) && result.getUTCFullYear() >= 1971 && result.getUTCFullYear() < 2038 ? result : fail(`${field} must be a date and time (YYYY-MM-DDTHH:MM:SSZ).`);

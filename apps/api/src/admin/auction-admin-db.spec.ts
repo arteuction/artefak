@@ -3,6 +3,7 @@
  *
  * Requires DATABASE_URL pointing to a migrated database named exactly arteuction_test.
  */
+import { jest } from '@jest/globals';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 import { BidConcurrencyService } from '../auction/bid-concurrency.service';
 import { ReserveService } from '../reserve/reserve.service';
@@ -16,7 +17,7 @@ const DAY = 86_400_000;
 describeWithDb('Running an auction on MariaDB', () => {
   let db: PrismaService; let auctions: AuctionAdminService; let bids: BidConcurrencyService; let reserves: ReserveService;
   let seller: bigint; let buyer: bigint; let boss: number; let rules: bigint; let n = 0;
-  const stripe = { enabled: false } as any;
+  const stripe = { enabled: true, cancelPaymentIntent: jest.fn() as any };
 
   beforeAll(async () => {
     db = new PrismaService();
@@ -24,8 +25,8 @@ describeWithDb('Running an auction on MariaDB', () => {
     const [{ name }] = await db.$queryRaw<[{ name: string }]>`SELECT DATABASE() AS name`;
     if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
     await cleanup();
-    const closer = new CloseAuctionItemService(db, stripe);
-    auctions = new AuctionAdminService(db, closer); bids = new BidConcurrencyService(db); reserves = new ReserveService(db, closer);
+    const closer = new CloseAuctionItemService(db, stripe as any);
+    auctions = new AuctionAdminService(db, closer, stripe as any); bids = new BidConcurrencyService(db); reserves = new ReserveService(db, closer);
     const user = async (key: string, role: any) => (await db.user.create({ data: { name: `${P} ${key}`, email: `${P}-${key}@test.invalid`, password: 'x', role } })).id;
     [seller, buyer] = [await user('Seller', 'artist'), await user('Buyer', 'buyer')];
     boss = Number(await user('Boss', 'admin'));
@@ -72,7 +73,7 @@ describeWithDb('Running an auction on MariaDB', () => {
     expect(data.slug).toMatch(new RegExp(`^${P}-зимен-търг-[0-9a-f]{8}$`));
     for (const [wrong, message] of [
       [{ title: ' ' }, 'title is required'], [{ starts_at: 'tomorrow' }, 'starts_at must be a date'], [{ ends_at: undefined }, 'ends_at must be a date'],
-      [{ ends_at: '2090-01-01' }, 'ends_at must be a date'], [times(2 * DAY, DAY), 'ends_at must be after starts_at.'], [{ currency: 'euro' }, 'currency must have three letters.'],
+      [{ ends_at: '2090-01-01' }, 'ends_at must be a date'], [{ ends_at: '2027-02-30T18:00' }, 'ends_at must be a date'], [times(2 * DAY, DAY), 'ends_at must be after starts_at.'], [{ currency: 'euro' }, 'currency must have three letters.'],
       [{ ruleset_id: 999_999_999 }, 'ruleset_id 999999999 does not exist.'], [{ venue_id: 999_999_999 }, 'venue_id 999999999 does not exist.'],
     ] as [object, string][]) await expect(auction(wrong)).rejects.toThrow(message);
   });
@@ -157,7 +158,11 @@ describeWithDb('Running an auction on MariaDB', () => {
 
     expect((await auctions.availableLots(next, { q: `${P} work ${n}` } as any)).data).toEqual([expect.objectContaining({ id: BigInt(lotId), undecided: { auction: { id: BigInt(id), title: `${P} Winter` }, highest_bid_cents: 2000n } })]);
     await expect(add(next, lotId)).rejects.toThrow(`The highest bid for this lot in "${P} Winter" is still waiting for the seller.`);
+    await db.bid.updateMany({ where: { auction_item_id: item }, data: { stripe_payment_intent_id: `pi_${P}`, payment_status: 'authorized' } });
+    stripe.cancelPaymentIntent.mockClear();
     await add(next, lotId, { decline_bid: true });
+    expect(stripe.cancelPaymentIntent.mock.calls).toEqual([[`pi_${P}`]]);
+    expect(await db.bid.findFirstOrThrow({ where: { auction_item_id: item } })).toMatchObject({ status: 'outbid' });
     expect(await db.reserves.findUniqueOrThrow({ where: { id: reserve.id } })).toMatchObject({ status: 'declined', decided_by: BigInt(boss) });
     await expect(reserves.waive(Number(reserve.id), { id: boss, role: 'admin' } as any)).rejects.toThrow('already resolved');
   });

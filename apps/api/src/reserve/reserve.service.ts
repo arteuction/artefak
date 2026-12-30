@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { CloseAuctionItemService, type LockedItem } from '../auction/close-auction-item.service';
+import { FOR_SALE } from '../art-lot/mark-lot-sold';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
@@ -113,6 +114,8 @@ export class ReserveService {
     const reserve = await tx.reserves.findUniqueOrThrow({ where: { id: BigInt(reserveId) } });
     if (reserve.status !== 'not_reached' || item?.status !== 'reserve_not_met')
       throw new UnprocessableEntityException(`Reserve #${reserveId} is already resolved (status: ${reserve.status}).`);
+    if (!(FOR_SALE as readonly string[]).includes(item.lot_status))
+      throw new UnprocessableEntityException(`The lot can no longer be sold (status: ${item.lot_status}).`);
     return { item, reserve };
   }
 

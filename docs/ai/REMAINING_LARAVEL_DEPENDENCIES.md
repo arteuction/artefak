@@ -347,7 +347,7 @@ Every Filament resource has a page under `/admin` in `resources/frontend`. The t
 - An auction can change only as a draft or when it is announced. After the start nothing changes any more, not even its rules.
 - The slug comes from the title. A sent slug is ignored.
 - A lot joins an auction only when it can be sold there: status `catalogued`, `scheduled` or `active`, sale mode `auction` or `hybrid`, the same currency, and in no other waiting or open auction. Without `lot_number` it gets the next number.
-- A bid below the reserve price stays with the seller to decide. Such a lot joins another auction only with `decline_bid: true`, which declines that bid. Otherwise the lot could be sold twice.
+- A bid below the reserve price stays with the seller to decide. Such a lot joins another auction only with `decline_bid: true`, which declines that bid. The same happens when the lot is sold at a fixed price or with an accepted offer. The reserved money of that bidder is then free (`auction/undecided-bids.ts`).
 - An auction starts only when every lot can still be sold and its end is still to come.
 - New: `GET /admin/auctions/{id}`, `GET /admin/auctions/{id}/available-lots`, `GET /admin/lots`.
 

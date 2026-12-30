@@ -266,7 +266,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     await db.auction.update({ where: { id: auction.id }, data: { status: 'draft' } });
     await db.auctionItem.update({ where: { id: item.id }, data: { status: 'pending' } });
     const id = Number(auction.id);
-    const auctions = new AuctionAdminService(db, closer);
+    const auctions = new AuctionAdminService(db, closer, stripe as any);
     await auctions.publish(id);
     await auctions.open(id);
     await bid(item.id, bob, 1500);

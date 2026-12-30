@@ -3,9 +3,12 @@
  *
  * Requires DATABASE_URL pointing to a migrated database named exactly arteuction_test.
  */
+import { jest } from '@jest/globals';
 import { ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma.service';
+import { CloseAuctionItemService } from '../auction/close-auction-item.service';
+import { ReserveService } from '../reserve/reserve.service';
 import { SellNowService } from './sell-now.service';
 
 const describeWithDb = process.env.DATABASE_URL ? describe : describe.skip;
@@ -16,6 +19,7 @@ describeWithDb('Sell-now on MariaDB', () => {
   let svc: SellNowService;
   let seller: AuthenticatedUser; let buyer: AuthenticatedUser; let other: AuthenticatedUser; let admin: AuthenticatedUser;
   let n = 0;
+  const stripe = { enabled: true, cancelPaymentIntent: jest.fn() as any };
 
   beforeAll(async () => {
     db = new PrismaService();
@@ -23,7 +27,7 @@ describeWithDb('Sell-now on MariaDB', () => {
     const [{ name }] = await db.$queryRaw<[{ name: string }]>`SELECT DATABASE() AS name`;
     if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
     await cleanup();
-    svc = new SellNowService(db, { enabled: false } as any);
+    svc = new SellNowService(db, stripe as any);
     const user = async (key: string, role: string) => {
       const row = await db.user.create({ data: { name: key, email: `${P}_${key}@test.invalid`, password: 'x', role } as any });
       return { id: Number(row.id), email: row.email, role, emailVerifiedAt: null } as AuthenticatedUser;
@@ -41,6 +45,8 @@ describeWithDb('Sell-now on MariaDB', () => {
         `DELETE FROM domain_events WHERE aggregate_type = 'ArtLot' AND aggregate_id IN (${lots})`,
         `DELETE FROM ownership_transfers WHERE art_lot_id IN (${lots})`,
         `DELETE FROM sell_now_offers WHERE art_lot_id IN (${lots})`,
+        `DELETE e FROM domain_events e JOIN reserves r ON e.aggregate_type = 'Reserve' AND r.id = e.aggregate_id JOIN auction_items i ON i.id = r.auction_item_id WHERE i.art_lot_id IN (${lots})`,
+        `DELETE r FROM reserves r JOIN auction_items i ON i.id = r.auction_item_id WHERE i.art_lot_id IN (${lots})`,
         `DELETE b FROM bids b JOIN auction_items i ON i.id = b.auction_item_id WHERE i.art_lot_id IN (${lots})`,
         `DELETE FROM auction_items WHERE art_lot_id IN (${lots})`,
         `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
@@ -155,6 +161,27 @@ describeWithDb('Sell-now on MariaDB', () => {
     await expect(svc.purchaseAtFixedPrice(Number(contested.lot.id), buyer.id)).rejects.toThrow(UnprocessableEntityException);
     expect(await lotRow(contested.lot.id)).toMatchObject({ status: 'active' });
     expect(await db.sell_now_offers.count({ where: { art_lot_id: contested.lot.id } })).toBe(0);
+  });
+
+  it.each(['at the fixed price', 'with an accepted offer'])('a lot sold %s ends a bid that waited for the seller, and frees its money', async (way) => {
+    const lot = await newLot({ sale_mode: 'hybrid', buy_now_price_cents: 7000n, reserve_price_cents: 6000n });
+    const auction = await db.auction.create({ data: { title: 'A', slug: `${P}-r${n}`, status: 'closed', starts_at: new Date(), ends_at: new Date() } });
+    const item = await db.auctionItem.create({ data: { auction_id: auction.id, art_lot_id: lot.id, lot_number: 1, status: 'reserve_not_met' } });
+    const bid = await db.bid.create({ data: { auction_item_id: item.id, user_id: BigInt(other.id), amount_cents: 5000n, status: 'accepted', stripe_payment_intent_id: `pi_${P}_${n}`, payment_status: 'authorized' } as any });
+    const reserve = await db.reserves.create({ data: { auction_item_id: item.id, reserve_price_cents: 6000n, highest_bid_cents: 5000n, status: 'not_reached' } });
+
+    stripe.cancelPaymentIntent.mockClear();
+    if (way === 'at the fixed price') await svc.purchaseAtFixedPrice(Number(lot.id), buyer.id);
+    else await svc.acceptOffer(await offerOn(lot), seller);
+    expect(stripe.cancelPaymentIntent.mock.calls).toEqual([[`pi_${P}_${n}`]]);
+    expect(await db.reserves.findUniqueOrThrow({ where: { id: reserve.id } })).toMatchObject({ status: 'declined', decided_by: null });
+    expect(await db.bid.findUniqueOrThrow({ where: { id: bid.id } })).toMatchObject({ status: 'outbid' });
+    const later = new ReserveService(db, new CloseAuctionItemService(db, stripe as any));
+    await expect(later.waive(Number(reserve.id), seller)).rejects.toThrow('already resolved');
+    // Also when the lot went away in another way.
+    await db.reserves.update({ where: { id: reserve.id }, data: { status: 'not_reached' } });
+    await expect(later.waive(Number(reserve.id), seller)).rejects.toThrow('The lot can no longer be sold (status: sold).');
+    await expect(later.counterOffer(Number(reserve.id), seller, { counter_offer_cents: 5500 })).rejects.toThrow('The lot can no longer be sold');
   });
 
   it('paid → delivered → closed, and closing records the new owner once', async () => {

@@ -10,6 +10,9 @@ import AdminArea from './AdminArea';
 const { mockGet, mockPost, mockPatch, mockDelete } = vi.hoisted(() => ({ mockGet: vi.fn(), mockPost: vi.fn(), mockPatch: vi.fn(), mockDelete: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => ({ ...await importOriginal<typeof import('@/lib/api')>(), api: { get: mockGet, post: mockPost, patch: mockPatch, delete: mockDelete } }));
 
+// Not UTC, or a wrong conversion would give the right times. Winter is two hours ahead.
+vi.hoisted(() => { vi.stubEnv('TZ', 'Europe/Sofia'); });
+
 const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
 const RULES = { id: 3, name: 'House rules', reserve_enabled: true, default_bid_increment_cents: 1000, proxy_bid_enabled: false, max_bid_policy: 'disabled', tie_policy: 'first_wins' };
 const work = (id: number, title: string) => ({ id, title, slug: `work-${id}`, artist: { id: 9, name: 'Ana' } });
@@ -58,12 +61,15 @@ describe('a new auction', () => {
         press('Create');
         expect(screen.getByRole('alert')).toHaveTextContent('The end must be after the start.');
         expect(mockPost).not.toHaveBeenCalled();
+        fill('End', '');
+        fireEvent.submit(screen.getByLabelText('End').closest('form')!); // as for a date that the browser takes and JavaScript does not
+        expect(screen.getByRole('alert')).toHaveTextContent('Please look at the dates again.');
         fill('End', '2027-02-03T18:00');
         press('Create');
         expect(await screen.findByRole('heading', { level: 1, name: 'Winter' })).toBeInTheDocument();
         expect(screen.getByTestId('address')).toHaveTextContent('/admin/auctions/4');
         expect(mockPost.mock.calls).toEqual([['/admin/auctions', {
-            title: 'Winter', description: null, starts_at: new Date('2027-02-02T18:00').toISOString(), ends_at: new Date('2027-02-03T18:00').toISOString(), ruleset_id: 3,
+            title: 'Winter', description: null, starts_at: '2027-02-02T16:00:00.000Z', ends_at: '2027-02-03T16:00:00.000Z', ruleset_id: 3,
         }]]);
     });
 });
@@ -89,19 +95,45 @@ describe('an auction', () => {
         await waitFor(() => expect(screen.queryByRole('button', { name: /Winter/ })).not.toBeInTheDocument());
     });
 
-    it('takes a published auction back and changes it', async () => {
-        auction = { ...AUCTION, status: 'published', description: 'Old' };
+    it('takes a published auction back, and changes only what was changed', async () => {
+        auction = { ...AUCTION, status: 'published', description: 'Old', starts_at: '2027-02-02T16:00:30.000Z', ends_at: '2027-07-02T16:00:00.000Z' };
+        rules = []; // an older list, without the rules that a colleague has just chosen
         show('/admin/auctions/4');
         fireEvent.click(await screen.findByRole('button', { name: 'Change title, times or rules' }));
-        expect(await screen.findByLabelText('Description')).toHaveValue('Old');
-        const start = (screen.getByLabelText('Start') as HTMLInputElement).value;
-        expect(Math.abs(new Date(start).getTime() - new Date(AUCTION.starts_at).getTime())).toBeLessThan(60_000);
-        fill('Rules', '');
+        expect(await screen.findByLabelText('Start')).toHaveValue('2027-02-02T18:00');
+        expect(screen.getByLabelText('End')).toHaveValue('2027-07-02T19:00'); // summer
+        expect(screen.getByLabelText('Rules')).toHaveValue('3');
+        fill('Title', 'Late winter');
         press('Save');
-        await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/admin/auctions/4', expect.objectContaining({ title: 'Winter', description: 'Old', ruleset_id: null })));
+        await waitFor(() => expect(mockPatch.mock.calls).toEqual([['/admin/auctions/4', { title: 'Late winter' }]]));
+        fireEvent.click(await screen.findByRole('button', { name: 'Change title, times or rules' }));
+        fill('Rules', ''); fill('End', '2027-07-03T19:00');
+        press('Save');
+        await waitFor(() => expect(mockPatch).toHaveBeenLastCalledWith('/admin/auctions/4', { ruleset_id: null, ends_at: '2027-07-03T16:00:00.000Z' }));
         fireEvent.click(await screen.findByRole('button', { name: 'Take back: Winter' }));
         confirm('Take back: Winter', 'Take back');
         await waitFor(() => expect(mockPatch).toHaveBeenLastCalledWith('/admin/auctions/4', { status: 'draft' }));
+    });
+
+    it('says before the end who gets what', async () => {
+        const open = (lot_number: number, highest_bid_cents: number | null, reserve_price_cents: number | null) =>
+            ({ ...ITEM, id: 10 + lot_number, lot_number, status: 'open', highest_bid_cents, lot: { ...ITEM.lot, reserve_price_cents } });
+        auction = { ...AUCTION, status: 'live', items: [open(1, 7000, 20000), open(2, 20000, 20000), open(3, 500, null), open(4, null, null), { ...open(5, 900, null), status: 'sold' }] };
+        show('/admin/auctions/4');
+        fireEvent.click(await screen.findByRole('button', { name: 'Close the auction: Winter' }));
+        const question = () => screen.getByRole('form', { name: 'Close the auction: Winter' });
+        expect(question()).toHaveAccessibleDescription(`4 lots are still open, and the end was announced for ${time(auction.ends_at)}. 2 lots go to the highest bidder now. 1 lot has a bid below the reserve price: the seller decides. 1 lot has no bid and will not be sold. This cannot be taken back.`);
+    });
+
+    it('an open question does not turn into the question of another step', async () => {
+        const changed = [{ ...FREE, id: 23, artwork: work(3, 'Hill') }];
+        show('/admin/auctions/4');
+        fireEvent.click(await screen.findByRole('button', { name: 'Publish: Winter' }));
+        const add = await screen.findByRole('button', { name: 'Add: Forest' });
+        auction = { ...AUCTION, status: 'live', items: [{ ...ITEM, status: 'open' }] }; free = changed; // a colleague was faster
+        fireEvent.click(add); // reads everything again
+        expect(await screen.findByRole('button', { name: 'Close the auction: Winter' })).toBeInTheDocument();
+        expect(screen.queryByRole('form', { name: /Winter/ })).not.toBeInTheDocument();
     });
 
     it('cannot be published without a lot, and says when reserve prices do not count', async () => {
@@ -119,17 +151,20 @@ describe('an auction', () => {
         const waiting = { ...FREE, id: 23, artwork: work(3, 'Hill'), undecided: { auction: { id: 2, title: 'Autumn' }, highest_bid_cents: 9000 } };
         free = [FREE, waiting];
         show('/admin/auctions/4');
-        const step = await screen.findByLabelText('Smallest step between bids (EUR)');
+        const step = await screen.findByLabelText('Smallest step between bids, for the next lot (EUR)');
         fireEvent.change(step, { target: { value: '0.5' } });
         expect(screen.getByRole('alert')).toHaveTextContent('at least 1.00');
         expect(await screen.findByRole('button', { name: 'Add: Forest' })).toBeDisabled();
         fireEvent.change(step, { target: { value: '2.50' } });
         press('Add: Forest');
         await waitFor(() => expect(mockPost).toHaveBeenLastCalledWith('/admin/auctions/4/items', { art_lot_id: 22, bid_increment_cents: 250 }));
-        fireEvent.change(step, { target: { value: '' } });
+        await waitFor(() => expect(step).toHaveValue('')); // the step was for that lot only
         press('Add: Hill');
         expect(screen.getByRole('form', { name: 'Add: Hill' })).toHaveAccessibleDescription(/has not decided about the bid of .*90\.00.* in "Autumn"/);
         expect(mockPost).toHaveBeenCalledTimes(1);
+        fireEvent.change(step, { target: { value: '1.000' } });
+        expect(within(screen.getByRole('form', { name: 'Add: Hill' })).getByRole('button', { name: 'Add' })).toBeDisabled();
+        fireEvent.change(step, { target: { value: '' } });
         confirm('Add: Hill', 'Add');
         await waitFor(() => expect(mockPost).toHaveBeenLastCalledWith('/admin/auctions/4/items', { art_lot_id: 23, decline_bid: true }));
         press('Remove: Sea');
@@ -144,8 +179,8 @@ describe('an auction', () => {
 });
 
 describe('lots', () => {
-    it.each([['submitted', 'Start the check', 'verify'], ['verification', 'Approve', 'approve'], ['approved', 'Put in the catalogue', 'catalogue']])('a lot that is %s has the next step', async (status, label, step) => {
-        const lot = { id: 21, status, sale_mode: 'auction', currency: 'EUR', artwork: work(1, 'Sea'), auction: { id: 4, title: 'Winter' }, starting_bid_cents: 5000 };
+    it.each([['submitted', 'Start the check', 'verify'], ['verification', 'Approve', 'approve'], ['approved', 'Put in the catalogue', 'catalogue'], ['catalogued', 'Put on sale', 'activate']])('a lot that is %s has the next step', async (status, label, step) => {
+        const lot = { id: 21, status, sale_mode: 'hybrid', currency: 'EUR', artwork: work(1, 'Sea'), auction: { id: 4, title: 'Winter' }, starting_bid_cents: 5000 };
         mockGet.mockResolvedValue({ data: { data: [lot, { ...lot, id: 22, status: 'draft', artwork: work(2, 'Forest') }], meta: { current_page: 1, last_page: 1, per_page: 25, total: 2 } } });
         show('/admin/lots');
         fireEvent.click(await screen.findByRole('button', { name: `${label}: Sea` }));
@@ -153,6 +188,13 @@ describe('lots', () => {
         confirm(`${label}: Sea`, label);
         await waitFor(() => expect(mockPost.mock.calls).toEqual([[`/art-lots/21/transitions/${step}`]]));
     });
+});
+
+it('a catalogued lot that is only for an auction needs no further step', async () => {
+    mockGet.mockResolvedValue({ data: { data: [{ id: 21, status: 'catalogued', sale_mode: 'auction', currency: 'EUR', artwork: work(1, 'Sea'), auction: null }], meta: { current_page: 1, last_page: 1, per_page: 25, total: 1 } } });
+    show('/admin/lots');
+    expect(await screen.findByText('Sea')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /: Sea/ })).not.toBeInTheDocument();
 });
 
 describe('auction rules', () => {

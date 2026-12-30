@@ -130,7 +130,7 @@ Only admins can open Filament, and only admins can open the new pages. Search, f
 | TransferOutboxResource | `/admin/transfers` | Try a failed transfer again |
 | ArtworkEvidenceResource | `/admin/evidence` | Verify or reject once. Verified evidence can be shown to everybody and hidden again. Written to the audit log |
 
-Pages without a counterpart in Filament: `/admin/lots` (the next step of a submitted lot) and `/admin/rules` (the rules of auctions).
+Pages without a counterpart in Filament: `/admin/lots` (the next step of a submitted lot, up to the sale) and `/admin/rules` (the rules of auctions).
 
 Filament has the address `/admin` too. If both should be open on one domain for a while, one of them must move (`->path('admin')` in `AdminPanelProvider`).
 
@@ -140,7 +140,7 @@ Verified evidence stays hidden until it is also public, and nothing else makes i
 
 ## What is still missing (2026-12-30)
 
-1. **Admin panel: the decision.** Every Filament resource has a page now. Somebody has to work with them on staging and then decide whether Filament goes. There are no pages for creating an auction and for the money (settlements, ledger, refunds), in Laravel neither.
+1. **Admin panel: the decision.** Every Filament resource has a page now. Somebody has to work with them on staging and then decide whether Filament goes. There are no pages for the money (settlements, ledger, refunds), in Laravel neither.
 2. **Staging server.** Every step of Stage 3 needs it.
 3. **Stripe in test mode**, a real bucket and a real mail server. All three are faked in the tests.
 4. **When the money of a winning bid is taken** (decision L4): automatically at the close, or by an admin.

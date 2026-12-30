@@ -42,6 +42,7 @@ function AuctionForm({ auction, onSaved }: { auction?: Auction; onSaved: (id: nu
     const queryClient = useQueryClient();
     const rules = useQuery({ queryKey: ['admin', 'rulesets'], queryFn: async () => (await api.get<{ data: Rules[] }>('/admin/rulesets')).data.data, ...LIVE });
     const [error, setError] = useState<string | null>(null);
+    const [before] = useState(auction); // what the fields were filled with, also when the auction is read again
     const save = useMutation({
         networkMode: 'always',
         mutationFn: async (body: object) => (await (auction ? api.patch<{ data: { id: number } }>(`/admin/auctions/${auction.id}`, body) : api.post<{ data: { id: number } }>('/admin/auctions', body))).data.data,
@@ -52,13 +53,23 @@ function AuctionForm({ auction, onSaved }: { auction?: Auction; onSaved: (id: nu
         const form = new FormData(event.currentTarget);
         const value = (name: string) => String(form.get(name) ?? '').trim();
         const [start, end] = [new Date(value('starts_at')), new Date(value('ends_at'))];
+        if (isNaN(start.getTime()) || isNaN(end.getTime())) { setError('Please look at the dates again.'); return; }
         if (end <= start) { setError('The end must be after the start.'); return; }
         setError(null);
-        save.mutate({
+        const all = {
             title: value('title'), description: value('description') || null, starts_at: start.toISOString(), ends_at: end.toISOString(),
             ruleset_id: value('ruleset_id') ? Number(value('ruleset_id')) : null,
-        });
+        };
+        if (!before) { save.mutate(all); return; }
+        // Only what this person has changed. The rest may be newer than this form.
+        const same = {
+            title: all.title === before.title, description: all.description === before.description, ruleset_id: all.ruleset_id === before.ruleset_id,
+            starts_at: value('starts_at') === localTime(before.starts_at), ends_at: value('ends_at') === localTime(before.ends_at),
+        };
+        save.mutate(Object.fromEntries(Object.entries(all).filter(([field]) => !same[field as keyof typeof same])));
     };
+    // The list may be older than the choice that a colleague has made for this auction.
+    const choices = [...(rules.data ?? []), ...(before?.ruleset && !rules.data?.some(({ id }) => id === before.ruleset_id) ? [before.ruleset] : [])];
     if (rules.isLoading) return <Spinner />;
     return (
         <form onSubmit={submit} className="max-w-xl space-y-4">
@@ -73,11 +84,11 @@ function AuctionForm({ auction, onSaved }: { auction?: Auction; onSaved: (id: nu
             <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                     <label htmlFor="starts_at" className={LABEL}>Start</label>
-                    <input id="starts_at" name="starts_at" type="datetime-local" required defaultValue={auction && localTime(auction.starts_at)} className={FIELD} aria-describedby="times" />
+                    <input id="starts_at" name="starts_at" type="datetime-local" required max="2037-12-31T23:59" defaultValue={auction && localTime(auction.starts_at)} className={FIELD} aria-describedby="times" />
                 </div>
                 <div>
                     <label htmlFor="ends_at" className={LABEL}>End</label>
-                    <input id="ends_at" name="ends_at" type="datetime-local" required defaultValue={auction && localTime(auction.ends_at)} className={FIELD} aria-describedby="times" />
+                    <input id="ends_at" name="ends_at" type="datetime-local" required max="2037-12-31T23:59" defaultValue={auction && localTime(auction.ends_at)} className={FIELD} aria-describedby="times" />
                 </div>
             </div>
             <p id="times" className={HINT}>In the time zone of this computer. The bidding ends by itself, but you start it with a button.</p>
@@ -85,7 +96,7 @@ function AuctionForm({ auction, onSaved }: { auction?: Auction; onSaved: (id: nu
                 <label htmlFor="ruleset_id" className={LABEL}>Rules</label>
                 <select id="ruleset_id" name="ruleset_id" defaultValue={auction?.ruleset_id ?? ''} className={FIELD}>
                     <option value="">None: reserve prices do not count</option>
-                    {rules.data?.map((row) => <option key={row.id} value={row.id}>{row.name}{!row.reserve_enabled && ' (reserve prices do not count)'}</option>)}
+                    {choices.map((row) => <option key={row.id} value={row.id}>{row.name}{!row.reserve_enabled && ' (reserve prices do not count)'}</option>)}
                 </select>
                 {rules.isError && <p role="alert" className="mt-1 text-xs text-red-600">The rules could not be loaded.</p>}
             </div>
@@ -127,7 +138,7 @@ function AddLot({ auction }: { auction: Auction }) {
                     <Button size="sm" variant="secondary" type="submit">Find</Button>
                 </form>
                 <label className="text-xs text-[var(--color-text-muted)]">
-                    <span className="mb-1 block">Smallest step between bids ({auction.currency})</span>
+                    <span className="mb-1 block">Smallest step between bids, for the next lot ({auction.currency})</span>
                     <input inputMode="decimal" value={step} onChange={(event) => setStep(event.target.value)} placeholder="From the rules" aria-invalid={wrongStep} className={FIELD} />
                 </label>
             </div>
@@ -145,10 +156,13 @@ function AddLot({ auction }: { auction: Auction }) {
                             </div>
                             <Action label="Add" about={lot.artwork.title} disabled={wrongStep}
                                 question={lot.undecided ? `The seller has not decided about the bid of ${price(lot.undecided.highest_bid_cents, auction.currency)} in "${lot.undecided.auction.title}". Adding the lot here declines that bid.` : undefined}
-                                run={() => api.post(`/admin/auctions/${auction.id}/items`, { art_lot_id: lot.id, ...(cents !== null && { bid_increment_cents: cents }), ...(lot.undecided && { decline_bid: true }) })} />
+                                run={async () => {
+                                    await api.post(`/admin/auctions/${auction.id}/items`, { art_lot_id: lot.id, ...(cents !== null && { bid_increment_cents: cents }), ...(lot.undecided && { decline_bid: true }) });
+                                    setStep(''); // it was meant for this lot
+                                }} />
                         </li>
                     ))}
-                    {data.data.length === 0 && <li className="px-4 py-6 text-center text-sm text-[var(--color-text-muted)]">No such lot.</li>}
+                    {data.data.length === 0 && <li className="px-4 py-6 text-center text-sm text-[var(--color-text-muted)]">{q ? 'No such lot.' : 'No lot is free at the moment.'}</li>}
                 </ul>
             )}
             {data && data.meta.total > data.data.length && <p className={HINT}>Only the newest {data.data.length} of {data.meta.total} are shown. Search for the others.</p>}
@@ -160,11 +174,27 @@ function Prices({ lot, currency }: { lot: { starting_bid_cents: number | null; r
     return <>First bid from {lot.starting_bid_cents ? price(lot.starting_bid_cents, currency) : price(1, currency)}{lot.reserve_price_cents ? `, reserve ${price(lot.reserve_price_cents, currency)}` : ', no reserve'}</>;
 }
 
+const many = (count: number, one: string, more: string) => `${count} ${count === 1 ? one : more}`;
+
+/** The server decides as it closes. This is what it would decide now. */
+function whatClosingDoes(auction: Auction): string {
+    const open = auction.items.filter((item) => item.status === 'open');
+    if (open.length === 0) return 'Every lot is closed already. The auction moves to the closed ones.';
+    const none = open.filter((item) => item.highest_bid_cents === null).length;
+    const low = open.filter((item) => item.highest_bid_cents !== null && auction.ruleset?.reserve_enabled && (item.lot.reserve_price_cents ?? 0) > item.highest_bid_cents).length;
+    const won = open.length - none - low;
+    return [
+        `${many(open.length, 'lot is', 'lots are')} still open${new Date(auction.ends_at) > new Date() ? `, and the end was announced for ${time(auction.ends_at)}` : ''}.`,
+        won > 0 && `${many(won, 'lot goes', 'lots go')} to the highest bidder now.`,
+        low > 0 && `${many(low, 'lot has', 'lots have')} a bid below the reserve price: the seller decides.`,
+        none > 0 && `${many(none, 'lot has', 'lots have')} no bid and will not be sold.`,
+        'This cannot be taken back.',
+    ].filter(Boolean).join(' ');
+}
+
 /** The next step of an auction, and what it means. */
 function Steps({ auction }: { auction: Auction }) {
     const step = (name: string, body?: object) => () => api.post(`/admin/auctions/${auction.id}/${name}`, body);
-    const open = auction.items.filter((item) => item.status === 'open').length;
-    const ended = new Date(auction.ends_at) <= new Date();
     if (auction.status === 'draft') return auction.items.length === 0
         ? <p className="text-sm text-[var(--color-text-muted)]">Add at least one lot. Then you can publish the auction.</p>
         : <Action label="Publish" about={auction.title} question={`Everybody will see it as announced for ${time(auction.starts_at)}. Nobody can bid yet.`} run={step('publish')} />;
@@ -177,9 +207,7 @@ function Steps({ auction }: { auction: Auction }) {
     );
     if (auction.status === 'live') return (
         <Action label="Close the auction" about={auction.title} run={step('close')}
-            question={open > 0
-                ? `${open} ${open === 1 ? 'lot is' : 'lots are'} still open${ended ? '' : `, and the end was announced for ${time(auction.ends_at)}`}. The highest bidders win now. This cannot be taken back.`
-                : 'Every lot is closed already. The auction moves to the closed ones.'} />
+            question={whatClosingDoes(auction)} />
     );
     return null;
 }

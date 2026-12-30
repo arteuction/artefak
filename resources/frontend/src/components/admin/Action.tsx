@@ -19,7 +19,12 @@ interface Props {
  * A button that changes something. Afterwards every list of the admin pages is read again. After a refusal
  * it is not: the row could be gone from the new list, and with it the reason and the text that was written.
  */
-export default function Action({ label, about, run, question, note, disabled }: Props) {
+export default function Action(props: Props) {
+    // A new list can put another step in the same place. An open question must not turn into the question of that step.
+    return <OneAction key={`${props.label}: ${props.about}`} {...props} />;
+}
+
+function OneAction({ label, about, run, question, note, disabled }: Props) {
     const queryClient = useQueryClient();
     const id = useId();
     const [asking, setAsking] = useState(false);
@@ -70,7 +75,7 @@ export default function Action({ label, about, run, question, note, disabled }: 
                 </div>
             )}
             <div className="flex gap-2">
-                <Button size="sm" type="submit" loading={act.isPending} disabled={!!note && text.trim() === ''} aria-describedby={question && `${id}question`}>{label}</Button>
+                <Button size="sm" type="submit" loading={act.isPending} disabled={disabled || (!!note && text.trim() === '')} aria-describedby={question && `${id}question`}>{label}</Button>
                 <Button size="sm" type="button" variant="ghost" disabled={act.isPending} onClick={() => { act.reset(); canceled.current = true; setAsking(false); }}>Cancel</Button>
             </div>
             {error}

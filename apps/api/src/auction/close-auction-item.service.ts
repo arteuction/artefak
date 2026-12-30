@@ -1,14 +1,15 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { BidGateway } from '../realtime/bid.gateway';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 import { markLotSold } from '../art-lot/mark-lot-sold';
 import { StripeService } from '../stripe/stripe.service';
+import { releaseOutbid } from './undecided-bids';
 
 export interface LockedItem {
   id: bigint; status: string; auction_id: bigint; art_lot_id: bigint; currency: string;
-  reserve_price_cents: bigint | null; reserve_enabled: number | boolean | null;
+  lot_status: string; reserve_price_cents: bigint | null; reserve_enabled: number | boolean | null;
 }
 
 export interface WinningBid { id: bigint; user_id: bigint; amount_cents: bigint }
@@ -25,8 +26,6 @@ const CLOSABLE_LOT_STATUSES = ['active', 'scheduled', 'catalogued'];
  */
 @Injectable()
 export class CloseAuctionItemService {
-  private readonly logger = new Logger(CloseAuctionItemService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly stripe: StripeService,
@@ -46,7 +45,7 @@ export class CloseAuctionItemService {
       winning_bid_cents: closed.winner ? Number(closed.winner.amount_cents) : null,
       currency:          closed.currency,
     });
-    await this.releaseOutbidAuthorizations(itemId);
+    await releaseOutbid(this.prisma, this.stripe, [itemId]);
     return closed.outcome;
   }
 
@@ -54,7 +53,7 @@ export class CloseAuctionItemService {
   async lockItem(tx: Prisma.TransactionClient, itemId: bigint): Promise<LockedItem | undefined> {
     const [item] = await tx.$queryRaw<LockedItem[]>`
       SELECT ai.id, ai.status, ai.auction_id, ai.art_lot_id, a.currency,
-             al.reserve_price_cents, ar.reserve_enabled
+             al.status AS lot_status, al.reserve_price_cents, ar.reserve_enabled
       FROM auction_items ai
       JOIN auctions a ON a.id = ai.auction_id
       LEFT JOIN art_lots al ON al.id = ai.art_lot_id
@@ -144,21 +143,5 @@ export class CloseAuctionItemService {
       priceCents: best.amount_cents, buyerId: best.user_id,
       idempotencyKey: `art_lot.sold.auction:${item.art_lot_id}:${item.id}`,
     }, now);
-  }
-
-  private async releaseOutbidAuthorizations(itemId: bigint): Promise<void> {
-    if (!this.stripe.enabled) return;
-    const bids = await this.prisma.bid.findMany({
-      where:  { auction_item_id: itemId, status: 'outbid', stripe_payment_intent_id: { not: null } },
-      select: { stripe_payment_intent_id: true },
-    });
-    for (const bid of bids) {
-      try {
-        await this.stripe.cancelPaymentIntent(bid.stripe_payment_intent_id!);
-      } catch (err: any) {
-        // Usually canceled or expired already. Otherwise Stripe releases it after 7 days.
-        this.logger.warn(`Could not cancel ${bid.stripe_payment_intent_id}: ${err?.message}`);
-      }
-    }
   }
 }
