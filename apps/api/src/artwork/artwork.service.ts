@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, ForbiddenException, BadRequestException, UnprocessableEntityException } from '@nestjs/common';
+import { logged, loggedCreate } from '../common/activity-log';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
@@ -97,17 +98,17 @@ export class ArtworkService {
   async createArtwork(userId: number, dto: Record<string, unknown>) {
     const { title, ...data } = artworkInput({ ...dto, title: dto?.title ?? null }) as Prisma.artworksUncheckedCreateInput;
     const now = new Date();
-    return this.saved(() => this.prisma.artworks.create({
+    return this.saved(() => loggedCreate(this.prisma, 'artworks', (tx) => tx.artworks.create({
       data: { medium: 'other', ...data, title, slug: artworkSlug(dto.slug, title), user_id: BigInt(userId), status: 'draft', created_at: now, updated_at: now },
       select: ARTWORK_FIELDS,
-    }));
+    })));
   }
 
   async updateArtwork(idOrSlug: string, userId: number, role: string, dto: Record<string, unknown>) {
     const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
-    return this.saved(() => this.prisma.artworks.update({
+    return this.saved(() => logged(this.prisma, 'artworks', artwork.id, (tx) => tx.artworks.update({
       where: { id: artwork.id }, data: { ...artworkInput(dto, artwork), updated_at: new Date() }, select: ARTWORK_FIELDS,
-    }));
+    })));
   }
 
   private async saved<T extends Parameters<typeof artworkView>[0]>(write: () => Promise<T>) {
@@ -122,11 +123,11 @@ export class ArtworkService {
   async submitArtwork(idOrSlug: string, userId: number, role: string) {
     const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
     if (artwork.status !== 'draft') throw new UnprocessableEntityException('Only draft artworks can be submitted.');
-    return this.prisma.artworks.update({
+    return logged(this.prisma, 'artworks', artwork.id, (tx) => tx.artworks.update({
       where: { id: artwork.id },
       data: { status: 'listed', updated_at: new Date() },
       select: { id: true, status: true, updated_at: true },
-    });
+    }));
   }
 
   /** Guests and users see only verified public evidence; staff see all. */
@@ -193,7 +194,7 @@ export class ArtworkService {
   async updateRights(idOrSlug: string, userId: number, role: string, dto: { rights_statement?: string; license_spdx?: string; provenance?: string }) {
     const artwork = await this.getArtwork(idOrSlug);
     if (role !== 'admin' && Number(artwork.user_id) !== userId) throw new ForbiddenException('Only the artist or an admin may update rights.');
-    const updated = await this.prisma.artworks.update({
+    const updated = await logged(this.prisma, 'artworks', artwork.id, (tx) => tx.artworks.update({
       where: { id: artwork.id },
       data:  {
         ...(dto.rights_statement !== undefined ? { rights_statement: dto.rights_statement } : {}),
@@ -201,7 +202,7 @@ export class ArtworkService {
         ...(dto.provenance       !== undefined ? { provenance:       dto.provenance       } : {}),
       },
       select: { id: true, rights_statement: true, license_spdx: true, provenance: true, updated_at: true },
-    });
+    }));
     return { artwork_id: artwork.id, ...updated };
   }
 

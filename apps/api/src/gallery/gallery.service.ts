@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
+import { logged, loggedCreate } from '../common/activity-log';
 import { PrismaService } from '../prisma.service';
 import { PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
 
@@ -77,7 +78,8 @@ export class GalleryService {
   }
 
   async createGallery(dto: { name: string; slug: string; type?: string; website?: string; contact_email?: string; legal_name?: string }) {
-    return this.prisma.galleries.create({
+    const now = new Date();
+    return loggedCreate(this.prisma, 'galleries', (tx) => tx.galleries.create({
       data: {
         name: dto.name,
         slug: dto.slug,
@@ -85,9 +87,11 @@ export class GalleryService {
         website: dto.website,
         contact_email: dto.contact_email,
         legal_name: dto.legal_name,
+        created_at: now,
+        updated_at: now,
       },
       select: { id: true, name: true, slug: true, type: true, status: true, created_at: true },
-    });
+    }));
   }
 
   /** Staff, or an active manager of the gallery. Only staff may change the status. */
@@ -97,11 +101,11 @@ export class GalleryService {
     if (dto.status !== undefined && !isStaff(role)) throw new UnprocessableEntityException('Only staff may change the status.');
     // Copy only known fields, so a request cannot set for example stripe_account_id.
     const { name, type, venue_id, website, contact_email, legal_name, eik, status } = dto;
-    return this.prisma.galleries.update({
+    return logged(this.prisma, 'galleries', gallery.id, (tx) => tx.galleries.update({
       where: { id: gallery.id },
       data: { name, type, venue_id, website, contact_email, legal_name, eik, status, updated_at: new Date() } as any,
       select: { id: true, name: true, slug: true, type: true, status: true, updated_at: true },
-    });
+    }));
   }
 
   async listStaff(idOrSlug: string) {

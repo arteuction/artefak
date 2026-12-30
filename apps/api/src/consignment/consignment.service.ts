@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { logged, loggedCreate } from '../common/activity-log';
 import type { consignments, Prisma } from '@prisma/client';
 import { assertSaleMode, currentOwnerId, isStaffRole, lotPrices, worksAtGallery, type LotPrices } from '../art-lot/lot-rules';
 import type { AuthenticatedUser } from '../auth/auth.types';
@@ -151,14 +152,14 @@ export class ConsignmentService {
 
       const revision = await tx.artwork_revisions.findFirst({ where: { artwork_id: c.artwork_id, status: 'active' }, select: { id: true } });
       const now = new Date();
-      const lot = await tx.art_lots.create({
+      const lot = await loggedCreate(tx, 'art_lots', () => tx.art_lots.create({
         data: {
           artwork_id: c.artwork_id, consignor_id: c.consignor_id, gallery_id: c.gallery_id, consignment_id: c.id,
           artwork_revision_id: revision?.id ?? null, sale_mode: dto.sale_mode as any, status: 'active',
           split_profile_key: profile, currency: dto.currency ?? 'EUR', starting_bid_cents: 0n, ...prices,
           created_at: now, updated_at: now,
         },
-      });
+      }));
       await appendDomainEvent(tx, {
         aggregateType: 'ArtLot', aggregateId: lot.id, eventType: 'art_lot.created_from_consignment',
         payload: { consignment_id: Number(c.id), sale_mode: dto.sale_mode, created_by: user.id, gallery_id: c.gallery_id && Number(c.gallery_id) },
@@ -177,7 +178,8 @@ export class ConsignmentService {
       const active = await tx.art_lots.count({ where: { consignment_id: c.id, status: { notIn: [...FINISHED_LOTS, 'draft'] } } });
       if (active) throw new UnprocessableEntityException(`Cannot terminate: the consignment has ${active} active lot(s).`);
       const now = new Date();
-      await tx.art_lots.updateMany({ where: { consignment_id: c.id, status: 'draft' }, data: { status: 'archived', updated_at: now } });
+      for (const { id: lot } of await tx.art_lots.findMany({ where: { consignment_id: c.id, status: 'draft' }, select: { id: true } }))
+        await logged(tx, 'art_lots', lot, () => tx.art_lots.updateMany({ where: { id: lot, status: 'draft' }, data: { status: 'archived', updated_at: now } }));
       return tx.consignments.update({ where: { id: c.id }, data: { status: 'terminated', updated_at: now } });
     });
   }

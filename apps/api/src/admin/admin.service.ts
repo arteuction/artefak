@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { logged, loggedCreate } from '../common/activity-log';
 import { oneOf, text } from '../common/input';
 import { recordAudit } from './audit';
 import { settlementStatementPdf } from '../settlement/settlement-statement';
@@ -218,7 +219,8 @@ export class AdminService {
   // ── Auctions admin ───────────────────────────────────────────────────────────
 
   async createAuction(dto: { title: string; slug: string; starts_at: string; ends_at: string; ruleset_id?: number }) {
-    return this.prisma.auction.create({
+    const now = new Date();
+    return loggedCreate(this.prisma, 'auction', (tx) => tx.auction.create({
       data: {
         title: dto.title,
         slug: dto.slug,
@@ -226,23 +228,25 @@ export class AdminService {
         ends_at: new Date(dto.ends_at),
         status: 'draft' as any,
         ruleset_id: dto.ruleset_id ? BigInt(dto.ruleset_id) : null,
+        created_at: now,
+        updated_at: now,
       },
       select: { id: true, title: true, slug: true, status: true, starts_at: true, ends_at: true },
-    });
+    }));
   }
 
   async updateAuction(auctionId: number, dto: { title?: string; starts_at?: string; ends_at?: string }) {
     const auction = await this.prisma.auction.findUnique({ where: { id: BigInt(auctionId) } });
     if (!auction) throw new NotFoundException(`Auction ${auctionId} not found`);
-    return this.prisma.auction.update({
-      where: { id: BigInt(auctionId) },
+    return logged(this.prisma, 'auction', auction.id, (tx) => tx.auction.update({
+      where: { id: auction.id },
       data: {
         ...(dto.title && { title: dto.title }),
         ...(dto.starts_at && { starts_at: new Date(dto.starts_at) }),
         ...(dto.ends_at && { ends_at: new Date(dto.ends_at) }),
       },
       select: { id: true, title: true, status: true, starts_at: true, ends_at: true },
-    });
+    }));
   }
 
   /** draft → published. Visible to the public, bidding not open yet. */
@@ -250,17 +254,17 @@ export class AdminService {
     const id = await this.requireAuctionStatus(auctionId, 'draft', 'publish');
     const pending = await this.prisma.auctionItem.count({ where: { auction_id: id, status: 'pending' } });
     if (pending === 0) throw new UnprocessableEntityException('Auction must have at least one pending item before publishing.');
-    return this.prisma.auction.update({ where: { id }, data: { status: 'published' }, select: { id: true, status: true } });
+    return logged(this.prisma, 'auction', id, (tx) => tx.auction.update({ where: { id }, data: { status: 'published' }, select: { id: true, status: true } }));
   }
 
   /** published → live. Opens all pending items for bidding. */
   async openAuction(auctionId: number) {
     const id = await this.requireAuctionStatus(auctionId, 'published', 'open');
-    const [auction] = await this.prisma.$transaction([
-      this.prisma.auction.update({ where: { id }, data: { status: 'live' }, select: { id: true, status: true } }),
-      this.prisma.auctionItem.updateMany({ where: { auction_id: id, status: 'pending' }, data: { status: 'open' } }),
-    ]);
-    return auction;
+    return logged(this.prisma, 'auction', id, async (tx) => {
+      const auction = await tx.auction.update({ where: { id }, data: { status: 'live' }, select: { id: true, status: true } });
+      await tx.auctionItem.updateMany({ where: { auction_id: id, status: 'pending' }, data: { status: 'open' } });
+      return auction;
+    });
   }
 
   /** live → closed. Closes every open lot first, so each one gets its winner. */
@@ -268,7 +272,7 @@ export class AdminService {
     const id = await this.requireAuctionStatus(auctionId, 'live', 'close');
     const open = await this.prisma.auctionItem.findMany({ where: { auction_id: id, status: 'open' }, select: { id: true } });
     for (const item of open) await this.closeItem.execute(item.id);
-    return this.prisma.auction.update({ where: { id }, data: { status: 'closed' }, select: { id: true, status: true } });
+    return logged(this.prisma, 'auction', id, (tx) => tx.auction.update({ where: { id }, data: { status: 'closed' }, select: { id: true, status: true } }));
   }
 
   private async requireAuctionStatus(auctionId: number, status: string, action: string): Promise<bigint> {

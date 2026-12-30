@@ -120,8 +120,8 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 | Scheduled Tasks | routes/console.php | `@nestjs/schedule` crons in `apps/api/src/scheduler` | IMPLEMENTED, parallel run pending |
 | Email/Notifications | Postmark/Resend via Laravel Mail | `EmailService` and `EventMailsService` (nodemailer) | IMPLEMENTED, real mail provider not tried |
 | Admin Panel | Filament 4.0 (5 resources) | Not implemented | MISSING |
-| Activity Log | spatie/laravel-activitylog | Not implemented | MISSING |
-| PDF Generation | barryvdh/laravel-dompdf | Not implemented | MISSING |
+| Activity Log | spatie/laravel-activitylog | `common/activity-log.ts`, same table and format | IMPLEMENTED |
+| PDF Generation | barryvdh/laravel-dompdf | `settlement-statement.ts` (PDFKit) | IMPLEMENTED |
 | Health Monitoring | spatie/laravel-health + laravel/pulse | Health endpoint only | PARTIAL |
 | OpenAPI Docs | dedoc/scramble | @nestjs/swagger (wired) | PARTIAL |
 | Rate Limiting | ThrottlerModule (routes) | ThrottlerModule (auth only) | PARTIAL |

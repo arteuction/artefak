@@ -48,10 +48,11 @@ const mockPrisma = {
   user: { findMany: fn(), count: fn(), findUnique: fn(), update: fn() },
   transfer_outbox: { findMany: fn(), count: fn(), findUnique: fn(), findFirst: fn(), updateMany: fn() },
   settlement_lines: { findMany: fn(), count: fn(), findUnique: fn(), update: fn() },
-  auction: { findUnique: fn(), update: fn(), create: fn() },
+  auction: { findUnique: fn(), findUniqueOrThrow: fn(), update: fn(), create: fn() },
   art_lots: { findUnique: fn() },
   auctionItem: { findFirst: fn(), create: fn(), delete: fn(), count: fn(), findMany: fn(), updateMany: fn() },
   admin_audit_log: { findMany: fn(), count: fn() },
+  activity_log: { create: fn() },
   $transaction: fn(),
 };
 
@@ -71,7 +72,12 @@ describe('Phase 0.6 — AdminService', () => {
     svc = module.get(AdminService);
   });
 
-  beforeEach(() => { jest.clearAllMocks(); });
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // A write and its entry in the activity log share a transaction.
+    mockPrisma.$transaction.mockImplementation(async (work: any) => work(mockPrisma));
+    mockPrisma.auction.findUniqueOrThrow.mockResolvedValue({});
+  });
 
   it('AS1: listSettlements — returns paged result', async () => {
     mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
@@ -226,7 +232,7 @@ describe('Phase 0.6 — AdminService', () => {
 
   it('AS27: openAuction — published: live and items open; other statuses are refused', async () => {
     mockPrisma.auction.findUnique.mockResolvedValueOnce({ id: 1n, status: 'published' }).mockResolvedValueOnce({ id: 1n, status: 'draft' });
-    mockPrisma.$transaction.mockResolvedValueOnce([{ id: 1n, status: 'live' }, { count: 2 }]);
+    mockPrisma.auction.update.mockResolvedValueOnce({ id: 1n, status: 'live' });
     expect(((await svc.openAuction(1)) as any).status).toBe('live');
     expect(mockPrisma.auctionItem.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'open' } }));
     await expect(svc.openAuction(1)).rejects.toThrow(UnprocessableEntityException);

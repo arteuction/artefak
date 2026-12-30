@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
-import { APP_GUARD } from '@nestjs/core';
+import { ActorInterceptor } from './common/activity-log';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { S3Module } from './s3/s3.module';
 import { StripeModule } from './stripe/stripe.module';
@@ -48,6 +49,7 @@ import { ConfigValidationService } from './config-validation.service';
     AuctionService,
     ConfigValidationService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_INTERCEPTOR, useClass: ActorInterceptor },
   ],
 })
 export class AppModule {}

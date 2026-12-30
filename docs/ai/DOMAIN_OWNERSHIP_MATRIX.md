@@ -71,7 +71,7 @@ _Generated: 2026-11-03. **Statuses rebased 2026-11-11** against `apps/api/src` (
 | **Realtime / WebSocket** | Laravel (Reverb) | NestJS | IN PROGRESS | Reconnect + API reconciliation (INVARIANT 14); frontend protocol compatibility with Reverb | Socket.io `BidGateway` exists |
 | **Email / Notifications** | Laravel (Postmark/Resend) | NestJS | IN PROGRESS | Trigger wiring (outbid, payment) + deliverability | `EmailService` (nodemailer) with 5 templates |
 | **PDF Generation** | Laravel (DomPDF) | NestJS | IN PROGRESS | Settlement statements | `settlement-statement.ts` (PDFKit). Laravel makes no other PDF |
-| **Activity Log** | Laravel (Spatie) | NestJS | MISSING | Audit trail for financial operations | Zero NestJS implementation |
+| **Activity Log** | Laravel (Spatie) | NestJS | IN PROGRESS | None in code | `common/activity-log.ts` writes the same table in the same format |
 | **Domain Events (outbox)** | Laravel | NestJS | NOT STARTED | DispatchDomainEventsCommand ported; outbox table | Stub |
 | **Operations Console** | Laravel | NestJS | NOT STARTED | ZKPO report, fiscal year summaries, consumer lag | All stub |
 | **Partner Onboarding / API Clients** | Laravel | NestJS | NOT STARTED | API key management | Stub |
