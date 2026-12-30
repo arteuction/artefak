@@ -84,19 +84,15 @@ export class SchedulerService {
     let processed = 0;
     for (const bid of expiredBids) {
       try {
-        if (bid.stripe_payment_intent_id && this.stripe.enabled) {
-          try {
-            await this.stripe.cancelPaymentIntent(bid.stripe_payment_intent_id);
-          } catch (err: any) {
-            // Usually Stripe has canceled it already.
-            this.logger.warn(`Could not cancel ${bid.stripe_payment_intent_id}: ${err?.message}`);
-          }
-        }
+        // Throws when the money was taken already, or when Stripe does not answer. Then the bid stays as
+        // it is: marked as expired, its winner would be asked to pay a second time.
+        if (bid.stripe_payment_intent_id && this.stripe.enabled) await this.stripe.cancelPaymentIntent(bid.stripe_payment_intent_id);
 
-        await this.prisma.bid.update({
-          where: { id: bid.id },
-          data:  { payment_status: 'authorization_expired' as any, updated_at: new Date() },
+        const { count } = await this.prisma.bid.updateMany({
+          where: { id: bid.id, payment_status: 'authorized', stripe_payment_intent_id: bid.stripe_payment_intent_id },
+          data:  { payment_status: 'authorization_expired', updated_at: new Date() },
         });
+        if (count === 0) continue;
 
         if (bid.status === 'won') {
           this.alerts.alert(
@@ -132,33 +128,40 @@ export class SchedulerService {
   private static readonly TRANSFER_LEASE_MS = 10 * 60 * 1000; // 10 min
   private static readonly TRANSFER_MAX_ATTEMPTS = 5;
 
-  @Cron(CronExpression.EVERY_MINUTE, { name: 'dispatch-transfer-outbox' })
+  @Cron(CronExpression.EVERY_MINUTE, { name: 'dispatch-transfer-outbox', waitForCompletion: true })
   async dispatchTransferOutbox(): Promise<void> {
     if (!this.stripe.enabled) return;
 
     const now = new Date();
-    const entries = await this.prisma.transfer_outbox.findMany({
+    const due = await this.prisma.transfer_outbox.findMany({
       where: { status: 'pending' as any, next_attempt_at: { lte: now } },
-      include: { settlement_lines: { select: { stripe_account_id: true } } },
+      select: { id: true },
       orderBy: [{ next_attempt_at: 'asc' }],
       take: 20,
     });
 
-    if (entries.length === 0) return;
+    if (due.length === 0) return;
 
     let dispatched = 0;
-    for (const entry of entries) {
-      // Atomic claim — skip if another instance already claimed it
+    for (const { id } of due) {
+      // Atomic claim — skip if another run has claimed it, or has tried it meanwhile and made it wait
       const claimed = await this.prisma.$executeRaw`
         UPDATE transfer_outbox
         SET    status = 'processing',
                attempt = attempt + 1,
                lease_expires_at = ${new Date(Date.now() + SchedulerService.TRANSFER_LEASE_MS)},
                updated_at = ${new Date()}
-        WHERE  id = ${entry.id}
+        WHERE  id = ${id}
           AND  status = 'pending'
+          AND  next_attempt_at <= ${new Date()}
       `;
       if (claimed === 0) continue;
+
+      // Read only now. Another run may have stored external_ref since the list was read, and that is
+      // the only mark by which a transfer of an earlier attempt can be found.
+      const entry = await this.prisma.transfer_outbox.findUniqueOrThrow({
+        where: { id }, include: { settlement_lines: { select: { stripe_account_id: true } } },
+      });
 
       try {
         const stripeAccount = (entry.settlement_lines as any)?.stripe_account_id ?? null;
@@ -193,9 +196,10 @@ export class SchedulerService {
           let externalRef = (entry as any).external_ref as string | null;
           if (!externalRef) {
             externalRef = `to-${entry.id}-${Date.now()}`;
-            await this.prisma.$executeRaw`
-              UPDATE transfer_outbox SET external_ref = ${externalRef}, updated_at = ${new Date()} WHERE id = ${entry.id}
+            const stored = await this.prisma.$executeRaw`
+              UPDATE transfer_outbox SET external_ref = ${externalRef}, updated_at = ${new Date()} WHERE id = ${entry.id} AND external_ref IS NULL
             `;
+            if (stored === 0) throw new Error('Another process works on this transfer');
           }
 
           const transferGroup = `outbox:${externalRef}`;
@@ -267,7 +271,7 @@ export class SchedulerService {
           `;
         }
       } catch (err: any) {
-        const attempt = Number(entry.attempt) + 1; // the claim has already stored this value
+        const attempt = Number(entry.attempt); // counted by the claim
         const isFinal = attempt >= SchedulerService.TRANSFER_MAX_ATTEMPTS;
         const nextAt  = isFinal ? null : new Date(Date.now() + 2 ** attempt * 60 * 1000);
         await this.prisma.$executeRaw`
@@ -298,7 +302,7 @@ export class SchedulerService {
   private static readonly REVERSAL_MAX_ATTEMPTS = 5;
   private static readonly REVERSAL_LEASE_MS = 5 * 60 * 1000;
 
-  @Cron(CronExpression.EVERY_MINUTE, { name: 'dispatch-transfer-reversals' })
+  @Cron(CronExpression.EVERY_MINUTE, { name: 'dispatch-transfer-reversals', waitForCompletion: true })
   async dispatchTransferReversals(): Promise<void> {
     if (!this.stripe.enabled) return;
 

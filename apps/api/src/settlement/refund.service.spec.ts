@@ -26,7 +26,7 @@ const mockTx = {
   settlement_lines:    { findMany: fn(), update: fn() },
   refund_lines:        { findMany: fn(), create: fn() },
   ledger_entries:      { create: fn() },
-  transfer_outbox:     { updateMany: fn() },
+  transfer_outbox:     { updateMany: fn(), count: fn() },
   transfer_reversal_orders: { create: fn() },
   settlements:         { update: fn() },
 };
@@ -53,6 +53,7 @@ function arrange(o: {
   mockTx.refund_lines.create.mockImplementation(async () => ({ id: BigInt(++n) }));
   mockTx.ledger_entries.create.mockResolvedValue({});
   mockTx.transfer_outbox.updateMany.mockResolvedValue({ count: 1 });
+  mockTx.transfer_outbox.count.mockResolvedValue(0);
   mockTx.transfer_reversal_orders.create.mockResolvedValue({ id: BigInt(700) });
   mockTx.settlements.update.mockResolvedValue({});
   mockTx.settlement_lines.update.mockResolvedValue({});

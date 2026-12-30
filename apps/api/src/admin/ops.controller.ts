@@ -23,4 +23,6 @@ export class OpsController {
   @Get('consumer-lag') @ApiOperation({ summary: 'Consumer lag' }) consumerLag() { return this.ops.consumerLag(); }
   @Post('transfer-outbox/:id/retry') @HttpCode(200) @ApiOperation({ summary: 'Retry transfer outbox item' })
   retryTransfer(@Param('id', ParseIntPipe) id: number) { return this.ops.retryTransfer(id); }
+  @Post('domain-events/:id/retry') @HttpCode(200) @ApiOperation({ summary: 'Try a failed event again' })
+  retryDomainEvent(@Param('id', ParseIntPipe) id: number) { return this.ops.retryDomainEvent(id); }
 }

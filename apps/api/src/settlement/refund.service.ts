@@ -151,13 +151,19 @@ export class RefundService {
           },
         });
 
-        if (line.status === 'pending') {
+        // A transfer that was tried without a clear answer may have reached the recipient. Such a row stays,
+        // so that the worker looks for the transfer at Stripe: it reverses it, or tells an operator.
+        const tried = line.status === 'pending' && await tx.transfer_outbox.count({
+          where: { settlement_line_id: line.id, status: { in: ['pending', 'failed'] }, external_ref: { not: null } },
+        }) > 0;
+
+        if (line.status === 'pending' && !tried) {
           await tx.settlement_lines.update({ where: { id: line.id }, data: { status: 'canceled' as any, updated_at: now } });
           await tx.transfer_outbox.updateMany({
             where: { settlement_line_id: line.id, status: 'pending' as any },
             data: { status: 'canceled' as any, last_error: 'Canceled: settlement refunded', updated_at: now },
           });
-        } else if (line.status === 'processing') {
+        } else if (line.status === 'processing' || tried) {
           // The transfer worker holds this line; the transfer id is recorded when it commits.
           await tx.settlement_lines.update({ where: { id: line.id }, data: { status: 'reversal_pending' as any, updated_at: now } });
         } else if (line.status === 'transferred' && line.stripe_transfer_id) {

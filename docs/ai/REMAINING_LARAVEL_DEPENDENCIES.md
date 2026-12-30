@@ -358,6 +358,9 @@ Differences from Laravel:
 - Transfers count as a positive amount in the comparison with Stripe, which reports them as negative. Payments that are not by card count too.
 - The two checks of Laravel's queue tables are left out. NestJS has no such queue.
 - A failed transfer reversal and a failed or different nightly comparison are alerts too.
+- An event is tried for about a day, so an e-mail survives a mail server that is away for a night. After that an admin can start it again with `POST /ops/domain-events/{id}/retry`.
+- When a sale is refunded after a transfer without a clear answer, the worker first looks for that transfer at Stripe, and takes the money back or tells an operator.
+- The reservation of a bid is marked as expired only when Stripe confirms that no money was taken.
 
 A transfer to an artist is no longer sent when Stripe's answer about an earlier attempt is unclear or missing. The row waits, and after five attempts an operator decides.
 

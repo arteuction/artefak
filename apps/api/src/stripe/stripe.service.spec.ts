@@ -79,6 +79,7 @@ describe('Phase 0.6A — StripeService', () => {
     const mockStripeClient = {
       checkout: { sessions: { create: jest.fn(async () => mockSession) as any } },
       balanceTransactions: { list: jest.fn() as any },
+      paymentIntents: { cancel: jest.fn() as any, retrieve: jest.fn() as any },
       transfers: {
         create: jest.fn(async () => mockTransfer) as any,
         retrieve: jest.fn(async () => ({ ...mockTransfer, destination: 'acct_1', currency: 'eur', metadata: {} })) as any,
@@ -96,6 +97,21 @@ describe('Phase 0.6A — StripeService', () => {
 
     afterAll(() => {
       delete process.env.STRIPE_SECRET_KEY;
+    });
+
+    it('ST15: a payment counts as released only when Stripe says so', async () => {
+      const { cancel, retrieve } = mockStripeClient.paymentIntents;
+      cancel.mockResolvedValueOnce({});
+      await svc.cancelPaymentIntent('pi_1');
+      expect(retrieve).not.toHaveBeenCalled();
+
+      cancel.mockRejectedValue(new Error('refused'));
+      retrieve.mockResolvedValueOnce({ status: 'canceled' });
+      await svc.cancelPaymentIntent('pi_1'); // Stripe has canceled it after 7 days
+      retrieve.mockResolvedValueOnce({ status: 'succeeded' });
+      await expect(svc.cancelPaymentIntent('pi_1')).rejects.toThrow('refused');
+      retrieve.mockRejectedValueOnce(new Error('no answer'));
+      await expect(svc.cancelPaymentIntent('pi_1')).rejects.toThrow('no answer');
     });
 
     beforeEach(() => { jest.resetAllMocks(); });

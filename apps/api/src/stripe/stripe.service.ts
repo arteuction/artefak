@@ -159,10 +159,15 @@ export class StripeService {
     return { received: (await sum('charge')) + (await sum('payment')), transferred: -(await sum('transfer')) };
   }
 
-  /** Releases an authorized, not captured PaymentIntent. */
+  /** Releases an authorized, not captured PaymentIntent. Throws when it is not certain that no money was taken. */
   async cancelPaymentIntent(paymentIntentId: string): Promise<void> {
     if (!this.stripe) throw new Error('Stripe is not configured: cannot cancel a payment');
-    await this.stripe.paymentIntents.cancel(paymentIntentId);
+    try {
+      await this.stripe.paymentIntents.cancel(paymentIntentId);
+    } catch (err) {
+      // Stripe refuses it also when it has canceled the payment itself, after 7 days.
+      if ((await this.stripe.paymentIntents.retrieve(paymentIntentId)).status !== 'canceled') throw err;
+    }
   }
 
   async createTransferReversal(params: {

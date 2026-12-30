@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { oneAtATime } from '../common/one-at-a-time';
 import { PrismaService } from '../prisma.service';
 import { compareWithStripe } from '../settlement/compare-with-stripe';
 import { StripeService } from '../stripe/stripe.service';
@@ -21,15 +22,17 @@ export class NightlyReconciliationService {
   @Cron('0 2 * * *', { name: 'nightly-reconciliation', timeZone: 'UTC' })
   async night(): Promise<void> {
     const today = Math.floor(Date.now() / DAY) * DAY;
-    // Yesterday, and the two days before it when Stripe or this server was away.
-    for (const back of [3, 2, 1]) await this.day(new Date(today - back * DAY));
+    // Every instance starts at 02:00. Yesterday, and the two days before it when Stripe or this server was away.
+    await oneAtATime(this.prisma, 'nightly-reconciliation', 60 * 60, async () => {
+      for (const back of [3, 2, 1]) await this.day(new Date(today - back * DAY));
+    });
   }
 
   /** `day` is midnight UTC. */
   async day(day: Date): Promise<void> {
     if (!this.stripe.enabled) return this.logger.warn('Stripe is not configured: no nightly reconciliation');
 
-    // Another instance, or Laravel, may have compared this day already. Runs that people start do not count.
+    // This day may have been compared already, here or by Laravel. Runs that people start do not count.
     const label = day.toISOString().slice(0, 10);
     const done = await this.prisma.reconciliation_runs.count({
       where: { period_start: day, period_end: day, run_by: null, status: { in: ['matched', 'mismatched'] } },
