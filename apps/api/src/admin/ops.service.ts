@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, UnprocessableEntityException } from '@ne
 import { moneyText } from '../common/money-text';
 import { paged, type PageQuery } from '../common/paged';
 import { PrismaService } from '../prisma.service';
+import { nextKey } from '../stripe/idempotency-key';
 
 @Injectable()
 export class OpsService {
@@ -50,13 +51,34 @@ export class OpsService {
       data: {
         status: 'pending',
         ...(unmarked && { external_ref: `to-${id}-${now.getTime()}` }),
-        stripe_idempotency_key: `${row.stripe_idempotency_key}_retry_${Math.floor(now.getTime() / 1000)}`,
+        stripe_idempotency_key: nextKey(row.stripe_idempotency_key),
         next_attempt_at: now, last_error: null, updated_at: now,
       },
     });
     if (count !== 1)
       throw new UnprocessableEntityException(`Row #${id} has status '${row.status}'; only 'failed' rows can be retried.`);
     return { message: `Row #${id} reset to pending for retry.` };
+  }
+
+  async failedReversals(limit = 50) {
+    const rows = await this.prisma.transfer_reversal_orders.findMany({ where: { status: 'failed' }, orderBy: [{ updated_at: 'desc' }], take: limit });
+    return { data: rows, meta: { count: rows.length } };
+  }
+
+  /**
+   * Gives a reversal that gave up all its attempts again, for example when the recipient has a balance again.
+   * The cron first looks for a reversal that was made already, also by hand in Stripe.
+   */
+  async retryReversal(id: number) {
+    const order = await this.prisma.transfer_reversal_orders.findUnique({ where: { id: BigInt(id) }, select: { id: true, status: true, idempotency_key: true } });
+    if (!order) throw new NotFoundException(`Transfer reversal #${id} not found.`);
+    const now = new Date();
+    const { count } = await this.prisma.transfer_reversal_orders.updateMany({
+      where: { id: order.id, status: 'failed' },
+      data: { status: 'pending', attempt: 0, idempotency_key: nextKey(order.idempotency_key), next_attempt_at: now, last_error: null, updated_at: now },
+    });
+    if (count !== 1) throw new UnprocessableEntityException(`Reversal #${id} has status '${order.status}'; only 'failed' ones can be tried again.`);
+    return { message: `Reversal #${id} will be tried again.` };
   }
 
   /** Gives an event that gave up all its attempts again. An e-mail that was sent is not sent twice. */

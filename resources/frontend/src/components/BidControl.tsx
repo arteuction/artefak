@@ -12,7 +12,7 @@ export type OutbidEvent = {
     auctionItemId: number;
     newLeadingBidCents: number;
     currency: string;
-    /** Somebody else offered the same amount, but earlier. */
+    /** Somebody else offered the same amount. Who leads then depends on the auction: the first or the last one. */
     tie?: boolean;
 };
 
@@ -76,6 +76,9 @@ export default function BidControl({
     const automatic = mustGiveMaximum || (automaticBidding === 'enabled' && wantsMaximum);
     const minCents = maximumCents !== null ? maximumCents + 1 : minBidCents;
 
+    // A number that was typed as a maximum must stay one when the lead is lost before the click.
+    useEffect(() => { if (maximumCents !== null) setWantsMaximum(true); }, [maximumCents]);
+
     // Hard guard: prevents duplicate submissions regardless of React render timing.
     const submittingRef = useRef(false);
 
@@ -92,7 +95,8 @@ export default function BidControl({
         // Show outbid state even if currently submitting — the competing bid landed.
         // The user's in-flight request may still succeed on the backend; that will
         // be reflected when the HTTP response arrives and setBidState is called.
-        setBidState({ kind: 'idle' }); // reset to idle so outbid banner is rendered below
+        // The reason of a rejection stays: it is why the bidder is still outbid.
+        setBidState((state) => (state.kind === 'rejected' ? state : { kind: 'idle' }));
     }, [outbidEvent]);
 
     // ── Auto-reset confirmed → idle ─────────────────────────────────────────
@@ -181,7 +185,7 @@ export default function BidControl({
             )}
 
             {/* Outbid banner */}
-            {outbidEvent && bidState.kind === 'idle' && (
+            {outbidEvent && (bidState.kind === 'idle' || bidState.kind === 'rejected') && (
                 <div
                     role="status"
                     data-testid="outbid-banner"
@@ -198,7 +202,7 @@ export default function BidControl({
                 >
                     You've been outbid. New leading bid:{' '}
                     <strong>{formatCurrency(outbidEvent.newLeadingBidCents, outbidEvent.currency)}</strong>
-                    {outbidEvent.tie && '. Somebody else offered the same amount before you.'}
+                    {outbidEvent.tie && '. Somebody else offered the same amount and leads by the rules of this auction.'}
                 </div>
             )}
 

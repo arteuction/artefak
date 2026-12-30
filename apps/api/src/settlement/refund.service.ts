@@ -2,6 +2,11 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { Money } from './money';
 
+/** The refund came before its sale was booked, or the payment does not belong to a sale at all. */
+export class UnknownPayment extends Error {
+  constructor(paymentIntentId: string) { super(`No settlement found for payment_intent ${paymentIntentId}.`); }
+}
+
 export interface ProcessRefundParams {
   stripeRefundId: string;
   paymentIntentId: string;
@@ -52,7 +57,7 @@ export class RefundService {
         FOR UPDATE
       `;
       const settlement = locked[0];
-      if (!settlement) throw new Error(`No settlement found for payment_intent ${p.paymentIntentId}.`);
+      if (!settlement) throw new UnknownPayment(p.paymentIntentId);
 
       // Lock the lines before the first plain read. Otherwise a transfer that commits in between
       // leaves this transaction with a stale 'processing' line and no reversal order.
@@ -67,7 +72,8 @@ export class RefundService {
         where: { stripe_refund_id: p.stripeRefundId },
         select: { id: true, refund_status: true },
       });
-      if (existing && (!active || existing.refund_status === 'succeeded')) {
+      // A refund that failed or was canceled is over. When Stripe then says 'succeeded', that is an old event.
+      if (existing && (!active || existing.refund_status !== 'pending')) {
         if (existing.refund_status === 'pending') await tx.refunds.update({ where: { id: existing.id }, data: { refund_status: refundStatus, updated_at: new Date() } });
         // The bank can send the money back weeks later. What was booked and reversed stays: a person must look.
         else if (existing.refund_status === 'succeeded' && !active) this.logger.error(`Refund ${p.stripeRefundId} is '${refundStatus}' at Stripe, but it was booked as succeeded. Correct it by hand.`);

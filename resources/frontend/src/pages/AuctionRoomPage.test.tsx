@@ -412,6 +412,18 @@ describe('AuctionRoomPage — outbid', () => {
         expect(await screen.findByTestId('outbid-banner')).toHaveTextContent('New leading bid: €100.00');
     });
 
+    it('keeps the reason of a rejected bid on the page of a bidder who is outbid', async () => {
+        mockPost.mockRejectedValue(new AxiosError('Bid failed', undefined, undefined, null, { status: 402, data: { message: 'Insufficient funds' } } as AxiosResponse));
+        await renderAndConnect(BUYER, makeAuction(), [my(101, false, 6_000)]);
+        const reads = mockGet.mock.calls.length;
+        submitBid('80.00');
+        await screen.findByTestId('rejected-banner');
+        await waitFor(() => expect(mockGet.mock.calls.length).toBeGreaterThan(reads)); // the auction and our bids are read again
+        emitBid(101, 9_000, 5);
+        await waitFor(() => expect(screen.getByTestId('outbid-banner')).toHaveTextContent('€90.00'));
+        expect(screen.getByTestId('rejected-banner')).toHaveTextContent('Insufficient funds');
+    });
+
     it('does not report outbid when our own higher bid is broadcast before its HTTP response', async () => {
         mockPost.mockResolvedValueOnce({ data: { bid_id: '1', amount_cents: '6000', status: 'accepted' } });
         await renderAndConnect(BUYER, makeAuction(), [my(101, false, 6_000)]);
@@ -467,7 +479,7 @@ describe('AuctionRoomPage — automatic bids', () => {
         await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('Somebody else has a maximum that is at least as high.'));
         serve(automatic, [my(101, false, 6_000)]);
         emitBid(101, 6_000, 2);
-        await waitFor(() => expect(screen.getByTestId('outbid-banner')).toHaveTextContent('€60.00. Somebody else offered the same amount before you.'));
+        await waitFor(() => expect(screen.getByTestId('outbid-banner')).toHaveTextContent('€60.00. Somebody else offered the same amount and leads by the rules of this auction.'));
     });
 });
 

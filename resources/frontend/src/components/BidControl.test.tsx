@@ -295,4 +295,18 @@ describe('BidControl — a maximum', () => {
         typeAndSubmit('600.00');
         await waitFor(() => expect(onBid).toHaveBeenCalledWith(60_000, true));
     });
+
+    it('stays a maximum when the lead is lost before the click', async () => {
+        const onBid = vi.fn().mockImplementation(accepted);
+        const control = (maximumCents: number | null) => (
+            <BidControl minBidCents={MIN_CENTS} currency={EUR} connectionStatus="connected" outbidEvent={null} onBid={onBid} automaticBidding="enabled" maximumCents={maximumCents} />
+        );
+        const { rerender } = render(control(50_000));
+        fireEvent.change(screen.getByTestId('bid-input'), { target: { value: '600.00' } });
+        rerender(control(null)); // somebody bids more than 500
+        expect(screen.getByRole('checkbox', { name: /my maximum/ })).toBeChecked();
+        expect(inputName()).toMatch(/^Your maximum/);
+        fireEvent.click(screen.getByTestId('bid-submit'));
+        await waitFor(() => expect(onBid).toHaveBeenCalledWith(60_000, true));
+    });
 });

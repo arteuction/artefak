@@ -18,6 +18,7 @@ const fn = () => jest.fn() as any;
 const mockPrisma = {
   domain_events: { findMany: fn(), findFirst: fn(), count: fn(), update: fn() },
   transfer_outbox: { findMany: fn(), findUnique: fn(), updateMany: fn(), count: fn() },
+  transfer_reversal_orders: { findUnique: fn(), updateMany: fn() },
   reserves: { findMany: fn(), count: fn() },
   consignments: { count: fn() },
   donor_fiscal_years: { findMany: fn() },
@@ -100,5 +101,18 @@ describe('Phase 0.3V — OpsService', () => {
     mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce({ id: 1n, status: 'dispatched', stripe_idempotency_key: 'k' });
     mockPrisma.transfer_outbox.updateMany.mockResolvedValueOnce({ count: 0 });
     await expect(svc.retryTransfer(1)).rejects.toThrow("only 'failed' rows");
+  });
+
+  it('OP7: retryReversal — only a failed one, with a new key each time', async () => {
+    const orders = mockPrisma.transfer_reversal_orders;
+    orders.findUnique.mockResolvedValueOnce(null);
+    await expect(svc.retryReversal(9)).rejects.toThrow('not found');
+    orders.findUnique.mockResolvedValueOnce({ id: 3n, status: 'failed', idempotency_key: 'rev_1_retry_1700000000' });
+    orders.updateMany.mockResolvedValueOnce({ count: 1 });
+    await svc.retryReversal(3);
+    expect(orders.updateMany.mock.calls[0][0]).toMatchObject({ where: { id: 3n, status: 'failed' }, data: { status: 'pending', attempt: 0, idempotency_key: expect.stringMatching(/^rev_1_retry_\d{13}$/) } });
+    orders.findUnique.mockResolvedValueOnce({ id: 3n, status: 'reversed', idempotency_key: 'k' });
+    orders.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(svc.retryReversal(3)).rejects.toThrow("status 'reversed'");
   });
 });
