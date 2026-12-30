@@ -18,6 +18,8 @@ export interface CreateCheckoutParams {
   metadata?: Record<string, string>;
   /** Copied to the PaymentIntent, which does not inherit the session's metadata. */
   paymentIntentMetadata?: Record<string, string>;
+  /** Two requests with the same key get the same session. */
+  idempotencyKey?: string;
 }
 
 @Injectable()
@@ -54,7 +56,7 @@ export class StripeService {
       customer_email: params.customerEmail,
       metadata: params.metadata,
       payment_intent_data: params.paymentIntentMetadata ? { metadata: params.paymentIntentMetadata } : undefined,
-    });
+    }, ...(params.idempotencyKey ? [{ idempotencyKey: params.idempotencyKey }] : []));
 
     return { checkout_url: session.url, session_id: session.id };
   }
@@ -177,10 +179,20 @@ export class StripeService {
     }
   }
 
+  /** What was taken back from a transfer. `order_id` is null when it was not this application that did it. */
+  async listReversals(transferId: string): Promise<{ reversal_id: string; amount_cents: number; order_id: string | null }[]> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read reversals');
+    const reversals: { reversal_id: string; amount_cents: number; order_id: string | null }[] = [];
+    for await (const { id, amount, metadata } of this.stripe.transfers.listReversals(transferId, { limit: 100 }))
+      reversals.push({ reversal_id: id, amount_cents: amount, order_id: metadata?.['order_id'] ?? null });
+    return reversals;
+  }
+
   async createTransferReversal(params: {
     transfer_id: string;
     amount_cents: number;
     idempotency_key: string;
+    order_id: string;
   }): Promise<{ reversal_id: string } | null> {
     if (!this.stripe) {
       this.logger.warn('Stripe not configured — skipping transfer reversal');
@@ -188,7 +200,7 @@ export class StripeService {
     }
     const reversal = await this.stripe.transfers.createReversal(
       params.transfer_id,
-      { amount: params.amount_cents },
+      { amount: params.amount_cents, metadata: { order_id: params.order_id } },
       { idempotencyKey: params.idempotency_key },
     );
     return { reversal_id: reversal.id };

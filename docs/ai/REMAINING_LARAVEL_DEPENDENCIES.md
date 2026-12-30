@@ -217,6 +217,12 @@ Covered by `scheduler/lots-and-transfers-db.spec.ts` on MariaDB in CI. Stripe's 
 | H7 | Bids were broadcast before the commit. They are now sent after it, and the previous leader is told they were outbid |
 | H8 | Expired and outbid authorizations were not canceled on Stripe |
 
+Refunds and payouts, for operators:
+
+- A transfer reversal that Stripe refuses five times stops, and the alert `reversal_failed` says so. `GET /ops/failed-reversals` lists them, and `POST /ops/transfer-reversals/{id}/retry` starts one again, for example when the recipient has a balance again. A reversal made by hand in Stripe for the same amount is found and counted, not made twice.
+- A refund of a payment that has no sale after a day ends as `failed` in `webhook_events`, with the alert `refund_without_sale`. Nothing is booked. After the sale is corrected, send the event again from the Stripe Dashboard.
+- Refunds that connected accounts give to customers of their own are ignored.
+
 The seller can waive the reserve or make a counter-offer (added 2026-12-30). Unlike Laravel, waiving also sets the winner and marks the art lot as sold, so it cannot be sold twice.
 
 Open: L4, who captures the winning bid. Neither stack lets the buyer accept a counter-offer, and neither has a way to approve or decline.
