@@ -105,4 +105,4 @@ async function main(): Promise<void> {
   } finally { await prisma.$disconnect(); }
 }
 
-if (/import-artworks\.js$/.test(process.argv[1] ?? '')) main().catch((error: Error) => { console.error(error.message); process.exitCode = 1; });
+if (/import-artworks(\.js)?$/.test(process.argv[1] ?? '')) main().catch((error: Error) => { console.error(error.message); process.exitCode = 1; });
