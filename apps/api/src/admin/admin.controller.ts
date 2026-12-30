@@ -168,17 +168,6 @@ export class AdminController {
     return this.adminService.disburseSettlementLine(id);
   }
 
-  // ── Books / book categories (not implemented yet) ──────────────────────────────────────────
-
-  @Post('books') @HttpCode(201) @ApiOperation({ summary: 'Create book (admin)' }) createBook() { return notImplemented('Managing the library'); }
-  @Patch('books/:book') @ApiOperation({ summary: 'Update book (admin)' }) updateBook() { return notImplemented('Managing the library'); }
-  @Post('book-categories') @HttpCode(201) @ApiOperation({ summary: 'Create book category (admin)' }) createBookCategory() { return notImplemented('Managing the library'); }
-  @Patch('book-categories/:category') @ApiOperation({ summary: 'Update book category' }) updateBookCategory() { return notImplemented('Managing the library'); }
-  @Delete('book-categories/:category') @HttpCode(200) @ApiOperation({ summary: 'Delete book category' }) deleteBookCategory() { return notImplemented('Managing the library'); }
-  @Get('books/:book/reviews/pending') @ApiOperation({ summary: 'List pending book reviews' }) pendingReviews() { return notImplemented('Managing the library'); }
-  @Patch('books/:book/reviews/:review/approve') @ApiOperation({ summary: 'Approve book review' }) approveReview() { return notImplemented('Managing the library'); }
-  @Delete('books/:book/reviews/:review') @HttpCode(200) @ApiOperation({ summary: 'Delete book review' }) deleteReview() { return notImplemented('Managing the library'); }
-
   // ── Rulesets ─────────────────────────────────────────────────────────────────
 
   @Get('rulesets') @ApiOperation({ summary: 'List rulesets' })

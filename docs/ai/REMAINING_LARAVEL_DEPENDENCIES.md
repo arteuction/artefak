@@ -26,7 +26,6 @@ _The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, rea
 | Admin: reconciliation runs/mismatches, split profiles, rulesets, books, book categories, reviews, connected payouts, ArtMetro routes, audit-log entry, statement | `admin/admin.controller.ts` — `stub()` / empty paged response |
 | ArtMetro legacy routes | `admin/artmetro-legacy.controller.ts` |
 | API clients, partners, domain events, evidence | `admin/misc.controller.ts` |
-| Book authors store/update/destroy; book files store/update/destroy; upload-intent; complete | `library/book-authors.controller.ts`, `library/book-files.controller.ts` (`https://stub.example.com/upload`) |
 | GDPR erasure | `governance.service.ts` — records intent, schedules nothing |
 | Fulfillment | Only ship/deliver status flips in `auction.service.ts`; no close step, no settlement trigger |
 | Operations console | `admin/ops.controller.ts` |
@@ -65,7 +64,7 @@ _The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, rea
 | **Stripe bid re-authorization** | 3–5 | Absent |
 | S3 artwork presign/confirm vs real bucket | 1–2 | Exists |
 | **Image derivatives (Sharp)** | 5–8 | Absent |
-| S3 book upload/complete (replace stubs) | 3–5 | Stub |
+| S3 book upload/complete vs real bucket | 1–2 | Exists |
 | Retry/DLQ/monitoring design for cron + outbox (or adopt BullMQ) | 3–8 | Decision needed |
 | Lot-closing / bid-expiry load verification | 2–3 | Exists |
 | Remaining scheduled commands (governance health, alerts, settlement-create) | 3–5 | Absent |
@@ -186,12 +185,16 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | L17 | The ZKPO report reads `donations.donated_at`, a column that does not exist, so it always fails | Fixed in NestJS |
 | L18 | API keys are issued, but no route checks them | Same in NestJS |
 | L19 | Split profiles can be created and deprecated, but settlements use the shares written in the code | Same in NestJS |
+| L20 | **Any signed-in user can give themselves any paid book:** `POST /books/{book}/grant` never checks the policy | Staff only in NestJS |
+| L21 | `POST /books/{book}/files` registers any storage path, and `PATCH` marks it published without a check. The owner of one book can register the file of another and download it | In NestJS a file is published only after its size and SHA-256 match |
+| L22 | `GET /books` and `GET /books/{book}` show `access_password`, `embed_code` and `review_note` to everyone, and `GET /books/{book}/authors` shows the authors' e-mail addresses to every signed-in user | Hidden in NestJS |
+| L23 | Granting a book again after revoking it answers 201, but the access stays revoked | Fixed in NestJS |
 
 **Open, in NestJS:**
 
 | # | Gap |
 |---|---|
-| G8 | `POST` book purchase and checkout do not create a `book_purchases` row. Blocked by L2, because the row stores the split |
+| G8 | Buying a paid book answers 503 until L2 is decided. The code is ready and tested with `library_80_10_10`: set `bookProfile` in `library.service.ts`, and add the profile to `split-profile.ts` if it is a new one. Free books work |
 | G9 | Auction checkout sessions require item status `won`, which does not exist, so the endpoint always refuses. Winning bids are paid by capture. Decide whether to remove it |
 | G12 | The domain event cron marks events `dispatched` without running Laravel's consumers. Keep `SCHEDULER_ENABLED=false` on a shared database |
 
@@ -272,13 +275,14 @@ Implemented on this date: lots (create, change, lifecycle, bids), consignments, 
 
 The admin area followed: audit log, roles, rulesets, split profiles, reconciliation, payouts, evidence, API clients, partners, domain events, ArtMetro routes and the operations reports.
 
-These answer 501 instead of a made-up success: the PDF statement of a settlement, managing the library as an admin, recording an impact event of an SDG claim, and a maximum bid.
+The library followed: categories, authors, files, reviews, free books, granting and revoking access, and managing books as staff. Uploads were tested with a fake storage, not a real bucket.
+
+These answer 501 instead of a made-up success: the PDF statement of a settlement, recording an impact event of an SDG claim, and a maximum bid.
 
 Still a fixed answer:
 
 | Area | Routes |
 |---|---|
-| Library | Categories, authors, files, reviews, purchase, granting and revoking access |
 | Artworks and lots | Provenance graph of a lot, Linked Art, EDM, IIIF, QR codes |
 | Privacy | Data export and erasure requests under `/me` |
 | Impact | Evidence of an impact project |
