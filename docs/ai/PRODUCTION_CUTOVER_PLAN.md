@@ -25,7 +25,6 @@ Never operate in uncontrolled dual-write mode.
 | Laravel API | Running in parallel on staging, pointing to same staging DB (for comparison) |
 | Stripe | Test mode keys only. Use Stripe test cards. Never production keys in staging. |
 | S3 | Separate staging bucket, not production. Prefixed `staging/`. |
-| Meilisearch | Separate staging index. Seeded from production snapshot. |
 | Reverb/WebSocket | Staging Reverb instance or Pusher sandbox. |
 | Queue Workers | Both Laravel and NestJS workers running against staging queues. |
 | Email | Sandbox mode only (Postmark test mode or Mailtrap). Never real recipient addresses. |

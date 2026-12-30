@@ -16,19 +16,19 @@ A MariaDB 11 instance with arteuction_test database
 
 ---
 
-## 2. Shared Infrastructure (MariaDB, Redis, MinIO, Meilisearch)
+## 2. Shared Infrastructure (MariaDB, Redis, MinIO)
 
 These services are defined in `docker-compose.yml` (the existing Laravel compose file).
 Start only the infrastructure services — do not start the Laravel app:
 
 ```bash
-docker compose -f docker-compose.yml up -d mariadb redis meilisearch minio minio-init
+docker compose -f docker-compose.yml up -d mariadb redis minio minio-init
 ```
 
 Wait for healthchecks:
 ```bash
 docker compose -f docker-compose.yml ps
-# mariadb, redis, meilisearch, minio should all show (healthy)
+# mariadb, redis, minio should all show (healthy)
 ```
 
 ---
@@ -44,7 +44,6 @@ cp apps/api/.env.staging.example apps/api/.env.staging
 #   STRIPE_SECRET_KEY (sk_test_... for staging)
 #   STRIPE_WEBHOOK_SECRET (whsec_... from stripe listen output)
 #   AWS_* (use MinIO defaults for staging: minioadmin / minioadmin)
-#   MEILISEARCH_KEY (staging_master_key)
 ```
 
 ### 3.2 Start NestJS API

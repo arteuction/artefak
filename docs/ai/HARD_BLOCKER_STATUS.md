@@ -192,4 +192,4 @@ Code-level gaps found while writing it (2026-11-11):
 | Item | Status |
 |---|---|
 | `APP_URL` missing in production now warns at startup (CV16) | Done — `config-validation.service.ts` |
-| `MAIL_HOST`, `MEILISEARCH_HOST`, `APP_URL` all warn in production | Done |
+| `MAIL_HOST`, `TRUST_PROXY`, `APP_URL` all warn in production | Done |

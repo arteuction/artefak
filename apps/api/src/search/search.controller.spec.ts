@@ -17,9 +17,9 @@ const STUB_ARTWORKS = [
 ];
 
 const mockService = {
-  searchArtworks: async (query: string) => ({
-    data: query ? STUB_ARTWORKS.filter(a => a.title.toLowerCase().includes(query.toLowerCase())) : STUB_ARTWORKS,
-    meta: { current_page: 1, last_page: 1, per_page: 20, total: 1, query },
+  searchArtworks: async ({ q = '', page, perPage }: { q?: string; page: number; perPage: number }) => ({
+    data: STUB_ARTWORKS.filter(a => a.title.toLowerCase().includes(q.toLowerCase())),
+    meta: { current_page: page, last_page: 1, per_page: perPage, total: 1 },
   }),
   getArtwork: async (id: string) => {
     if (id === 'missing') { const { NotFoundException } = await import('@nestjs/common'); throw new NotFoundException(`Artwork "${id}" not found`); }
@@ -56,7 +56,7 @@ describe('Phase 0.3Q — Search controller', () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/search/artworks?q=oil' });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    expect(body.meta.query).toBe('oil');
+    expect(body.meta).toMatchObject({ current_page: 1, per_page: 20 });
     expect(body.data.length).toBeGreaterThan(0);
   });
 

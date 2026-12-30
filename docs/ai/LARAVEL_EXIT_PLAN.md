@@ -31,7 +31,7 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 - [ ] All STUB handlers replaced with real Prisma + business logic implementations
 - [ ] Stripe webhook handler implemented in NestJS (shadow mode, comparison parity)
 - [ ] S3 presigned-URL flows implemented (artwork images, book files)
-- [ ] Meilisearch (or equivalent) connected in NestJS; SQL LIKE search replaced
+- [x] Full-text search in NestJS (index of MariaDB); SQL LIKE search replaced
 - [ ] Reverb/WebSocket equivalent implemented (NestJS Gateway or external service)
 - [ ] Queue worker equivalent implemented (BullMQ or similar)
 - [ ] All 15 Laravel CLI commands have NestJS equivalents or are documented as ops-only tools that stay in Laravel temporarily
@@ -88,7 +88,7 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 | Fulfillment | FulfillmentController | 5 | **STUB** |
 | Ownership Transfer | OwnershipTransferController | 2 | PARTIAL |
 | Reserve | ReserveController | 3 | PARTIAL |
-| Search | PublicArtworkController | 2 | PARTIAL (SQL LIKE only, no Meilisearch) |
+| Search | PublicArtworkController | 2 | IMPLEMENTED (full-text index of MariaDB) |
 | Exhibition | ExhibitionController | 5 | PARTIAL |
 | Venue | VenueController | 4 | PARTIAL |
 | Evidence | EvidenceController | 3 | PARTIAL |
@@ -115,7 +115,7 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 | WebSocket/Realtime | laravel/reverb | Socket.io `BidGateway` | IMPLEMENTED, frontend parity unverified |
 | File Storage (S3) | AWS SDK via Laravel Storage | Signed uploads and downloads for images and book files | IMPLEMENTED, real-bucket run pending |
 | Image Processing | intervention/image + GenerateArtworkDerivativesJob | `sharp`, in the request that confirms an upload | IMPLEMENTED, real-bucket run pending |
-| Full-text Search | laravel/scout + Meilisearch | `MeilisearchService` | IMPLEMENTED, relevance parity unverified |
+| Full-text Search | Full-text index of MariaDB (`laravel/scout` keeps an index that no page reads) | `SearchService` | IMPLEMENTED |
 | Queue Workers | Laravel Horizon / artisan queue:listen | DB outbox + lease claims + cron (no BullMQ) | PARTIAL — design decision pending |
 | Scheduled Tasks | routes/console.php | `@nestjs/schedule` crons in `apps/api/src/scheduler` | IMPLEMENTED, parallel run pending |
 | Email/Notifications | Postmark/Resend via Laravel Mail | `EmailService` and `EventMailsService` (nodemailer) | IMPLEMENTED, real mail provider not tried |
@@ -181,7 +181,7 @@ In priority order:
 2. **Stripe integration** — Checkout sessions, webhook handling, transfer dispatch, refund/reversal. Zero NestJS implementation exists. Entire payment flow depends on this.
 3. **S3 file operations** — Presigned upload/download for artwork images and book files. Both `presignImage` and `bookDownloadUrl` return hardcoded placeholder strings.
 4. **Queue workers** — Five jobs have no NestJS equivalent. `CloseAuctionItemJob` and `ExpireBidAuthorizations` are time-critical for auction integrity.
-5. **Search** — NestJS uses SQL LIKE. Laravel uses Meilisearch. Full-text relevance, faceting, and performance will diverge unless Meilisearch is connected.
+5. **Search** — Closed. Both applications use the full-text index of MariaDB and return the newest works first. A search server can be added later, when the catalogue needs one.
 6. **WebSocket/Realtime** — No Reverb equivalent. Live bidding UI depends on realtime events.
 7. **Admin panel** — Seven Filament resources have no replacement. Operations cannot manage the platform without this.
 8. **Scheduled tasks** — ported, but the 14-day parallel run has not started.
@@ -213,7 +213,7 @@ Laravel may be retired only when ALL of the following are true:
 5. All scheduled commands have NestJS equivalents and have run successfully for ≥14 days.
 6. Admin panel fully operational (all seven Filament resources replaced).
 7. S3 presigned URLs work end-to-end for both artwork images and book file downloads.
-8. Meilisearch (or equivalent) connected and search relevance verified against Laravel baseline.
+8. Search gives the same works as Laravel (tested with the same filters; not compared on real data).
 9. Email notifications working for: registration, bid outbid, payment receipt, book purchase.
 10. Data reconciliation report signed off by finance: zero unresolved mismatches.
 11. Rollback procedure tested: switching traffic back to Laravel takes < 5 minutes.

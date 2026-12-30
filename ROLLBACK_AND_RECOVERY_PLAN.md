@@ -155,7 +155,7 @@ Configure the following alerts before Phase B:
 | Financial data inconsistency | Stop all writes, alert team immediately |
 | Stripe payment failure | Revert webhook, investigate in test mode |
 | Auth system failure | Route to Laravel, investigate NestJS separately |
-| Search unavailable | Meilisearch down — SQL fallback is automatic |
+| Search unavailable | It needs only MariaDB; check the index `artworks_fulltext` |
 | Email not delivering | Check MAIL_HOST config; emails are not retried |
 
 ---

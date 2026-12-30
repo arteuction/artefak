@@ -36,7 +36,7 @@ PRs #1–#17 are itemised in Git history (phase 158 deploy infra, optimization f
 | Settlement / payout | `SettlementService.settle/preview` and payout list queries exist; cent-for-cent parity vs Laravel vectors **not demonstrated** |
 | Scheduler (`@nestjs/schedule`) | 6 crons: close-expired-lots, expire-bid-authorizations, dispatch-domain-events, dispatch-transfer-outbox, dispatch-transfer-reversals, recover-stale-claims. No BullMQ. No nightly reconciliation, governance health or ops alerts |
 | S3 | Signed uploads and downloads, checked images with public copies. Not run against a real bucket |
-| Search | Meilisearch service present (search/index/delete) |
+| Search | Full-text index of MariaDB, the same as Laravel in production. No search server |
 | Realtime | Socket.io `BidGateway` present |
 | Email | `nodemailer` service with 5 templates |
 | Still stubs | Most of `admin.controller.ts` (reconciliation, split profiles, rulesets, books, connected payouts, ArtMetro), `artmetro-legacy`, `misc.controller` (api-clients, partners), book-files upload-intent, GDPR erasure (records intent only) |

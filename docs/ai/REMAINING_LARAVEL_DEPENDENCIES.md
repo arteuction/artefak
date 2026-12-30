@@ -36,7 +36,7 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Payout | `artistPayouts`, `galleryPayouts`, `pendingTransfers` real Prisma queries | Parity of totals vs Laravel |
 | Scheduler | 5 `@nestjs/schedule` crons (close lots, expire bid auth, dispatch domain events, dispatch transfer outbox, recover stale claims) | Behaviour under multi-instance + load; **no BullMQ** — design is DB outbox + cron, a deliberate difference from Laravel queues that needs an ADR |
 | S3 | Signed uploads and downloads, checked images with public copies, book files | Real bucket run. Without its settings the API answers 503 and does not start in production |
-| Search | `MeilisearchService` | Index sync on write; relevance parity |
+| Search | `SearchService` | Nothing known. Same words, filters and order as Laravel (`search-db.spec.ts`). Laravel's `cursor` parameter is not carried over: Laravel never gives out a first cursor |
 | Realtime | `BidGateway` (Socket.io) | Reconnect/API-reconciliation per INVARIANT 14; Reverb protocol compatibility with the existing frontend |
 | Email | `EmailService` with 5 templates | Triggers wired (outbid, payment); deliverability |
 | Auth | JWT + rotation + `$2y$` shim | A1–A14/P1–P12 on real DB |
@@ -62,7 +62,6 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Retry/DLQ/monitoring design for cron + outbox (or adopt BullMQ) | 3–8 | Decision needed |
 | Lot-closing / bid-expiry load verification | 2–3 | Exists |
 | Commands that a person runs (CSV import, settlement by hand, reports) | 3–5 | Absent; the scheduled ones are ported |
-| Meilisearch index sync + relevance parity | 2–3 | Exists |
 | Realtime reconnect + frontend parity | 3–5 | Exists |
 | Email trigger wiring + parity | 0–1 | Ported and tested on MariaDB; real mail provider not tried |
 | **Admin panel (decision + build)** | 21–34 | Absent, no decision |
