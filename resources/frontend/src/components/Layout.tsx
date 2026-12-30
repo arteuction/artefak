@@ -34,7 +34,7 @@ export default function Layout() {
     return (
         <div className="min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]">
             <header className="border-b border-[var(--color-border)] px-6 py-4 sticky top-0 bg-[var(--color-bg)] z-10">
-                <div className="mx-auto max-w-7xl flex items-center justify-between gap-6">
+                <div className="mx-auto max-w-7xl flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
                     <Link
                         to="/"
                         className="text-xl font-semibold tracking-tight shrink-0 hover:opacity-80 transition-opacity"
@@ -42,7 +42,7 @@ export default function Layout() {
                         ARTeuCtion
                     </Link>
 
-                    <nav className="flex items-center gap-5 text-sm">
+                    <nav className="order-last flex w-full flex-wrap items-center gap-x-5 gap-y-1 whitespace-nowrap text-sm lg:order-none lg:w-auto">
                         <NavLink to="/artworks" className={navLinkClass}>Artworks</NavLink>
                         <NavLink to="/auctions" className={navLinkClass}>Auctions</NavLink>
                         <NavLink to="/library" className={navLinkClass}>Library</NavLink>
