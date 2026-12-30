@@ -24,11 +24,12 @@ export interface PaymentAuthorization {
   id: string; status: string; amountCents: number; currency: string; metadata: Record<string, string>;
   /** Lets the browser of the bidder finish this one payment. Never log or store it. */
   clientSecret: string | null;
+  createdAt: Date;
 }
 
 const authorization = (intent: Stripe.PaymentIntent): PaymentAuthorization => ({
   id: intent.id, status: intent.status, amountCents: intent.amount, currency: intent.currency.toUpperCase(),
-  metadata: intent.metadata, clientSecret: intent.client_secret,
+  metadata: intent.metadata, clientSecret: intent.client_secret, createdAt: new Date(intent.created * 1000),
 });
 
 @Injectable()
@@ -162,6 +163,21 @@ export class StripeService {
   }
 
   /**
+   * Payments that `site` reserved before a moment and that nobody has taken or released.
+   * New payments can be missing for some minutes, because Stripe's search runs behind.
+   */
+  async reservedPayments(site: string, before: Date): Promise<string[]> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot search payments');
+    const value = site.replace(/["\\]/g, '\\$&');
+    const query = `status:"requires_capture" AND metadata["site"]:"${value}" AND created<${Math.floor(before.getTime() / 1000)}`;
+    const ids: string[] = [];
+    // The search compares an older copy of the status. The payment it returns has the status of now.
+    for await (const intent of this.stripe.paymentIntents.search({ query, limit: 100 }))
+      if (intent.status === 'requires_capture') ids.push(intent.id);
+    return ids;
+  }
+
+  /**
    * What Stripe received and sent to connected accounts in a period, in cents. The end is exclusive.
    * Card payments are of type `charge`, other methods of type `payment`. Transfers are negative there.
    */
@@ -176,10 +192,15 @@ export class StripeService {
     return { received: (await sum('charge')) + (await sum('payment')), transferred: -(await sum('transfer')) };
   }
 
-  /** Releases an authorized, not captured PaymentIntent. */
+  /** Releases an authorized, not captured PaymentIntent. Throws when it is not certain that no money was taken. */
   async cancelPaymentIntent(paymentIntentId: string): Promise<void> {
     if (!this.stripe) throw new Error('Stripe is not configured: cannot cancel a payment');
-    await this.stripe.paymentIntents.cancel(paymentIntentId);
+    try {
+      await this.stripe.paymentIntents.cancel(paymentIntentId);
+    } catch (err) {
+      // Stripe refuses it also when it has canceled the payment itself, after 7 days.
+      if ((await this.stripe.paymentIntents.retrieve(paymentIntentId)).status !== 'canceled') throw err;
+    }
   }
 
   async createTransferReversal(params: {

@@ -49,6 +49,18 @@ export class OpsService {
     return { message: `Row #${id} reset to pending for retry.` };
   }
 
+  /** Gives an event that gave up all its attempts again. An e-mail that was sent is not sent twice. */
+  async retryDomainEvent(id: number) {
+    const { count } = await this.prisma.domain_events.updateMany({
+      where: { id: BigInt(id), status: 'failed' },
+      data: { status: 'pending', attempt: 0, next_attempt_at: null, last_error: null, updated_at: new Date() },
+    });
+    if (count === 1) return { message: `Event #${id} will be tried again.` };
+    const event = await this.prisma.domain_events.findUnique({ where: { id: BigInt(id) }, select: { status: true } });
+    if (!event) throw new NotFoundException(`Domain event #${id} not found.`);
+    throw new UnprocessableEntityException(`Event #${id} has status '${event.status}'; only 'failed' events can be tried again.`);
+  }
+
   async openReserves(limit = 50) {
     const rows = await this.prisma.reserves.findMany({
       where: { status: 'not_reached' },

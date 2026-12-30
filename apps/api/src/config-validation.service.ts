@@ -111,7 +111,7 @@ export function validateConfig(env: NodeJS.ProcessEnv = process.env): { errors: 
     if (!env.TRUST_PROXY)
       warnings.push('TRUST_PROXY is not set — only a proxy on this machine is trusted; behind any other proxy all visitors share one rate limit');
     if (!env.APP_URL)
-      warnings.push('APP_URL is not set — Stripe redirect URLs will use the hardcoded fallback https://arteuction.com');
+      warnings.push('APP_URL is not set — Stripe redirect URLs will use the hardcoded fallback https://arteuction.com, and reserved card payments without a bid are not released');
   }
 
   return { errors, warnings };
