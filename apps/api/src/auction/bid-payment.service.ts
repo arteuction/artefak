@@ -1,12 +1,16 @@
 import {
   HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException,
 } from '@nestjs/common';
+import { appUrl } from '../common/public-urls';
 import { PrismaService } from '../prisma.service';
 import { type PaymentAuthorization, StripeService } from '../stripe/stripe.service';
 import { BidConcurrencyService } from './bid-concurrency.service';
 import type { CardPayment } from './payment-method';
 
+const DAY = 864e5;
 const AUTHORIZATION_DAYS = 7; // Stripe cancels an uncaptured card payment after this time
+/** A confirmation later than this is refused. SchedulerService releases what is left behind after twice this time. */
+export const CONFIRMATION_MINUTES = 15;
 
 /**
  * The money side of bidding: a bid counts only with an authorized (not captured) card payment,
@@ -43,13 +47,13 @@ export class BidPaymentService {
     const amountCents = BigInt(params.amountCents);
     if ('paymentMethodId' in params.payment) await this.bids.assertAcceptable(auctionItemId, amountCents);
 
-    const paymentIntentId = await this.authorize(params.amountCents, item.auction.currency, params.payment, {
+    const { id: paymentIntentId, expiresAt } = await this.authorize(params.amountCents, item.auction.currency, params.payment, {
       auction_item_id: String(auctionItemId), auction_id: String(item.auction_id), bidder_id: String(bidderId),
     });
     try {
       return await this.bids.placeBid({
         auctionItemId, bidderId, amountCents, ipAddress: params.ipAddress,
-        authorization: { paymentIntentId, expiresAt: authorizationExpiry() },
+        authorization: { paymentIntentId, expiresAt },
       });
     } catch (err) {
       const placed = await this.releaseUnlessUsed(paymentIntentId);
@@ -65,13 +69,13 @@ export class BidPaymentService {
       select: { id: true, amount_cents: true, payment_status: true, auction_item: { select: { auction_id: true, auction: { select: { currency: true } } } } },
     });
     if (!bid) throw new NotFoundException('No winning bid found for this item.');
-    if (bid.payment_status !== 'authorization_expired')
+    // A confirmed payment has reserved the money already, so its refusal comes below and releases it.
+    if ('paymentMethodId' in payment && bid.payment_status !== 'authorization_expired')
       throw new UnprocessableEntityException(`Only an expired authorization can be renewed (payment status: ${bid.payment_status}).`);
 
-    const paymentIntentId = await this.authorize(Number(bid.amount_cents), bid.auction_item.auction.currency, payment, {
+    const { id: paymentIntentId, expiresAt } = await this.authorize(Number(bid.amount_cents), bid.auction_item.auction.currency, payment, {
       bid_id: String(bid.id), auction_item_id: String(auctionItemId), auction_id: String(bid.auction_item.auction_id), re_authorization: 'true',
     });
-    const expiresAt = authorizationExpiry();
     try {
       // The condition lets only one of two simultaneous requests through.
       const { count } = await this.prisma.bid.updateMany({
@@ -85,9 +89,10 @@ export class BidPaymentService {
     return { bid: { id: bid.id, payment_status: 'authorized', authorization_expires_at: expiresAt } };
   }
 
-  /** `metadata` says what the payment is for. A confirmed payment must have been made for the same thing. */
-  private async authorize(amountCents: number, currency: string, payment: CardPayment, metadata: Record<string, string>): Promise<string> {
+  /** `purpose` says what the payment is for. A confirmed payment must have been made for the same thing. */
+  private async authorize(amountCents: number, currency: string, payment: CardPayment, purpose: Record<string, string>): Promise<{ id: string; expiresAt: Date }> {
     if (!this.stripe.enabled) throw new ServiceUnavailableException('Payments are not configured.');
+    const metadata = { ...purpose, site: appUrl() }; // other sites can use the same Stripe account
     let intent: PaymentAuthorization;
     try {
       intent = 'paymentIntentId' in payment
@@ -102,6 +107,10 @@ export class BidPaymentService {
       && Object.entries(metadata).every(([key, value]) => intent.metadata[key] === value)))
       throw new UnprocessableEntityException('This payment was made for something else.');
 
+    const late = Date.now() - intent.createdAt.getTime() > CONFIRMATION_MINUTES * 60_000;
+    if (late && ['requires_action', 'requires_capture'].includes(intent.status) && !(await this.releaseUnlessUsed(intent.id)))
+      throw new HttpException('The confirmation took too long, so the payment was released. Please try again.', 402);
+
     if (intent.status === 'requires_action')
       throw new HttpException({
         statusCode: 402, message: 'Your bank asks you to confirm the payment.', code: 'confirmation_required',
@@ -111,7 +120,7 @@ export class BidPaymentService {
       if (!['succeeded', 'canceled'].includes(intent.status)) await this.release(intent.id);
       throw new HttpException('The bank did not authorize the payment.', 402);
     }
-    return intent.id;
+    return { id: intent.id, expiresAt: new Date(intent.createdAt.getTime() + AUTHORIZATION_DAYS * DAY) };
   }
 
   /**
@@ -126,7 +135,7 @@ export class BidPaymentService {
     return bid;
   }
 
-  /** Best effort: an authorization that stays behind takes no money and expires by itself. */
+  /** Best effort: SchedulerService tries again to release what stays behind. */
   private async release(paymentIntentId: string): Promise<void> {
     try {
       await this.stripe.cancelPaymentIntent(paymentIntentId);
@@ -135,5 +144,3 @@ export class BidPaymentService {
     }
   }
 }
-
-const authorizationExpiry = () => new Date(Date.now() + AUTHORIZATION_DAYS * 864e5);

@@ -4,7 +4,9 @@ import { PrismaService } from '../prisma.service';
 import { EventMailsService } from './event-mails.service';
 
 const LEASE_MS = 5 * 60_000;
-const MAX_ATTEMPTS = 5;
+/** With the waiting times below: about a day, so that a mail server can be away for a night. */
+const MAX_ATTEMPTS = 30;
+const waitMs = (attempt: number) => Math.min(15_000 * 2 ** (attempt - 1), 60 * 60_000);
 
 /**
  * Works through the `domain_events` outbox (port of Laravel DomainEventDispatcher).
@@ -19,7 +21,7 @@ export class DomainEventsService {
 
   constructor(private readonly prisma: PrismaService, private readonly mails: EventMailsService) {}
 
-  @Cron('*/30 * * * * *', { name: 'dispatch-domain-events' })
+  @Cron('*/30 * * * * *', { name: 'dispatch-domain-events', waitForCompletion: true })
   async dispatch(): Promise<void> {
     const events = await this.prisma.domain_events.findMany({
       // A new event has no next_attempt_at.
@@ -33,7 +35,7 @@ export class DomainEventsService {
       const now = new Date();
       // Only one instance can move the row from pending to processing.
       const { count } = await this.prisma.domain_events.updateMany({
-        where: { id: event.id, status: 'pending' },
+        where: { id: event.id, status: 'pending', attempt: event.attempt }, // not when it was tried meanwhile
         data: {
           status: 'processing', attempt: { increment: 1 }, processing_started_at: now,
           lease_expires_at: new Date(now.getTime() + LEASE_MS), updated_at: now,
@@ -51,7 +53,7 @@ export class DomainEventsService {
         const reason = String((err as Error)?.message ?? err).slice(0, 500);
         await this.finish(event.id, {
           status: final ? 'failed' : 'pending', last_error: reason,
-          next_attempt_at: final ? null : new Date(Date.now() + 15_000 * 2 ** (attempt - 1)),
+          next_attempt_at: final ? null : new Date(Date.now() + waitMs(attempt)),
         });
         this.logger.error(`domain_event ${event.id} (${event.event_type}) attempt ${attempt}${final ? ' (FINAL)' : ''} failed: ${reason}`);
       }

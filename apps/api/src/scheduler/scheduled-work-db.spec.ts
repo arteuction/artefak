@@ -8,6 +8,7 @@ import { jest } from '@jest/globals';
 import { BidConcurrencyService } from '../auction/bid-concurrency.service';
 import { EmailService } from '../email/email.service';
 import { PrismaService } from '../prisma.service';
+import { OpsService } from '../admin/ops.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 import { DomainEventsService } from './domain-events.service';
 import { EventMailsService } from './event-mails.service';
@@ -161,14 +162,15 @@ describeWithDb('Scheduled work on MariaDB', () => {
     expect(changes.text).toContain('Gallery "One" looked at');
   });
 
-  it('a refused e-mail is tried 5 times, later each time, without the address in the error', async () => {
+  it('a refused e-mail is tried for a day, later each time, without the address in the error', async () => {
     const lot = await lotOf({ sale_mode: 'sell_now' });
     const offer = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: bob, offered_price_cents: 1n, agreed_price_cents: 1n, status: 'accepted' } });
     await append('offer.accepted', lot.id, { offer_id: Number(offer.id) });
     const { id } = await last();
     sendMail.mockRejectedValue(Object.assign(new Error(`550 <${P}_bob@test.invalid> unknown`), { code: 'EENVELOPE', responseCode: 550 }));
 
-    for (const wait of [15, 30, 60, 120]) {
+    for (const [attempt, wait] of [[0, 15], [1, 30], [2, 60], [7, 1920], [8, 3600], [28, 3600]]) {
+      await db.domain_events.update({ where: { id }, data: { attempt } });
       const before = Date.now();
       await events.dispatch();
       const row = await last();
@@ -179,17 +181,22 @@ describeWithDb('Scheduled work on MariaDB', () => {
       await due(id);
     }
     await events.dispatch();
-    expect(await last()).toMatchObject({ status: 'failed', attempt: 5, next_attempt_at: null });
+    expect(await last()).toMatchObject({ status: 'failed', attempt: 30, next_attempt_at: null });
     const record = () => db.notification_records.findUniqueOrThrow({ where: { idempotency_key: `domain_event:${id}` } });
     expect(await record()).toMatchObject({ status: 'failed', type: 'offer.accepted', user_id: bob });
 
     // An operator starts it again, twice: one e-mail.
     sendMail.mockReset();
-    for (let i = 0; i < 2; i++) {
-      await db.domain_events.update({ where: { id }, data: { status: 'pending', attempt: 0 } });
-      await events.dispatch();
-      expect((await last()).status).toBe('dispatched');
-    }
+    const ops = new OpsService(db);
+    await ops.retryDomainEvent(Number(id));
+    await events.dispatch();
+    expect((await last()).status).toBe('dispatched');
+    await expect(ops.retryDomainEvent(Number(id))).rejects.toMatchObject({ status: 422 });
+    await expect(ops.retryDomainEvent(999_999_999)).rejects.toMatchObject({ status: 404 });
+    await db.domain_events.update({ where: { id }, data: { status: 'failed' } });
+    await ops.retryDomainEvent(Number(id));
+    await events.dispatch();
+    expect((await last()).status).toBe('dispatched');
     expect(sendMail).toHaveBeenCalledTimes(1);
     expect((await record()).status).toBe('sent');
   });
@@ -209,7 +216,7 @@ describeWithDb('Scheduled work on MariaDB', () => {
     for (const data of [
       { lease_expires_at: old },                                              // ours
       { processing_started_at: old },                                         // Laravel's
-      { processing_started_at: old, lease_expires_at: old, attempt: 5 },      // stopped each time
+      { processing_started_at: old, lease_expires_at: old, attempt: 30 },     // stopped each time
       { processing_started_at: new Date() },                                  // still working
       { processing_started_at: old, lease_expires_at: new Date(Date.now() + 6e4) },
     ]) {
@@ -280,5 +287,18 @@ describeWithDb('Scheduled work on MariaDB', () => {
     expect(gateway.emitAdminAlert.mock.calls).toEqual([[expect.objectContaining({
       alert_type: 'reconciliation_mismatch', context: expect.objectContaining({ delta_received_cents: -1, delta_transferred_cents: -20 }),
     })]]);
+  });
+
+  it('two instances that start the night together compare each day once', async () => {
+    const day = jest.spyOn(nightly, 'day').mockImplementation(() => new Promise((done) => setTimeout(done, 50)));
+    await Promise.all([nightly.night(), nightly.night()]);
+    expect(day).toHaveBeenCalledTimes(3);
+
+    // The lock of a process that was stopped ends by itself.
+    await db.cache_locks.create({ data: { key: 'nestjs:nightly-reconciliation', owner: 'gone', expiration: Math.floor(Date.now() / 1000) - 1 } });
+    await nightly.night();
+    expect(day).toHaveBeenCalledTimes(6);
+    expect(await db.cache_locks.count({ where: { key: 'nestjs:nightly-reconciliation' } })).toBe(0);
+    day.mockRestore();
   });
 });

@@ -296,6 +296,7 @@ Until now a bid in NestJS reserved no money, so a won auction could not be paid.
 
 - **Try the card form with Stripe in test mode.** `resources/frontend` has one now (`CardForm.tsx`), with the confirmation of the bank (3-D Secure). Only the form itself was seen in a browser. Set `VITE_STRIPE_KEY` when building the website, from the same account and mode as `STRIPE_SECRET_KEY`.
 - **A bidder who bids often needs a high limit.** Every bid reserves its full amount until the lot closes, also after somebody has bid more. The page says so.
+- **A reservation without a bid is released.** This happens when a bidder confirms with the bank and then closes the page. A confirmation after more than 15 minutes is refused. Every 15 minutes a job releases what is older than 30 minutes and belongs to no bid. It touches only payments with the same `APP_URL`, so set that variable, with a different value for each environment.
 - **Nothing was tried with the real Stripe.** The tests fake its API.
 
 ---
@@ -356,6 +357,9 @@ Differences from Laravel:
 - Transfers count as a positive amount in the comparison with Stripe, which reports them as negative. Payments that are not by card count too.
 - The two checks of Laravel's queue tables are left out. NestJS has no such queue.
 - A failed transfer reversal and a failed or different nightly comparison are alerts too.
+- An event is tried for about a day, so an e-mail survives a mail server that is away for a night. After that an admin can start it again with `POST /ops/domain-events/{id}/retry`.
+- When a sale is refunded after a transfer without a clear answer, the worker first looks for that transfer at Stripe, and takes the money back or tells an operator.
+- The reservation of a bid is marked as expired only when Stripe confirms that no money was taken.
 
 A transfer to an artist is no longer sent when Stripe's answer about an earlier attempt is unclear or missing. The row waits, and after five attempts an operator decides.
 
