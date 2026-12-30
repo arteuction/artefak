@@ -7,6 +7,7 @@
  * Every GET route must answer without a 5xx, as staff and with id 1.
  */
 import { spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +18,8 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const EMAIL = 'smoke@test.invalid';       // becomes an admin and owns the rows
 const GALLERY = 'smoke-gallery';
 const BUYER = 'smoke-buyer@test.invalid'; // stays an ordinary user
+const WEBHOOK_SECRET = 'whsec_smoke_test_only';
+const EVENT = 'evt_smoke_test';
 
 /** Write routes that an ordinary user must not reach, as in the Laravel policies. {artwork}: a draft of somebody else; {gallery}: one without staff. */
 const FORBIDDEN_WRITES = [
@@ -41,6 +44,7 @@ const [{ name }] = await db.$queryRaw`SELECT DATABASE() AS name`;
 if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
 
 async function cleanup() {
+  await db.webhook_events.deleteMany({ where: { stripe_event_id: EVENT } });
   await db.auction.deleteMany({ where: { slug: 'smoke-auction' } });
   await db.artworks.deleteMany({ where: { slug: 'smoke-artwork' } });
   await db.galleries.deleteMany({ where: { slug: GALLERY } });
@@ -52,7 +56,7 @@ async function cleanup() {
 }
 
 const server = spawn(process.execPath, [fileURLToPath(new URL('../dist/main.js', import.meta.url))], {
-  env: { ...process.env, NODE_ENV: 'test', PORT, SCHEDULER_ENABLED: 'false', THROTTLE_LIMIT: '100000', JWT_SECRET: 'smoke-test-only-secret-0123456789abcdef' },
+  env: { ...process.env, NODE_ENV: 'test', PORT, SCHEDULER_ENABLED: 'false', THROTTLE_LIMIT: '100000', JWT_SECRET: 'smoke-test-only-secret-0123456789abcdef', STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let output = '';
@@ -143,6 +147,19 @@ try {
     socket.onerror = () => done('refused');
   });
   check(answer === '42/bids,["subscribed",{"lotId":1}]', `a live auction answers: ${answer}`);
+
+  // Stripe signs the bytes of the body, so the server has to keep them. The spaces would be lost if it wrote the JSON again.
+  const event = `{ "id": "${EVENT}",  "type": "smoke.test", "created": ${Math.floor(Date.now() / 1000)}, "data": { "object": {} } }`;
+  const deliver = (secret) => {
+    const time = Math.floor(Date.now() / 1000);
+    const signature = `t=${time},v1=${createHmac('sha256', secret).update(`${time}.${event}`).digest('hex')}`;
+    return fetch(`${BASE}/api/v1/stripe/webhook`, { method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8', 'stripe-signature': signature }, body: event });
+  };
+  const forged = await deliver('whsec_somebody_else');
+  check(forged.status === 400, `a Stripe event with a wrong signature is refused: ${forged.status}`);
+  const delivered = await deliver(WEBHOOK_SECRET);
+  const stored = await db.webhook_events.findUnique({ where: { stripe_event_id: EVENT } });
+  check(delivered.status === 200 && stored?.status === 'processed' && stored.payload === event, `a signed Stripe event is stored and processed: ${delivered.status} ${stored?.status ?? 'not stored'}`);
 
   // ArtMetro clients use the Laravel address, and museum viewers run on other sites.
   const label = await call('GET', '/api/artifacts/unknown');

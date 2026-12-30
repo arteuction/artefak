@@ -3,6 +3,7 @@ import {
   HttpCode, Logger, BadRequestException, InternalServerErrorException, ServiceUnavailableException,
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
 import { Request } from 'express';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { PrismaService } from '../prisma.service';
@@ -32,7 +33,9 @@ export class StripeWebhookController {
     private readonly handler:  WebhookHandlerService,
   ) {}
 
+  /** No limit per address: many events come at once from few addresses, and the signature says who sends them. */
   @Post('webhook')
+  @SkipThrottle()
   @HttpCode(200)
   async handle(
     @Req() req: RawBodyRequest<Request>,
