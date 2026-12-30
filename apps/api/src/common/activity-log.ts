@@ -1,15 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { Observable } from 'rxjs';
 import type { PrismaService } from '../prisma.service';
 
 /** The models that have an activity log, and the fields it keeps. The same as `getActivitylogOptions` in Laravel. */
 const LOGGED = {
-  artworks:  { type: 'Artwork', log: 'artwork', fields: ['title', 'slug', 'medium', 'status', 'primary_image_status'] },
-  art_lots:  { type: 'ArtLot',  log: 'art_lot', fields: ['status', 'sale_mode', 'split_profile_key', 'reserve_price_cents', 'buy_now_price_cents'] },
-  auction:   { type: 'Auction', log: 'auction', fields: ['title', 'status', 'starts_at', 'ends_at'] },
-  galleries: { type: 'Gallery', log: 'gallery', fields: ['name', 'slug', 'type', 'status'] },
+  artworks:  { type: 'Artwork', log: 'artwork', table: 'artworks', fields: ['title', 'slug', 'medium', 'status', 'primary_image_status'] },
+  art_lots:  { type: 'ArtLot',  log: 'art_lot', table: 'art_lots', fields: ['status', 'sale_mode', 'split_profile_key', 'reserve_price_cents', 'buy_now_price_cents'] },
+  auction:   { type: 'Auction', log: 'auction', table: 'auctions', fields: ['title', 'status', 'starts_at', 'ends_at'] },
+  galleries: { type: 'Gallery', log: 'gallery', table: 'galleries', fields: ['name', 'slug', 'type', 'status'] },
 } as const;
 
 type Tx = Prisma.TransactionClient;
@@ -59,10 +59,13 @@ function inTransaction<T>(db: Tx | PrismaService, work: (tx: Tx) => Promise<T>):
     : work(db as Tx);
 }
 
-/** The logged fields as they are in JSON, with dates as Laravel writes them. */
+/**
+ * The logged fields as they are in JSON, with dates as Laravel writes them. The row is locked, so that
+ * a change that somebody else saves at the same moment is not logged under this person's name.
+ */
 async function read(tx: Tx, model: keyof typeof LOGGED, id: bigint): Promise<Record<string, unknown>> {
-  const select = Object.fromEntries(LOGGED[model].fields.map((field) => [field, true]));
-  const row: Record<string, unknown> = await (tx[model] as any).findUniqueOrThrow({ where: { id }, select });
+  const { table, fields } = LOGGED[model];
+  const [row = {}] = await tx.$queryRaw<Record<string, unknown>[]>`SELECT ${Prisma.raw(fields.join(', '))} FROM ${Prisma.raw(table)} WHERE id = ${id} FOR UPDATE`;
   return Object.fromEntries(Object.entries(row).map(([field, value]) => [
     field, value instanceof Date ? value.toISOString().replace('Z', '000Z') : typeof value === 'bigint' ? Number(value) : value,
   ]));

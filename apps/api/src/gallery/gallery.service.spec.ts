@@ -36,10 +36,10 @@ const STUB_GALLERY = {
 
 const fn = () => jest.fn() as any;
 const mockPrisma = {
-  galleries: { findMany: fn(), findUnique: fn(), findUniqueOrThrow: fn(), count: fn(), create: fn(), update: fn() },
+  galleries: { findMany: fn(), findUnique: fn(), count: fn(), create: fn(), update: fn() },
   gallery_staff: { findMany: fn(), findFirst: fn(), count: fn(), create: fn(), update: fn(), updateMany: fn() },
   art_lots: { findMany: fn() },
-  activity_log: { create: fn() },
+  activity_log: { create: fn() }, $queryRaw: fn(),
   $transaction: fn(),
 };
 
@@ -57,7 +57,7 @@ describe('Phase 0.3V — GalleryService', () => {
     jest.resetAllMocks();
     // A write and its entry in the activity log share a transaction.
     mockPrisma.$transaction.mockImplementation(async (work: any) => work(mockPrisma));
-    mockPrisma.galleries.findUniqueOrThrow.mockResolvedValue({});
+    mockPrisma.$queryRaw.mockResolvedValue([]);
   });
 
   it('GS1: listGalleries default pagination', async () => {

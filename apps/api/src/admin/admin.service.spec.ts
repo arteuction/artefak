@@ -48,11 +48,11 @@ const mockPrisma = {
   user: { findMany: fn(), count: fn(), findUnique: fn(), update: fn() },
   transfer_outbox: { findMany: fn(), count: fn(), findUnique: fn(), findFirst: fn(), updateMany: fn() },
   settlement_lines: { findMany: fn(), count: fn(), findUnique: fn(), update: fn() },
-  auction: { findUnique: fn(), findUniqueOrThrow: fn(), update: fn(), create: fn() },
+  auction: { findUnique: fn(), update: fn(), create: fn() },
   art_lots: { findUnique: fn() },
   auctionItem: { findFirst: fn(), create: fn(), delete: fn(), count: fn(), findMany: fn(), updateMany: fn() },
   admin_audit_log: { findMany: fn(), count: fn() },
-  activity_log: { create: fn() },
+  activity_log: { create: fn() }, $queryRaw: fn(),
   $transaction: fn(),
 };
 
@@ -76,7 +76,7 @@ describe('Phase 0.6 — AdminService', () => {
     jest.clearAllMocks();
     // A write and its entry in the activity log share a transaction.
     mockPrisma.$transaction.mockImplementation(async (work: any) => work(mockPrisma));
-    mockPrisma.auction.findUniqueOrThrow.mockResolvedValue({});
+    mockPrisma.$queryRaw.mockResolvedValue([]);
   });
 
   it('AS1: listSettlements — returns paged result', async () => {

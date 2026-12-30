@@ -52,13 +52,13 @@ const STRANGER = { id: 99, role: 'artist' };
 
 const fn = () => jest.fn() as any;
 const mockPrisma = {
-  artworks: { findMany: fn(), findFirst: fn(), findUnique: fn(), findUniqueOrThrow: fn(), count: fn(), create: fn(), update: fn() },
+  artworks: { findMany: fn(), findFirst: fn(), findUnique: fn(), count: fn(), create: fn(), update: fn() },
   artwork_evidence: { findMany: fn(), create: fn() },
   artwork_sdg_claims: { findMany: fn(), findFirst: fn(), create: fn(), update: fn() },
   artwork_revisions: { findMany: fn(), findFirst: fn(), create: fn(), update: fn(), updateMany: fn() },
   art_lots: { findMany: fn() },
   ownership_transfers: { findMany: fn() },
-  activity_log: { create: fn() },
+  activity_log: { create: fn() }, $queryRaw: fn(),
   $transaction: fn(),
 };
 
@@ -79,7 +79,7 @@ describe('Phase 0.3V — ArtworkService', () => {
     jest.resetAllMocks();
     // A write and its entry in the activity log share a transaction.
     mockPrisma.$transaction.mockImplementation(async (work: any) => work(mockPrisma));
-    mockPrisma.artworks.findUniqueOrThrow.mockResolvedValue({});
+    mockPrisma.$queryRaw.mockResolvedValue([]);
   });
 
   it('AW1: listArtworks default pagination', async () => {

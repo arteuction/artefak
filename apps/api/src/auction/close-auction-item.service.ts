@@ -35,7 +35,8 @@ export class CloseAuctionItemService {
 
   /** Returns the outcome, or null when the lot was not open (already closed). */
   async execute(itemId: bigint): Promise<CloseOutcome | null> {
-    const closed = await this.prisma.$transaction((tx) => this.close(tx, itemId), { timeout: 10_000 });
+    // ReadCommitted: with the default level MariaDB 11.6 and later stop the close when somebody edits the artwork meanwhile.
+    const closed = await this.prisma.$transaction((tx) => this.close(tx, itemId), { isolationLevel: 'ReadCommitted', timeout: 10_000 });
     if (!closed) return null;
 
     // After the commit: a rolled back close must not be announced, and no lock is held during Stripe I/O.

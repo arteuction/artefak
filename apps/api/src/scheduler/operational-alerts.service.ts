@@ -20,7 +20,8 @@ export class OperationalAlertsService {
 
   /**
    * Every 5 minutes, as Laravel arteuction:check-operational-alerts. The two checks of the Laravel
-   * queue tables are left out: this application has no such queue.
+   * queue tables are left out: this application has no such queue. The last two checks are those of
+   * Laravel governance:health, which a person had to run.
    */
   @Cron('*/5 * * * *', { name: 'check-operational-alerts' })
   async check(): Promise<void> {
@@ -28,7 +29,7 @@ export class OperationalAlertsService {
     const old = new Date(now - 10 * MINUTE);
     const abandoned = new Date(now - 5 * MINUTE);
 
-    const [transfers, reversals, stuck, failed, transferLeases, reversalLeases, unknownRefunds] = await Promise.all([
+    const [transfers, reversals, stuck, failed, transferLeases, reversalLeases, unknownRefunds, policies, complaints] = await Promise.all([
       this.prisma.transfer_outbox.count({ where: { status: 'failed' } }),
       this.prisma.transfer_reversal_orders.count({ where: { status: 'failed' } }),
       this.prisma.domain_events.count({ where: { status: { in: ['pending', 'processing'] }, created_at: { lt: old } } }),
@@ -41,6 +42,8 @@ export class OperationalAlertsService {
       ] } }),
       this.prisma.transfer_reversal_orders.count({ where: { status: 'processing', processing_started_at: { lt: new Date(now - 10 * MINUTE) } } }),
       this.prisma.webhook_events.count({ where: { status: 'failed', updated_at: { gt: new Date(now - 7 * 24 * 60 * MINUTE) } } }), // nobody can close one
+      this.prisma.governance_policies.findMany({ where: { is_active: true, type: { in: ['terms_of_service', 'privacy_policy'] } }, distinct: ['type'], select: { type: true } }),
+      this.prisma.dispute_escalations.count({ where: { outcome: 'pending', created_at: { lt: new Date(now - 7 * 24 * 60 * MINUTE) } } }),
     ]);
 
     this.report('transfer_failed', transfers, 'transfer(s) failed and need a manual review.');
@@ -50,6 +53,8 @@ export class OperationalAlertsService {
     this.report('outbox_lease_abandoned', transferLeases, 'transfer(s) were started and never finished. Check Stripe before trying again.');
     this.report('reversal_lease_abandoned', reversalLeases, 'transfer reversal(s) were started and never finished.');
     this.report('refund_without_sale', unknownRefunds, 'event(s) from Stripe about a refund of a payment that has no sale here.');
+    this.report('policy_missing', 2 - policies.length, 'of the terms of service and the privacy policy have no active version, so nobody can accept them.');
+    this.report('escalation_waiting', complaints, 'escalated dispute(s) are waiting for over 7 days.');
   }
 
   /** The room hears every check, so an operator who has just connected knows too. The log only hears changes. */
