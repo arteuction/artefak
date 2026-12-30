@@ -1,17 +1,17 @@
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import axios from 'axios';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { onBidPlaced, onLotClosed, onRealtimeStatus, subscribeLot, unsubscribeLot } from '@/lib/echo';
 import type { BidPlacedEvent, LotClosedEvent, RealtimeStatus } from '@/lib/echo';
 import type { Auction, AuctionItem } from '@/lib/api';
+import { CardProblem, payWithCard, type CardFormHandle } from '@/lib/card-payment';
 import { errorMessage } from '@/lib/errors';
 import { useAuth } from '@/context/AuthContext';
 import { Badge, Spinner } from '@/components/ui';
 import { useDocTitle } from '@/lib/useDocTitle';
 import AuctionTimer from '@/components/AuctionTimer';
-import CardForm, { CardProblem, type CardFormHandle } from '@/components/CardForm';
+import CardForm from '@/components/CardForm';
 import BidControl from '@/components/BidControl';
 import type { BidResult, OutbidEvent as BidControlOutbidEvent } from '@/components/BidControl';
 
@@ -31,12 +31,6 @@ const LOT_STATUS_LABEL: Record<string, string> = {
 
 function formatEur(cents: number, currency = 'EUR'): string {
     return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
-}
-
-/** What the API answers when the bank asks the bidder to confirm. */
-function toConfirm(error: unknown): { payment_intent_id: string; client_secret: string } | null {
-    const data = axios.isAxiosError(error) && error.response?.status === 402 ? error.response.data : null;
-    return data?.code === 'confirmation_required' ? data : null;
 }
 
 export default function AuctionRoomPage() {
@@ -124,21 +118,10 @@ export default function AuctionRoomPage() {
     }, [auction, liveBids, myBids, pendingLots]);
 
     const bidMutation = useMutation({
-        mutationFn: async ({ lotId, amountCents }: { lotId: number; amountCents: number }) => {
-            const send = async (payment: { payment_method_id: string } | { payment_intent_id: string }) =>
-                (await api.post<{ bid_id: string; amount_cents: string }>(
-                    `/auctions/${id}/items/${lotId}/bids`, { amount_cents: amountCents, ...payment },
-                )).data;
-            if (!card.current) throw new CardProblem('Please enter your card first.');
-            try {
-                return await send({ payment_method_id: await card.current.paymentMethod() });
-            } catch (error) {
-                const bank = toConfirm(error);
-                if (!bank) throw error;
-                await card.current.confirm(bank.client_secret);
-                return send({ payment_intent_id: bank.payment_intent_id });
-            }
-        },
+        mutationFn: ({ lotId, amountCents }: { lotId: number; amountCents: number }) =>
+            payWithCard(card.current, async (payment) => (await api.post<{ bid_id: string; amount_cents: string }>(
+                `/auctions/${id}/items/${lotId}/bids`, { amount_cents: amountCents, ...payment },
+            )).data),
         // Also after a failure: somebody else may have been faster, or only the answer was lost.
         onSettled: () => {
             void queryClient.invalidateQueries({ queryKey: ['auction', id] });
@@ -242,7 +225,12 @@ export default function AuctionRoomPage() {
             <div className="grid md:grid-cols-3 gap-6">
                 {/* Lots */}
                 <div className="md:col-span-2 space-y-4">
-                    {isLive && user && <CardForm ref={card} />}
+                    {isLive && user && (
+                        <CardForm ref={card} title="Your card for bids">
+                            You pay only if you win. Until then your bank reserves the amount of every bid you make, so two bids on
+                            one lot reserve both amounts. When the lot closes, the bids that did not win are released.
+                        </CardForm>
+                    )}
                     {(auction.items ?? []).map((lot) => {
                         const live = liveBids[lot.id];
                         const closed = closedLots[lot.id];
@@ -291,6 +279,11 @@ export default function AuctionRoomPage() {
                                     </Badge>
                                 </div>
 
+                                {effectiveStatus === 'sold' && myBids[lot.id] !== undefined && myBids[lot.id] === currentBidCents && (
+                                    <p role="status" className="mt-3 text-sm text-green-700">
+                                        You won this lot. <Link to="/wins" className="underline">See your won lots</Link>
+                                    </p>
+                                )}
                                 {isLive && effectiveStatus === 'open' && !user && !signingIn && (
                                     <Link to="/login" className="mt-3 inline-block text-sm underline">Sign in to bid</Link>
                                 )}

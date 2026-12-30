@@ -46,6 +46,7 @@ describeWithDb('What the website reads, on MariaDB', () => {
         `DELETE FROM artmetro_artifacts WHERE exhibition_id IN (SELECT id FROM exhibitions WHERE slug LIKE '${P}-%')`,
         `DELETE FROM exhibitions WHERE slug LIKE '${P}-%'`,
         `DELETE FROM consignments WHERE consignor_id IN ${users}`, `DELETE FROM galleries WHERE slug LIKE '${P}-%'`,
+        `DELETE FROM auction_fulfillments WHERE auction_item_id IN ${items}`,
         `DELETE FROM bids WHERE auction_item_id IN ${items}`, `DELETE FROM auction_items WHERE art_lot_id IN ${lots}`,
         `DELETE FROM auctions WHERE slug LIKE '${P}-%'`, `DELETE FROM auction_rulesets WHERE name LIKE '${P}-%'`,
         `DELETE FROM sell_now_offers WHERE art_lot_id IN ${lots}`,
@@ -211,5 +212,23 @@ describeWithDb('What the website reads, on MariaDB', () => {
     const lots = new ArtLotService(db);
     expect((await lots.listSellNowOffers(String(id.lot), n('buyer'), 'buyer')).data).toEqual([expect.objectContaining({ status: 'submitted' })]);
     expect((await lots.listSellNowOffers(String(id.lot), n('rival'), 'buyer')).data).toEqual([]);
+  });
+
+  it('the winner sees the lot, the price and where it is, and nobody else does', async () => {
+    const bid = await db.bid.create({ data: { auction_item_id: id.item, user_id: id.buyer, amount_cents: 9900n, status: 'won', payment_status: 'authorization_expired' } });
+    await db.auctionItem.update({ where: { id: id.item }, data: { status: 'sold', winner_user_id: id.buyer, winning_bid_id: bid.id, fulfillment_status: 'awaiting_payment' } });
+    expect((await profile.getWonItems(n('buyer'))).data).toEqual([expect.objectContaining({
+      id: id.item, lot_number: 1, fulfillment_status: 'awaiting_payment', payment_status: 'authorization_expired', amount_cents: 9900n, currency: 'EUR',
+      auction: { id: id.auction, title: 'Winter', slug: `${P}-live` }, delivery: null,
+      artwork: { id: id.sea, title: 'The sea at dawn', slug: `${P}-sea`, image_derivatives: expect.objectContaining({ thumb: expect.any(String) }) },
+    })]);
+    expect((await profile.getWonItems(n('rival'))).data).toEqual([]);
+
+    await db.auction_fulfillments.create({ data: {
+      auction_item_id: id.item, winner_user_id: id.buyer, shipping_name: 'B', shipping_line1: 'Main St 1', shipping_city: 'Sofia', shipping_postal_code: '1000', shipping_country: 'BG', notes: 'internal',
+    } });
+    const [{ delivery }] = (await profile.getWonItems(n('buyer'))).data;
+    expect(delivery).toMatchObject({ shipping_city: 'Sofia', carrier: null, shipped_at: null });
+    expect(delivery).not.toHaveProperty('notes');
   });
 });

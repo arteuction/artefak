@@ -113,7 +113,8 @@ describe('Phase 0.3U â€” ProfileService', () => {
   });
 
   it('PR8: getWonItems â€” delegates with correct pagination', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
+    mockPrisma.auctionItem.findMany.mockResolvedValueOnce([]);
+    mockPrisma.auctionItem.count.mockResolvedValueOnce(0);
     const result = await svc.getWonItems(1, 1, 10);
     expect(result.meta.current_page).toBe(1);
     expect(result.meta.per_page).toBe(10);

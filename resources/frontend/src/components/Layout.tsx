@@ -55,6 +55,7 @@ export default function Layout() {
                         )}
                         {user && (
                             <>
+                                <NavLink to="/wins" className={navLinkClass}>Won lots</NavLink>
                                 <NavLink to="/gallery/consignments" className={navLinkClass}>Consignments</NavLink>
                                 <NavLink to="/gallery/offers" className={navLinkClass}>Offers</NavLink>
                             </>

@@ -59,7 +59,7 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Stripe webhook event-coverage audit + shadow tooling | 3–5 | Exists |
 | Stripe transfer dispatch E2E | 2–3 | Exists |
 | Stripe refund/reversal real-DB + Stripe test-mode verification, plus `payout.*` webhook handler | 3–5 | Refund/reversal ported 2026-11-11 (unit-tested only); payout events absent |
-| **Stripe bid re-authorization** | 1–2 | API done, with 3-D Secure. The page for winners is missing |
+| **Stripe bid re-authorization** | 1–2 | Done, with 3-D Secure and a page for winners (`/wins`). Not tried with the real Stripe |
 | S3 artwork presign/confirm vs real bucket | 1–2 | Exists |
 | S3 book upload/complete vs real bucket | 1–2 | Exists |
 | Retry/DLQ/monitoring design for cron + outbox (or adopt BullMQ) | 3–8 | Decision needed |
@@ -297,6 +297,8 @@ Until now a bid in NestJS reserved no money, so a won auction could not be paid.
 - **Try the card form with Stripe in test mode.** `resources/frontend` has one now (`CardForm.tsx`), with the confirmation of the bank (3-D Secure). Only the form itself was seen in a browser. Set `VITE_STRIPE_KEY` when building the website, from the same account and mode as `STRIPE_SECRET_KEY`.
 - **A bidder who bids often needs a high limit.** Every bid reserves its full amount until the lot closes, also after somebody has bid more. The page says so.
 - **Nothing was tried with the real Stripe.** The tests fake its API.
+
+Winners have a page (`/wins`): the lots they won, a new confirmation when the bank has released the money, the delivery address, and the tracking number. Whoever wins still pays only when L4 is decided.
 
 ---
 

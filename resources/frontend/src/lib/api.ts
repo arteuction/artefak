@@ -186,6 +186,24 @@ export type AuctionItem = {
     artwork: { id: number; title: string; slug: string; medium: string | null; image_derivatives: ArtworkImageDerivatives | null };
 };
 
+/** A lot of an auction that the signed-in user has won. */
+export type WonLot = {
+    id: number;
+    lot_number: number;
+    fulfillment_status: 'none' | 'awaiting_payment' | 'paid' | 'preparing' | 'shipped' | 'delivered' | 'payment_failed' | 'returned';
+    payment_status: 'authorized' | 'authorization_expired' | 'captured' | 'canceled' | 'failed' | null;
+    payment_deadline: string | null;
+    amount_cents: number | null;
+    currency: string;
+    auction: { id: number; title: string; slug: string };
+    artwork: { id: number; title: string; slug: string; image_derivatives: ArtworkImageDerivatives | null };
+    delivery: {
+        shipping_name: string; shipping_line1: string; shipping_line2: string | null; shipping_city: string;
+        shipping_postal_code: string; shipping_country: string;
+        carrier: string | null; tracking_number: string | null; shipped_at: string | null; delivered_at: string | null;
+    } | null;
+};
+
 export type ArtLot = {
     id: number;
     sale_mode: string;

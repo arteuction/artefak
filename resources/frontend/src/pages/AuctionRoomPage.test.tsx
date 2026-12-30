@@ -364,6 +364,17 @@ describe('AuctionRoomPage — lot:closed', () => {
         await waitFor(() => expect(screen.getByText('Not sold')).toBeInTheDocument());
     });
 
+    it('tells the winner, and only the winner', async () => {
+        mockPost.mockResolvedValue({ data: { bid_id: '500', amount_cents: '6000', status: 'accepted' } });
+        await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
+        emitClosed(102, 11_000);
+        expect(screen.queryByText(/You won this lot/)).not.toBeInTheDocument();
+        emitClosed(101, 6_000);
+        expect(screen.getByRole('link', { name: 'See your won lots' })).toHaveAttribute('href', '/wins');
+    });
+
     it('prefers the final status reported by the API', async () => {
         await renderAndConnect();
         mockGet.mockResolvedValue({ data: makeAuction({ items: [{ ...LOT_1, status: 'reserve_not_met' }, LOT_2] }) });
