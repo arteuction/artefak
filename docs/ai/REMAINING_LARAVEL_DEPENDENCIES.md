@@ -332,7 +332,9 @@ Differences from Laravel:
 Every Filament resource has a page under `/admin` in `resources/frontend`. The table in `LARAVEL_EXIT_PLAN.md` says what each can do. Tested on MariaDB in `admin/panel-db.spec.ts`.
 
 - `PanelService` gives the lists that no route of Laravel has: artworks, auctions and evidence of every status, consignments and disputes with the names of the people. Operators cannot read them, as they cannot open Filament.
-- `POST /admin/artwork-evidence/{id}/review` verifies or rejects evidence once, writes to the audit log, and can make verified evidence public.
+- `POST /admin/artwork-evidence/{id}/review` verifies or rejects evidence once. `PATCH /admin/artwork-evidence/{id}` shows verified evidence to everybody or hides it again, but never sensitive evidence. Both write to the audit log. Visitors see the type, issuer and date, not the document and the notes, in both applications.
+- A change of a role can say which role the admin saw (`current_role`). When a colleague was faster, the answer is 422.
+- When the server refuses something, the reason and the written text stay on the page until the admin asks for the new state.
 - Filters that NestJS ignored now work: role and e-mail of users, status of transfers, consignments and disputes, type of disputes.
 - `POST /artworks/{artwork}/evidence` lost the date and the document of the evidence. It keeps them now, and refuses an unknown type with 422.
 - A search for `%` or `_` looks for that sign. It used to match everything.

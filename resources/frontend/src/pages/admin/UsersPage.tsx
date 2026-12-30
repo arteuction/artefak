@@ -22,7 +22,7 @@ function RoleChange({ user }: { user: User }) {
             </label>
             <Action key={role} label="Change role" about={user.name} disabled={role === user.role}
                 question={`${user.name} is now "${words(user.role)}" and becomes "${words(role)}". ${role === 'admin' ? 'An administrator can change everything here, also the roles of others.' : 'It counts at once.'}`}
-                run={() => api.patch(`/admin/users/${user.id}`, { role })} />
+                run={() => api.patch(`/admin/users/${user.id}`, { role, current_role: user.role })} />
         </div>
     );
 }

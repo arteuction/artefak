@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -26,6 +26,9 @@ export class PanelController {
 
   @Post('artwork-evidence/:id/review') @HttpCode(200) @ApiOperation({ summary: 'Verify or reject evidence of an artwork' })
   review(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number, @Body() body: Json) { return this.panel.reviewArtworkEvidence(user.id, id, body); }
+
+  @Patch('artwork-evidence/:id') @ApiOperation({ summary: 'Show verified evidence to everybody, or hide it' })
+  show(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number, @Body() body: Json) { return this.panel.showArtworkEvidence(user.id, id, body); }
 
   @Get('auctions') @ApiOperation({ summary: 'All auctions, also drafts' })
   auctions(@Query() query: Json) { return this.panel.auctions(query); }

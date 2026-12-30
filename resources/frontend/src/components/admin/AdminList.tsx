@@ -86,8 +86,9 @@ export default function AdminList<T extends { id: number }>({ title, url, column
             )}
 
             {isLoading && <Spinner />}
-            {isError && <p role="alert" className="mb-4 text-sm text-red-600">{errorMessage(error, 'The list could not be loaded. Please try again.')}</p>}
-            {data && !isError && (
+            {/* An old list stays under the message, because somebody may be writing in it. */}
+            {isError && <p role="alert" className="mb-4 text-sm text-red-600">{errorMessage(error, data ? 'The list could not be read again, so it may be out of date.' : 'The list could not be loaded. Please try again.')}</p>}
+            {data && (
                 <>
                     <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-border)]" aria-busy={isPlaceholderData}>
                         <table className={`w-full text-left text-sm ${isPlaceholderData ? 'opacity-50' : ''}`}>

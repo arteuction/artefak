@@ -41,7 +41,8 @@ type Evidence = {
 };
 
 export function EvidencePage() {
-    const review = (row: Evidence, body: object) => () => api.post(`/admin/artwork-evidence/${row.id}/review`, body);
+    const review = (row: Evidence, status: string) => () => api.post(`/admin/artwork-evidence/${row.id}/review`, { status });
+    const show = (row: Evidence, visibility: string) => () => api.patch(`/admin/artwork-evidence/${row.id}`, { visibility });
     return (
         <AdminList<Evidence> title="Evidence of artworks" url="/admin/artwork-evidence" search="Title of the artwork"
             filters={[
@@ -58,18 +59,18 @@ export function EvidencePage() {
             ]}
             details={(row) => <Facts items={{ Number: row.id, Issued: row.issued_at && day(row.issued_at), Document: row.document_path, Notes: row.notes }} />}
             actions={(row) => {
-                if (row.verification_status !== 'pending') return null;
                 const about = `${words(row.type)} of ${row.artwork.title}`;
-                return (
+                if (row.verification_status === 'pending') return (
                     <>
-                        <Action label="Verify" about={about} run={review(row, { status: 'verified' })}
-                            question={row.visibility === 'public' ? 'Everybody will see this evidence.' : 'Only the staff will see this evidence.'} />
-                        {row.visibility === 'restricted' && (
-                            <Action label="Verify and show" about={about} question="Everybody will see that this evidence exists, its type and its issuer." run={review(row, { status: 'verified', visibility: 'public' })} />
-                        )}
-                        <Action label="Reject" about={about} question="This cannot be taken back. The artist can add new evidence." run={review(row, { status: 'rejected' })} />
+                        <Action label="Verify" about={about} run={review(row, 'verified')} question="This cannot be taken back. Only the staff will see the evidence until you show it to everybody." />
+                        <Action label="Reject" about={about} run={review(row, 'rejected')} question="This cannot be taken back. The artist can add new evidence." />
                     </>
                 );
+                if (row.visibility === 'public') return <Action label="Hide" about={about} run={show(row, 'restricted')} question="Only the staff will see this evidence." />;
+                if (row.verification_status === 'verified' && row.visibility === 'restricted') return (
+                    <Action label="Show to everybody" about={about} run={show(row, 'public')} question="Everybody will see that this evidence exists, its type, its issuer and its date. The document and the notes stay with the staff." />
+                );
+                return null;
             }} />
     );
 }

@@ -128,9 +128,11 @@ Only admins can open Filament, and only admins can open the new pages. Search, f
 | DisputeResource | `/admin/disputes` | Take over, resolve or dismiss with a text |
 | ReconciliationMismatchResource | `/admin/mismatches` | Investigate, resolve with a reason, suppress |
 | TransferOutboxResource | `/admin/transfers` | Try a failed transfer again |
-| ArtworkEvidenceResource | `/admin/evidence` | Verify, verify and show to everybody, reject. Written to the audit log |
+| ArtworkEvidenceResource | `/admin/evidence` | Verify or reject once. Verified evidence can be shown to everybody and hidden again. Written to the audit log |
 
-Verified evidence stays hidden until it is also public, and no page or route of Laravel makes it public. That is why the new page has a button for it.
+Filament has the address `/admin` too. If both should be open on one domain for a while, one of them must move (`->path('admin')` in `AdminPanelProvider`).
+
+Verified evidence stays hidden until it is also public, and nothing else makes it public. That is why the new page has a button for it.
 
 ---
 

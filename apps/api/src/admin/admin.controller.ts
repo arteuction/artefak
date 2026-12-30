@@ -111,7 +111,7 @@ export class AdminController {
   @ApiOperation({ summary: 'Update user' })
   updateUser(
     @Param('user', ParseIntPipe) userId: number,
-    @Body() body: { role?: string; name?: string },
+    @Body() body: { role?: string; name?: string; current_role?: string },
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.adminService.updateUser(userId, body, actor);

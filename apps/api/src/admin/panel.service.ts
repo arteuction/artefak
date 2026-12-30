@@ -1,5 +1,5 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
-import type { Prisma } from '@prisma/client';
+import type { artwork_evidence, Prisma } from '@prisma/client';
 import { recordAudit } from './audit';
 import { ARTWORK_EVIDENCE_TYPES } from '../artwork/artwork-view';
 import { oneOf } from '../common/input';
@@ -24,6 +24,7 @@ export class PanelService {
   async artworks(query: Query) {
     const q = searchText(query);
     const where: Prisma.artworksWhereInput = {
+      deleted_at: null,
       ...filterOf(query, 'status', ARTWORK_STATUSES),
       ...(q && { OR: [{ title: containing(q) }, { users: { name: containing(q) } }] }),
     };
@@ -49,22 +50,31 @@ export class PanelService {
     return { ...page, data: page.data.map(({ artworks: artwork, ...evidence }) => ({ ...evidence, artwork })) };
   }
 
-  /** Once. Only verified evidence can be public, and everybody can see that then. */
+  /** Once. A new one starts hidden, also when it is verified. */
   async reviewArtworkEvidence(actorId: number, evidenceId: number, dto: Query = {}) {
     const status = oneOf(dto?.status, 'status', ['verified', 'rejected']);
-    const visibility = dto.visibility == null ? undefined : oneOf(dto.visibility, 'visibility', ['public', 'restricted', 'sensitive']);
-    if (visibility === 'public' && status !== 'verified') throw new UnprocessableEntityException('Only verified evidence can be public.');
+    return this.changeEvidence(actorId, evidenceId, status, { verification_status: 'pending' }, { verification_status: status },
+      ({ verification_status }) => `This evidence is already ${verification_status}.`);
+  }
+
+  /** Shows verified evidence to everybody, or hides it again. */
+  async showArtworkEvidence(actorId: number, evidenceId: number, dto: Query = {}) {
+    const visibility = oneOf(dto?.visibility, 'visibility', ['public', 'restricted']);
+    const from = visibility === 'public' ? { verification_status: 'verified' as const, visibility: { not: 'sensitive' as const } } : { visibility: { not: 'sensitive' as const } };
+    return this.changeEvidence(actorId, evidenceId, visibility === 'public' ? 'shown' : 'hidden', from, { visibility },
+      (evidence) => (evidence.visibility === 'sensitive' ? 'Sensitive evidence stays with the staff.' : 'Only verified evidence can be public.'));
+  }
+
+  private changeEvidence(
+    actorId: number, evidenceId: number, action: string, from: Prisma.artwork_evidenceWhereInput, data: Prisma.artwork_evidenceUpdateManyMutationInput,
+    refusal: (evidence: artwork_evidence) => string,
+  ) {
     return this.prisma.$transaction(async (tx) => {
-      const { count } = await tx.artwork_evidence.updateMany({
-        where: { id: BigInt(evidenceId), verification_status: 'pending' },
-        data: { verification_status: status, visibility, updated_at: new Date() },
-      });
+      const { count } = await tx.artwork_evidence.updateMany({ where: { id: BigInt(evidenceId), ...from }, data: { ...data, updated_at: new Date() } });
       const evidence = await tx.artwork_evidence.findUnique({ where: { id: BigInt(evidenceId) } });
       if (!evidence) throw new NotFoundException(`Evidence ${evidenceId} not found.`);
-      if (count === 0) throw new UnprocessableEntityException(`This evidence is already ${evidence.verification_status}.`);
-      await recordAudit(tx, actorId, 'ArtworkEvidence', evidence.id, `artwork_evidence.${status}`, {
-        artwork_id: Number(evidence.artwork_id), type: evidence.type, visibility: evidence.visibility,
-      });
+      if (count === 0) throw new UnprocessableEntityException(refusal(evidence));
+      await recordAudit(tx, actorId, 'ArtworkEvidence', evidence.id, `artwork_evidence.${action}`, { artwork_id: Number(evidence.artwork_id), type: evidence.type, visibility: evidence.visibility });
       return { data: evidence };
     });
   }

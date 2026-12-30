@@ -5,7 +5,7 @@ import { PrismaService } from '../prisma.service';
 import { PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
 import type { PublicArtwork } from './museum-formats';
 import { ARTWORK_EVIDENCE_TYPES, ARTWORK_FIELDS, artworkInput, artworkSlug, artworkView, MEDIUMS, WITH_ARTIST } from './artwork-view';
-import { day, oneOf, optionalText } from '../common/input';
+import { oneOf, optionalDay, optionalText } from '../common/input';
 import { containing } from '../common/paged';
 
 export interface ArtworksQuery {
@@ -149,7 +149,7 @@ export class ArtworkService {
         artwork_id: artwork.id,
         type: oneOf(dto?.type, 'type', ARTWORK_EVIDENCE_TYPES),
         issuer: optionalText(dto.issuer, 'issuer', 200),
-        issued_at: dto.issued_at == null ? null : day(dto.issued_at, 'issued_at'),
+        issued_at: optionalDay(dto.issued_at, 'issued_at'),
         document_path: optionalText(dto.document_path, 'document_path', 500),
         notes: optionalText(dto.notes, 'notes', 2000),
         created_at: now, updated_at: now,

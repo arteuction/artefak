@@ -103,6 +103,18 @@ describe('a list', () => {
         expect(screen.queryByText('Ana')).not.toBeInTheDocument();
     });
 
+    it('keeps the list and what was written in it when it cannot be read again', async () => {
+        const mismatch = { id: 6, check_type: 'payment', stripe_transaction_id: 'txn_1', delta_cents: 1, resolution_status: 'open', created_at: DATE };
+        mockGet.mockResolvedValue(list([mismatch]));
+        show('/admin/mismatches');
+        fireEvent.click(await screen.findByRole('button', { name: 'Resolve: Difference 6' }));
+        fireEvent.change(screen.getByRole('textbox', { name: 'What was the reason' }), { target: { value: 'A fee' } });
+        mockGet.mockRejectedValue(new Error('offline'));
+        press('Investigate: Difference 6'); // reads the list again
+        expect(await screen.findByText('The list could not be read again, so it may be out of date.')).toBeInTheDocument();
+        expect(screen.getByRole('textbox', { name: 'What was the reason' })).toHaveValue('A fee');
+    });
+
     it('a role is changed only after the question, and never the own one', async () => {
         mockGet.mockResolvedValue(list([ANA, { ...ANA, id: 1, name: 'Boss', role: 'admin' }]));
         show('/admin/users');
@@ -121,7 +133,7 @@ describe('a list', () => {
         press('Change role: Ana');
         expect(mockPatch).not.toHaveBeenCalled();
         fireEvent.click(form('Change role: Ana').getByRole('button', { name: 'Change role' }));
-        await waitFor(() => expect(mockPatch.mock.calls).toEqual([['/admin/users/7', { role: 'curator' }]]));
+        await waitFor(() => expect(mockPatch.mock.calls).toEqual([['/admin/users/7', { role: 'curator', current_role: 'artist' }]]));
     });
 });
 
@@ -129,7 +141,7 @@ describe('what can be done with a row', () => {
     const ARTWORK = { id: 3, title: 'Sea', slug: 'sea' };
     const EVIDENCE = { id: 5, type: 'certificate', issuer: 'Museum', issued_at: '2020-05-01T00:00:00Z', document_path: 'private/a.pdf', notes: null, verification_status: 'pending', visibility: 'restricted', created_at: DATE, artwork: ARTWORK };
 
-    it('evidence is verified without showing it, or shown to everybody, and the list is read again', async () => {
+    it('evidence is verified first, and shown to everybody or hidden afterwards', async () => {
         mockGet.mockResolvedValue(list([EVIDENCE]));
         show('/admin/evidence');
         await screen.findByText('Sea');
@@ -137,22 +149,30 @@ describe('what can be done with a row', () => {
         expect(screen.getByText('private/a.pdf')).toBeInTheDocument();
         expect(screen.getByText('1 May 2020')).toBeInTheDocument();
         expect(screen.queryByText('Notes')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Show to everybody/ })).not.toBeInTheDocument();
 
         press('Verify: Certificate of Sea');
-        expect(screen.getByText('Only the staff will see this evidence.')).toBeInTheDocument();
+        expect(screen.getByRole('form', { name: 'Verify: Certificate of Sea' })).toHaveFocus();
+        expect(screen.getByRole('form', { name: 'Verify: Certificate of Sea' })).toHaveAccessibleDescription(/Only the staff will see/);
         press('Cancel');
-        press('Verify and show: Certificate of Sea');
+        expect(screen.getByRole('button', { name: 'Verify: Certificate of Sea' })).toHaveFocus();
+        press('Verify: Certificate of Sea');
+        mockGet.mockResolvedValue(list([{ ...EVIDENCE, verification_status: 'verified' }]));
+        fireEvent.click(form('Verify: Certificate of Sea').getByRole('button', { name: 'Verify' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Show to everybody: Certificate of Sea' }));
+        expect(mockPost.mock.calls).toEqual([['/admin/artwork-evidence/5/review', { status: 'verified' }]]);
         mockGet.mockResolvedValue(list([{ ...EVIDENCE, verification_status: 'verified', visibility: 'public' }]));
-        fireEvent.click(form('Verify and show: Certificate of Sea').getByRole('button', { name: 'Verify and show' }));
-        await waitFor(() => expect(screen.queryByRole('button', { name: /Verify/ })).not.toBeInTheDocument());
-        expect(mockPost.mock.calls).toEqual([['/admin/artwork-evidence/5/review', { status: 'verified', visibility: 'public' }]]);
+        fireEvent.click(form('Show to everybody: Certificate of Sea').getByRole('button', { name: 'Show to everybody' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Hide: Certificate of Sea' }));
+        fireEvent.click(form('Hide: Certificate of Sea').getByRole('button', { name: 'Hide' }));
+        await waitFor(() => expect(mockPatch.mock.calls).toEqual([['/admin/artwork-evidence/5', { visibility: 'public' }], ['/admin/artwork-evidence/5', { visibility: 'restricted' }]]));
     });
 
     it('sensitive evidence has no button that shows it to everybody', async () => {
-        mockGet.mockResolvedValue(list([{ ...EVIDENCE, visibility: 'sensitive' }]));
+        mockGet.mockResolvedValue(list([{ ...EVIDENCE, verification_status: 'verified', visibility: 'sensitive' }]));
         show('/admin/evidence');
-        expect(await screen.findByRole('button', { name: 'Verify: Certificate of Sea' })).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /and show/ })).not.toBeInTheDocument();
+        expect(await screen.findByText('Sea')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /of Sea/ })).not.toBeInTheDocument();
     });
 
     it('a dispute is taken over, and finished only with a text', async () => {
@@ -170,11 +190,15 @@ describe('what can be done with a row', () => {
         const send = form('Dismiss: Dispute 9').getByRole('button', { name: 'Dismiss' });
         expect(send).toBeDisabled();
         fireEvent.change(screen.getByRole('textbox', { name: 'Why it is dismissed' }), { target: { value: ' No damage. ' } });
-        mockPost.mockRejectedValue(refused(422, { message: 'This dispute is already resolved.' }));
+        mockPost.mockRejectedValue(refused(422, { message: 'The dispute is already resolved.' })); // a colleague was faster
+        mockGet.mockResolvedValue(list([{ ...dispute, status: 'resolved' }]));
         fireEvent.click(send);
-        expect(await screen.findByRole('alert')).toHaveTextContent('This dispute is already resolved.');
+        expect(await screen.findByRole('alert')).toHaveTextContent('The dispute is already resolved.');
         expect(mockPost).toHaveBeenLastCalledWith('/disputes/9/resolve', { outcome: 'dismissed', resolution: 'No damage.' });
         expect(screen.getByRole('textbox', { name: 'Why it is dismissed' })).toHaveValue(' No damage. '); // not lost
+        press('Show how it is now');
+        expect(await screen.findByText('Resolved', { selector: 'span' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Dispute 9/ })).not.toBeInTheDocument();
     });
 
     it('a draft consignment is approved', async () => {

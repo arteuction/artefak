@@ -73,16 +73,20 @@ describeWithDb('Admin pages on MariaDB', () => {
     const second = await panel.artworks({ q: ` ${P} `, per_page: '1', page: '2' });
     expect(second.meta).toEqual({ current_page: 2, last_page: 2, per_page: 1, total: 2 });
     expect(second.data).toEqual([expect.objectContaining({ id: sea, status: 'draft', artist: { id: ana, name: `${P} Ana` } })]);
+    await db.artworks.update({ where: { id: stone }, data: { deleted_at: new Date() } });
+    expect(titles(await panel.artworks({ q: `${P} stone` }))).toEqual([]);
+    await db.artworks.update({ where: { id: stone }, data: { deleted_at: null } });
     await expect(panel.artworks({ status: 'gone' })).rejects.toThrow('status must be one of');
     for (const q of [`${P}_`, `${P}%`, `${P}\\`]) expect((await panel.artworks({ q })).data).toEqual([]); // not wildcards
   });
 
-  it('evidence is reviewed once, becomes public only when the admin says so, and is logged', async () => {
+  it('evidence is reviewed once, shown and hidden on purpose, and every step is logged', async () => {
     const artworks = new ArtworkService(db);
     const add = (dto: object) => artworks.createEvidence(`${P}-Stone`, Number(ana), 'artist', dto as any);
     await expect(add({ type: 'appraisal' })).rejects.toThrow('type must be one of');
+    await expect(add({ type: 'certificate', issued_at: '2020-02-31' })).rejects.toThrow('issued_at must be a date');
     const { id } = await add({ type: 'certificate', issuer: 'Museum', issued_at: '2020-05-01', document_path: 'private/a.pdf', notes: 'Signed' });
-    const { id: other } = await add({ type: 'ownership' });
+    const { id: other } = await add({ type: 'ownership', issuer: '', issued_at: '' });
 
     const seen = await panel.artworkEvidence({ q: `${P} stone`, verification_status: 'pending', type: 'certificate' });
     expect(seen.data).toEqual([expect.objectContaining({
@@ -90,22 +94,31 @@ describeWithDb('Admin pages on MariaDB', () => {
       artwork: { id: stone, title: `${P} Stone`, slug: `${P}-Stone` },
     })]);
 
-    const review = (which: bigint, dto: object) => panel.reviewArtworkEvidence(Number(boss), Number(which), dto as any);
-    await expect(review(id, { status: 'pending' })).rejects.toThrow('status must be one of');
-    await expect(review(id, { status: 'rejected', visibility: 'public' })).rejects.toThrow('Only verified evidence can be public.');
-    expect(await artworks.listEvidence(`${P}-Stone`)).toEqual([]);
-
-    const answers = await Promise.allSettled([review(id, { status: 'verified', visibility: 'public' }), review(id, { status: 'verified', visibility: 'public' })]);
+    const review = (which: bigint, status: string) => panel.reviewArtworkEvidence(Number(boss), Number(which), { status });
+    const show = (which: bigint, visibility: string) => panel.showArtworkEvidence(Number(boss), Number(which), { visibility });
+    const visible = async () => (await artworks.listEvidence(`${P}-Stone`)).map((row) => row.id);
+    await expect(review(id, 'pending')).rejects.toThrow('status must be one of');
+    await expect(show(id, 'public')).rejects.toThrow('Only verified evidence can be public.');
+    const answers = await Promise.allSettled([review(id, 'verified'), review(id, 'verified')]);
     expect(answers.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
-    await expect(review(id, { status: 'rejected' })).rejects.toThrow('already verified');
-    await review(other, { status: 'verified' });
-    expect((await artworks.listEvidence(`${P}-Stone`)).map((row) => row.id)).toEqual([id]); // the other one is verified, but not public
-    await expect(review(0n, { status: 'verified' })).rejects.toThrow('not found');
+    await expect(review(id, 'rejected')).rejects.toThrow('already verified');
+    expect(await visible()).toEqual([]);
+
+    await show(id, 'public');
+    expect(await visible()).toEqual([id]);
+    expect((await artworks.listEvidence(`${P}-Stone`))[0]).not.toHaveProperty('notes');
+    await show(id, 'restricted');
+    expect(await visible()).toEqual([]);
+    await db.artwork_evidence.update({ where: { id: other }, data: { verification_status: 'verified', visibility: 'sensitive' } });
+    await expect(show(other, 'public')).rejects.toThrow('Sensitive evidence stays with the staff.');
+    await expect(show(other, 'restricted')).rejects.toThrow('Sensitive evidence stays with the staff.');
+    await expect(review(0n, 'verified')).rejects.toThrow('not found');
 
     const log = await db.admin_audit_log.findMany({ where: { actor_id: boss }, orderBy: { id: 'asc' } });
-    expect(log.map(({ action, subject_type, subject_id, payload }) => [action, subject_type, subject_id, JSON.parse(payload!)])).toEqual([
-      ['artwork_evidence.verified', 'App\\Models\\ArtworkEvidence', id, { artwork_id: Number(stone), type: 'certificate', visibility: 'public' }],
-      ['artwork_evidence.verified', 'App\\Models\\ArtworkEvidence', other, { artwork_id: Number(stone), type: 'ownership', visibility: 'restricted' }],
+    expect(log.map(({ action, subject_type, subject_id, payload }) => [action, subject_type, subject_id, JSON.parse(payload!).visibility])).toEqual([
+      ['artwork_evidence.verified', 'App\\Models\\ArtworkEvidence', id, 'restricted'],
+      ['artwork_evidence.shown', 'App\\Models\\ArtworkEvidence', id, 'public'],
+      ['artwork_evidence.hidden', 'App\\Models\\ArtworkEvidence', id, 'restricted'],
     ]);
   });
 
@@ -145,6 +158,14 @@ describeWithDb('Admin pages on MariaDB', () => {
     expect(await types({ status: 'open' })).toEqual(['title_dispute']);
     expect(await types({ type: 'other' })).toEqual(['other']);
     expect((await disputes.listDisputes(Number(boss), 'buyer', 1, 20, { type: 'other' })).data).toEqual([]);
+  });
+
+  it('does not overwrite a role that a colleague has just changed', async () => {
+    const change = (dto: object) => admin.updateUser(Number(ana), dto, { id: Number(boss), role: 'admin' });
+    await expect(change({ role: 'curator', current_role: 'buyer' })).rejects.toThrow("Somebody else has changed this role to 'artist' meanwhile.");
+    const both = await Promise.allSettled(['curator', 'operator'].map((role) => change({ role, current_role: 'artist' })));
+    expect(both.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    await change({ role: 'artist' });
   });
 
   it('finds users and transfers', async () => {

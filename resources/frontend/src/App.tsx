@@ -2,6 +2,7 @@ import { Routes, Route } from 'react-router-dom';
 import { lazy, Suspense } from 'react';
 import { AuthProvider } from './context/AuthContext';
 import Layout from './components/Layout';
+import LoadBoundary from './components/LoadBoundary';
 import { Spinner } from './components/ui';
 import ArtworkListPage from './pages/ArtworkListPage';
 import ArtworkDetailPage from './pages/ArtworkDetailPage';
@@ -64,7 +65,7 @@ export default function App() {
                     <Route path="metro/scan" element={<QrScanPage />} />
                     <Route path="gallery/consignments" element={<ConsignmentListPage />} />
                     <Route path="gallery/offers" element={<OfferManagePage />} />
-                    <Route path="admin/*" element={<Suspense fallback={<Spinner />}><AdminArea /></Suspense>} />
+                    <Route path="admin/*" element={<LoadBoundary><Suspense fallback={<Spinner />}><AdminArea /></Suspense></LoadBoundary>} />
                     {import.meta.env.DEV && DesignLabPage && (
                         <Route path="design-lab" element={
                             <Suspense fallback={null}>
