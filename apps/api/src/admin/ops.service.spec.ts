@@ -74,12 +74,24 @@ describe('Phase 0.3V — OpsService', () => {
   });
 
   it('OP5: retryTransfer — failed row: pending again with a new idempotency key', async () => {
-    mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce({ id: 1n, status: 'failed', stripe_idempotency_key: 'k' });
+    mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce({ id: 1n, status: 'failed', attempt: 5, external_ref: 'to-1-1', stripe_idempotency_key: 'k' });
     mockPrisma.transfer_outbox.updateMany.mockResolvedValueOnce({ count: 1 });
     await svc.retryTransfer(1);
     const arg = mockPrisma.transfer_outbox.updateMany.mock.calls[0][0] as any;
     expect(arg.where).toEqual({ id: 1n, status: 'failed' });
     expect(arg.data).toMatchObject({ status: 'pending', stripe_idempotency_key: expect.stringMatching(/^k_retry_\d+$/) });
+    expect(arg.data).not.toHaveProperty('external_ref');
+  });
+
+  it('OP5b: retryTransfer — a row tried without a mark needs a person who has looked in Stripe', async () => {
+    const row = { id: 1n, status: 'failed', attempt: 5, external_ref: null, stripe_transfer_id: null, stripe_account_id: 'acct_1', amount_cents: 4500, currency: 'EUR', stripe_idempotency_key: 'k' };
+    mockPrisma.transfer_outbox.findUnique.mockResolvedValue(row);
+    mockPrisma.transfer_outbox.updateMany.mockClear().mockResolvedValueOnce({ count: 1 });
+    await expect(svc.retryTransfer(1)).rejects.toThrow('a transfer of EUR 45.00 to acct_1');
+    expect(mockPrisma.transfer_outbox.updateMany).not.toHaveBeenCalled();
+    await svc.retryTransfer(1, true);
+    expect((mockPrisma.transfer_outbox.updateMany.mock.calls[0][0] as any).data).toMatchObject({ status: 'pending', external_ref: expect.stringMatching(/^to-1-\d+$/) });
+    mockPrisma.transfer_outbox.findUnique.mockReset();
   });
 
   it('OP6: retryTransfer — 404 when missing, 422 when not failed', async () => {
