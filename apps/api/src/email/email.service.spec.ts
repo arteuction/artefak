@@ -47,7 +47,7 @@ describe('Phase 0.6 — EmailService', () => {
 
   it('EM3: names and titles stay text in a message', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendEmailVerification('user@example.com', '<a href="https://evil.test">Win</a>', 't');
+    await svc.sendPaymentConfirmation('user@example.com', '<a href="https://evil.test">Win</a>', 100, 'EUR');
     await svc.sendOutbidNotification('user@example.com', '<img src=x>', 100, 'EUR');
     for (const [message] of sendSpy.mock.calls as any) expect(message.html).not.toMatch(/evil\.test">|<img/);
     sendSpy.mockRestore();
@@ -83,7 +83,7 @@ describe('Phase 0.6 — EmailService', () => {
 
   it('EM7: sendEmailVerification — includes token in email link', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendEmailVerification('user@example.com', 'Ana', 'abc123token');
+    await svc.sendEmailVerification('user@example.com', 'abc123token');
     expect(sendSpy).toHaveBeenCalledWith(
       expect.objectContaining({ subject: expect.stringContaining('Confirm') })
     );

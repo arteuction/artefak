@@ -104,7 +104,7 @@ describe('Phase 0.3V — AuthService', () => {
     const result = await svc.register('Test', 'user@test.com', 'password123');
     expect(result).toEqual({ id: 1, email: 'user@test.com', role: 'buyer', emailVerifiedAt: null });
     expect(mockPrisma.user.create.mock.calls[0][0].data).toMatchObject({ role: 'buyer', email: 'user@test.com' });
-    expect(mockEmail.sendEmailVerification).toHaveBeenCalledWith('user@test.com', 'Test', expect.any(String));
+    expect(mockEmail.sendEmailVerification).toHaveBeenCalledWith('user@test.com', expect.any(String));
   });
 
   it('AS5c: register — works when the message cannot be sent', async () => {
@@ -168,7 +168,7 @@ describe('Phase 0.3V — AuthService', () => {
   const mailedToken = async () => {
     mockPrisma.user.findUnique.mockResolvedValueOnce(unverified);
     const answer = await svc.sendVerificationEmail(1);
-    const token: string = mockEmail.sendEmailVerification.mock.calls[0][2];
+    const token: string = mockEmail.sendEmailVerification.mock.calls[0][1];
     return { answer, token };
   };
 
