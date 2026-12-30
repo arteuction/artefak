@@ -2,6 +2,7 @@ import { Outlet, NavLink, Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/context/AuthContext';
 import { Spinner } from '@/components/ui';
+import ConfirmEmailNotice from '@/components/ConfirmEmailNotice';
 import { logout } from '@/lib/auth';
 
 export default function Layout() {
@@ -75,6 +76,8 @@ export default function Layout() {
                     </div>
                 </div>
             </header>
+
+            {user?.email_verified_at === null && <ConfirmEmailNotice email={user.email} />}
 
             <main className="mx-auto max-w-7xl px-6 py-8">
                 {/* Pages ask who is signed in when they open, so they wait for the answer. */}

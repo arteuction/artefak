@@ -3,7 +3,7 @@
  *
  * EM1  send — logs warning and no-ops when not configured
  * EM2  send — calls transport.sendMail when configured
- * EM3  sendRegistrationConfirmation — delegates to send
+ * EM3  user text is escaped in HTML
  * EM4  sendOutbidNotification — formats amount correctly
  * EM5  sendPaymentConfirmation — formats amount correctly
  * EM6  sendBookPurchaseConfirmation — delegates to send
@@ -45,12 +45,11 @@ describe('Phase 0.6 — EmailService', () => {
     (svc as any).enabled = false;
   });
 
-  it('EM3: sendRegistrationConfirmation — delegates to send without error', async () => {
+  it('EM3: names and titles stay text in a message', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendRegistrationConfirmation('user@example.com', 'Alice');
-    expect(sendSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ to: 'user@example.com', subject: expect.stringContaining('Welcome') })
-    );
+    await svc.sendEmailVerification('user@example.com', '<a href="https://evil.test">Win</a>', 't');
+    await svc.sendOutbidNotification('user@example.com', '<img src=x>', 100, 'EUR');
+    for (const [message] of sendSpy.mock.calls as any) expect(message.html).not.toMatch(/evil\.test">|<img/);
     sendSpy.mockRestore();
   });
 
@@ -84,9 +83,9 @@ describe('Phase 0.6 — EmailService', () => {
 
   it('EM7: sendEmailVerification — includes token in email link', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendEmailVerification('user@example.com', 'abc123token');
+    await svc.sendEmailVerification('user@example.com', 'Ana', 'abc123token');
     expect(sendSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ subject: expect.stringContaining('Verify') })
+      expect.objectContaining({ subject: expect.stringContaining('Confirm') })
     );
     const call = (sendSpy.mock.calls[0] as any)[0];
     expect(call.text).toContain('abc123token');

@@ -1,3 +1,4 @@
+import { PerMinute } from '../common/rate-limit';
 import {
   Controller,
   Get,
@@ -128,6 +129,7 @@ export class LibraryController {
   }
 
   @Post(':slug/checkout-session')
+  @PerMinute(10)
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()

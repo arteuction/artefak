@@ -68,6 +68,21 @@ describe('Phase 0.3V — AuthController', () => {
     await expect(ctrl.register({ name: 'X', email: 'x@x.com', password: 'short' }, res as any, makeReq() as any)).rejects.toThrow(BadRequestException);
   });
 
+  it('AC2b: register — refuses what is not a name, an e-mail address and a password', async () => {
+    const good = { name: 'Ana', email: 'ana@test.com', password: 'password123' };
+    for (const bad of [
+      undefined, { ...good, name: '  ' }, { ...good, name: ['Ana'] }, { ...good, name: 'a'.repeat(256) },
+      { ...good, email: 'ana' }, { ...good, email: 'ana@test' }, { ...good, email: { contains: '@' } }, { ...good, email: `${'a'.repeat(250)}@test.com` },
+      { ...good, email: 'Ana <ana@test.com>' }, { ...good, password: 12345678 },
+    ]) await expect(ctrl.register(bad as any, makeRes() as any, makeReq() as any)).rejects.toThrow(BadRequestException);
+    expect(mockAuthService.register).not.toHaveBeenCalled();
+  });
+
+  it('AC4b: login — an object instead of an address never reaches the database', async () => {
+    await expect(ctrl.login({ email: { contains: '@' } as any, password: 'x' }, makeRes() as any, makeReq() as any)).rejects.toThrow(BadRequestException);
+    expect(mockAuthService.validateCredentials).not.toHaveBeenCalled();
+  });
+
   it('AC3: register — valid: returns user + access_token', async () => {
     mockAuthService.register.mockResolvedValueOnce({ id: 1, email: 'test@test.com', role: 'buyer', emailVerifiedAt: null });
     mockAuthService.issueTokenPair.mockResolvedValueOnce({ accessToken: 'tok', refreshToken: 'ref' });
@@ -119,10 +134,10 @@ describe('Phase 0.3V — AuthController', () => {
   });
 
   it('AC9: send-verification-email — delegates to service', async () => {
-    mockAuthService.sendVerificationEmail.mockResolvedValueOnce({ token: 'tok_verify' });
+    mockAuthService.sendVerificationEmail.mockResolvedValueOnce({ sent: true });
     const user = { id: 5, role: 'buyer' as const, email: 'u@u.com', emailVerifiedAt: null };
     const result = await ctrl.sendVerificationEmail(user);
-    expect(result.token).toBe('tok_verify');
+    expect(result).toEqual({ sent: true });
     expect(mockAuthService.sendVerificationEmail).toHaveBeenCalledWith(5);
   });
 });

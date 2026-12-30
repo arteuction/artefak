@@ -1,3 +1,4 @@
+import { PerMinute } from '../common/rate-limit';
 import { Controller, Get, Post, Body, Param, ParseIntPipe, UseGuards, HttpCode } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -71,6 +72,7 @@ export class AuctionItemsController {
    * Only callable by the winner; item must be in 'won' status.
    */
   @Post(':item/checkout-session')
+  @PerMinute(10)
   @HttpCode(201)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()

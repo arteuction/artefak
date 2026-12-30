@@ -90,6 +90,10 @@ try {
   const reused = await call('POST', '/api/v1/auth/refresh', { headers: { cookie: first } });
   check(reused.status === 403, `a used refresh token is refused: ${reused.status}`);
 
+  const { access_token: fresh } = await refreshed.json();
+  const mail = await call('POST', '/api/v1/auth/send-verification-email', { headers: { authorization: `Bearer ${fresh}` } });
+  check(mail.status === (process.env.MAIL_HOST ? 200 : 503) && !(await mail.text()).includes('token'), `the confirmation code is not in the answer: ${mail.status}`);
+
   // Back office routes must refuse an ordinary user.
   const spec = await (await call('GET', '/api/docs-json')).json();
   const routes = Object.keys(spec.paths ?? {}).filter((path) => spec.paths[path].get);
@@ -143,6 +147,12 @@ try {
     if (status === 501) { unavailable.push(route); continue; } // honest: the route says that it does not work yet
     if (!(status < 500)) check(false, `GET ${route}: ${status}`);
   }
+  const wrong = [];
+  for (let i = 0; i < 11; i++) wrong.push((await call('POST', '/api/v1/auth/login', { body: { email: EMAIL, password: 'wrong' } })).status);
+  check(wrong[0] === 401 && wrong.at(-1) === 429, `guessing a password is stopped: ${wrong.join(' ')}`);
+  const elsewhere = await call('POST', '/api/v1/auth/login', { body: { email: EMAIL, password }, headers: { 'x-forwarded-for': '203.0.113.9' } });
+  check(elsewhere.status === 200, `another visitor behind the same proxy can still sign in: ${elsewhere.status}`);
+
   check(true, `called all ${routes.length} GET routes, not implemented: ${unavailable.join(', ') || 'none'}`);
 } catch (error) {
   check(false, error.stack);
