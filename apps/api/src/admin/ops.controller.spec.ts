@@ -27,6 +27,8 @@ const mockOpsService = {
   pendingDomainEvents: async () => ({ data: [], meta: { count: 0 } }),
   failedOutbox: async () => ({ data: [], meta: { count: 0 } }),
   openReserves: async () => ({ data: [], meta: { count: 0 } }),
+  activeConsignments: async () => ({ data: [] }), fiscalYear: async () => ({ data: [] }),
+  zkpoReport: async () => ({ data: [] }), consumerLag: async () => ({ data: [] }),
   retryTransfer: async () => ({ message: 'Row #1 reset to pending for retry.' }),
 };
 

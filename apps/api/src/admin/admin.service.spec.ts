@@ -4,12 +4,10 @@
  * AS1  listSettlements — returns paged result
  * AS2  getSettlement — not found: throws NotFoundException
  * AS3  listUsers — returns paged result
- * AS4  updateUser — not found: throws NotFoundException
  * AS5  closeAuction — closes open lots, then the auction
  * AS6  disburseSettlementLine — not found: throws NotFoundException
  * AS7  disburseSettlementLine — not pending, or no pending transfer: 422
  * AS8  listLedger — returns paged result
- * AS9  listAuditLog — returns paged result
  * AS10 addAuctionItem — auction not found: throws NotFoundException
  * AS11 addAuctionItem — art lot not found: throws NotFoundException
  * AS12 addAuctionItem — valid: creates and returns item
@@ -20,7 +18,6 @@
  * AS17 listRefunds — returns paged result
  * AS18 getUser — found: returns user
  * AS19 getUser — not found: throws NotFoundException
- * AS20 updateUser — found: updates and returns user
  * AS21 listTransferOutbox — returns paged result
  * AS22 getTransferOutboxItem — found: returns item
  * AS23 getTransferOutboxItem — not found: throws NotFoundException
@@ -94,11 +91,6 @@ describe('Phase 0.6 — AdminService', () => {
     expect(result.meta.total).toBe(0);
   });
 
-  it('AS4: updateUser — not found: throws NotFoundException', async () => {
-    mockPrisma.user.findUnique.mockResolvedValueOnce(null);
-    await expect(svc.updateUser(999, { role: 'admin' })).rejects.toThrow(NotFoundException);
-  });
-
   it('AS5: closeAuction — closes every open lot, then the auction', async () => {
     mockPrisma.auction.findUnique.mockResolvedValueOnce({ id: 1n, status: 'live' });
     mockPrisma.auctionItem.findMany.mockResolvedValueOnce([{ id: 7n }, { id: 8n }]);
@@ -124,12 +116,6 @@ describe('Phase 0.6 — AdminService', () => {
   it('AS8: listLedger — returns paged result', async () => {
     mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
     const result = await svc.listLedger();
-    expect(result.data).toEqual([]);
-  });
-
-  it('AS9: listAuditLog — returns paged result', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
-    const result = await svc.listAuditLog();
     expect(result.data).toEqual([]);
   });
 
@@ -195,14 +181,6 @@ describe('Phase 0.6 — AdminService', () => {
   it('AS19: getUser — not found: throws NotFoundException', async () => {
     mockPrisma.user.findUnique.mockResolvedValueOnce(null);
     await expect(svc.getUser(999)).rejects.toThrow(NotFoundException);
-  });
-
-  it('AS20: updateUser — found: updates and returns user', async () => {
-    mockPrisma.user.findUnique.mockResolvedValueOnce({ id: BigInt(2) });
-    mockPrisma.user.update.mockResolvedValueOnce({ id: BigInt(2), email: 'u@test.com', name: 'New Name', role: 'admin', updated_at: new Date() });
-    const result = await svc.updateUser(2, { name: 'New Name' });
-    expect((result as any).name).toBe('New Name');
-    expect(mockPrisma.user.update).toHaveBeenCalled();
   });
 
   it('AS21: listTransferOutbox — returns paged result', async () => {

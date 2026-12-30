@@ -1,15 +1,16 @@
-/**
- * Stub controller for miscellaneous routes not covered by other modules.
- * Covers: /evidence, /api-clients, /partners, /domain-events, /sdg-claims/:claim/impact-events
- */
-import { Controller, Get, Post, Delete, Param, Body, UseGuards, HttpCode } from '@nestjs/common';
+/** Evidence, API clients, partners, domain events, and impact events of SDG claims. */
+import { Controller, Get, Post, Delete, Param, ParseIntPipe, Body, Query, UseGuards, HttpCode } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
+import { CurrentUser } from '../auth/current-user.decorator';
+import type { AuthenticatedUser } from '../auth/auth.types';
+import { notImplemented } from '../common/not-implemented';
+import { ApiClientsService } from './api-clients.service';
+import { BackOfficeService } from './back-office.service';
 
-const empty = () => ({ data: [] });
-const stub = (extra?: object) => ({ status: 'ok', ...extra });
+type Json = Record<string, any>;
 
 @ApiTags('evidence')
 @ApiBearerAuth()
@@ -17,9 +18,14 @@ const stub = (extra?: object) => ({ status: 'ok', ...extra });
 @Roles('admin', 'operator')
 @Controller('evidence')
 export class EvidenceController {
-  @Get() @ApiOperation({ summary: 'List evidence (admin)' }) index() { return empty(); }
-  @Get(':evidence') @ApiOperation({ summary: 'Get evidence' }) show() { return stub(); }
-  @Post(':evidence/verify') @HttpCode(200) @ApiOperation({ summary: 'Verify evidence' }) verify() { return stub({ verified: true }); }
+  constructor(private readonly office: BackOfficeService) {}
+
+  @Get() @ApiOperation({ summary: 'List evidence (admin)' }) index(@Query() query: Json) { return this.office.evidenceList(query); }
+  @Get(':evidence') @ApiOperation({ summary: 'Get evidence' }) show(@Param('evidence', ParseIntPipe) id: number) { return this.office.evidence(id); }
+  @Post(':evidence/verify') @HttpCode(200) @ApiOperation({ summary: 'Verify evidence' }) 
+  verify(@Param('evidence', ParseIntPipe) id: number, @Body() body: Json, @CurrentUser() user: AuthenticatedUser) {
+    return this.office.verifyEvidence(user.id, id, body);
+  }
 }
 
 @ApiTags('api-clients')
@@ -28,9 +34,13 @@ export class EvidenceController {
 @Roles('admin')
 @Controller('api-clients')
 export class ApiClientController {
-  @Get() @ApiOperation({ summary: 'List API clients' }) index() { return empty(); }
-  @Post() @HttpCode(201) @ApiOperation({ summary: 'Create API client' }) store() { return stub(); }
-  @Delete(':apiClient') @HttpCode(200) @ApiOperation({ summary: 'Delete API client' }) destroy() { return stub({ deleted: true }); }
+  constructor(private readonly clients: ApiClientsService) {}
+
+  @Get() @ApiOperation({ summary: 'List API clients' }) index(@Query() query: Json) { return this.clients.list(query); }
+  @Post() @HttpCode(201) @ApiOperation({ summary: 'Create API client' }) 
+  store(@CurrentUser() user: AuthenticatedUser, @Body() body: Json) { return this.clients.create(user.id, body); }
+  @Delete(':apiClient') @HttpCode(204) @ApiOperation({ summary: 'Delete API client' }) 
+  destroy(@CurrentUser() user: AuthenticatedUser, @Param('apiClient', ParseIntPipe) id: number) { return this.clients.revoke(user.id, id); }
 }
 
 @ApiTags('partners')
@@ -39,7 +49,10 @@ export class ApiClientController {
 @Roles('admin')
 @Controller('partners')
 export class PartnerController {
-  @Post('onboard') @HttpCode(201) @ApiOperation({ summary: 'Onboard partner' }) onboard(@Body() _body: Record<string, unknown>) { return stub({ onboarded: true }); }
+  constructor(private readonly clients: ApiClientsService) {}
+
+  @Post('onboard') @HttpCode(201) @ApiOperation({ summary: 'Onboard partner' }) 
+  onboard(@CurrentUser() user: AuthenticatedUser, @Body() body: Json) { return this.clients.onboardPartner(user.id, body); }
 }
 
 @ApiTags('domain-events')
@@ -48,7 +61,9 @@ export class PartnerController {
 @Roles('admin')
 @Controller('domain-events')
 export class DomainEventController {
-  @Get() @ApiOperation({ summary: 'List domain events (operator)' }) index() { return empty(); }
+  constructor(private readonly office: BackOfficeService) {}
+
+  @Get() @ApiOperation({ summary: 'List domain events (operator)' }) index(@Query() query: Json) { return this.office.domainEvents(query); }
 }
 
 @ApiTags('sdg-claims')
@@ -57,6 +72,6 @@ export class DomainEventController {
 @Controller('sdg-claims')
 export class SdgClaimImpactController {
   @Post(':claim/impact-events') @HttpCode(201) @ApiOperation({ summary: 'Record impact event against SDG claim' })
-  store(@Param('claim') _claim: string, @Body() _body: Record<string, unknown>) { return stub({ recorded: true }); }
+  store() { return notImplemented('Recording an impact event'); }
 }
 

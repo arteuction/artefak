@@ -1,4 +1,6 @@
-import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { oneOf, text } from '../common/input';
+import { recordAudit } from './audit';
 import { PrismaService } from '../prisma.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 
@@ -113,16 +115,21 @@ export class AdminService {
     return u;
   }
 
-  async updateUser(userId: number, dto: { role?: string; name?: string }) {
-    const user = await this.prisma.user.findUnique({ where: { id: BigInt(userId) } });
-    if (!user) throw new NotFoundException(`User ${userId} not found`);
-    return this.prisma.user.update({
-      where: { id: BigInt(userId) },
-      data: {
-        ...(dto.role && { role: dto.role as any }),
-        ...(dto.name && { name: dto.name }),
-      },
-      select: { id: true, email: true, name: true, role: true, updated_at: true },
+  /** Operators may correct a name. Only an admin changes roles, and never their own. */
+  async updateUser(userId: number, dto: { role?: string; name?: string }, actor: { id: number; role: string }) {
+    const role = dto?.role === undefined ? undefined : oneOf(dto.role, 'role', ['buyer', 'artist', 'curator', 'operator', 'admin']);
+    const name = dto?.name === undefined ? undefined : text(dto.name, 'name', 255);
+    if (role && actor.role !== 'admin') throw new ForbiddenException('Only an admin can change roles.');
+    if (role && actor.id === userId) throw new UnprocessableEntityException('You cannot change your own role.');
+
+    return this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({ where: { id: BigInt(userId) }, select: { id: true, role: true } });
+      if (!user) throw new NotFoundException(`User ${userId} not found`);
+      if (role && role !== user.role) await recordAudit(tx, actor.id, 'User', user.id, 'user.role_changed', { from: user.role, to: role });
+      return tx.user.update({
+        where: { id: user.id }, data: { role, name, updated_at: new Date() },
+        select: { id: true, email: true, name: true, role: true, updated_at: true },
+      });
     });
   }
 
@@ -294,22 +301,4 @@ export class AdminService {
     return { removed: true, item_id: itemId };
   }
 
-  // ── Audit log ────────────────────────────────────────────────────────────────
-
-  async listAuditLog(page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.admin_audit_log.findMany({
-        orderBy: [{ created_at: 'desc' }],
-        select: {
-          id: true, actor_id: true, action: true, subject_type: true,
-          subject_id: true, payload: true, created_at: true,
-        },
-        skip,
-        take: perPage,
-      }),
-      this.prisma.admin_audit_log.count(),
-    ]);
-    return { data, meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
-  }
 }

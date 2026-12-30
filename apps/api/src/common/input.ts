@@ -1,0 +1,35 @@
+import { UnprocessableEntityException } from '@nestjs/common';
+
+/** Checks of request values. Each throws 422 with the name of the field. */
+const fail = (message: string): never => { throw new UnprocessableEntityException(message); };
+const missing = (value: unknown) => value === undefined || value === null || value === '';
+
+export function text(value: unknown, field: string, max: number): string {
+  if (typeof value !== 'string' || value.trim() === '' || value.trim().length > max)
+    return fail(`${field} is required, with at most ${max} characters.`);
+  return value.trim();
+}
+export const optionalText = (value: unknown, field: string, max: number): string | null =>
+  missing(value) ? null : text(value, field, max);
+
+export function whole(value: unknown, field: string, min: number, max = Number.MAX_SAFE_INTEGER): number {
+  if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max)
+    return fail(`${field} must be a whole number from ${min} to ${max}.`);
+  return value as number;
+}
+export const optionalWhole = (value: unknown, field: string, min: number, max?: number): number | null =>
+  missing(value) ? null : whole(value, field, min, max);
+
+export function oneOf<T extends string>(value: unknown, field: string, allowed: readonly T[]): T {
+  return allowed.includes(value as T) ? (value as T) : fail(`${field} must be one of: ${allowed.join(', ')}.`);
+}
+
+export function flag(value: unknown, field: string): boolean {
+  return typeof value === 'boolean' ? value : fail(`${field} must be true or false.`);
+}
+
+/** A calendar day (YYYY-MM-DD) at midnight UTC. */
+export function day(value: unknown, field: string): Date {
+  const date = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00Z`) : null;
+  return date && !isNaN(date.getTime()) && date.toISOString().startsWith(value as string) ? date : fail(`${field} must be a date (YYYY-MM-DD).`);
+}
