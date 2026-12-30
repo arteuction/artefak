@@ -65,7 +65,7 @@ describe('Phase 0.6A — StripeService', () => {
     });
 
     it('ST11: createTransferReversal returns null', async () => {
-      const result = await svc.createTransferReversal({ transfer_id: 'tr_1', amount_cents: 100, idempotency_key: 'k' });
+      const result = await svc.createTransferReversal({ transfer_id: 'tr_1', amount_cents: 100, idempotency_key: 'k', order_id: '1' });
       expect(result).toBeNull();
     });
   });
@@ -195,11 +195,11 @@ describe('Phase 0.6A — StripeService', () => {
     it('ST12: createTransferReversal passes amount and idempotency_key to Stripe', async () => {
       mockStripeClient.transfers.createReversal.mockResolvedValueOnce({ id: 'trr_1' });
       const result = await svc.createTransferReversal({
-        transfer_id: 'tr_artist', amount_cents: 4500, idempotency_key: 'rev_re_1_line_101',
+        transfer_id: 'tr_artist', amount_cents: 4500, idempotency_key: 'rev_re_1_line_101', order_id: '30',
       });
       expect(result?.reversal_id).toBe('trr_1');
       expect(mockStripeClient.transfers.createReversal).toHaveBeenCalledWith(
-        'tr_artist', { amount: 4500 }, { idempotencyKey: 'rev_re_1_line_101' },
+        'tr_artist', { amount: 4500, metadata: { order_id: '30' } }, { idempotencyKey: 'rev_re_1_line_101' },
       );
     });
 

@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma.service';
+import { keyAfter } from '../stripe/idempotency-key';
 import { StripeService } from '../stripe/stripe.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 import { CONFIRMATION_MINUTES } from '../auction/bid-payment.service';
@@ -148,8 +149,9 @@ export class SchedulerService {
    * status='pending'. Only one instance can transition pending→processing.
    *
    * Stripe idempotency: the key is the row's stripe_idempotency_key, the same one Laravel sends,
-   * so the two stacks can never pay one row twice. Stripe keeps keys for at least 24 hours; for
-   * later retries we first look for the original transfer before creating a new one.
+   * so the two stacks can never pay one row twice. It changes only after Stripe has refused, because
+   * Stripe repeats a refusal for the same key. Stripe keeps keys for at least 24 hours, so before
+   * every retry we first look for the original transfer.
    */
   private static readonly TRANSFER_LEASE_MS = 10 * 60 * 1000; // 10 min
   private static readonly TRANSFER_MAX_ATTEMPTS = 5;
@@ -269,21 +271,7 @@ export class SchedulerService {
           `;
         }
       } catch (err: any) {
-        const attempt = Number(entry.attempt); // counted by the claim
-        const isFinal = attempt >= SchedulerService.TRANSFER_MAX_ATTEMPTS;
-        const nextAt  = isFinal ? null : new Date(Date.now() + 2 ** attempt * 60 * 1000);
-        await this.prisma.$executeRaw`
-          UPDATE transfer_outbox
-          SET status = ${isFinal ? 'failed' : 'pending'}, lease_expires_at = NULL,
-              last_error = ${String(err?.message ?? err).slice(0, 500)},
-              next_attempt_at = ${nextAt}, updated_at = ${new Date()}
-          WHERE id = ${entry.id}
-        `;
-        await this.prisma.$executeRaw`
-          UPDATE settlement_lines SET status = 'pending', updated_at = ${new Date()}
-          WHERE id = ${entry.settlement_line_id} AND status = 'processing'
-        `;
-        this.logger.error(`transfer_outbox ${entry.id} attempt ${attempt}${isFinal ? ' (FINAL)' : ''} failed: ${err?.message}`);
+        await this.transferFailed(entry, err);
       }
     }
 
@@ -294,8 +282,9 @@ export class SchedulerService {
    * Every minute: execute pending transfer_reversal_orders (port of Laravel DispatchStripeReversal).
    * Claim → Stripe reversal outside any transaction → one transaction marking the order, refund line
    * and settlement line 'reversed'. Failures back off 2^attempt minutes and go 'failed' after 5.
-   * The reversal idempotency key is stable per order, so a crash after Stripe succeeds is safe to retry.
-   * If Stripe reports insufficient connected-account balance the order ends 'failed' and needs an operator.
+   * Before each attempt we look for a reversal that an earlier one made, so a lost answer or a crash
+   * after Stripe succeeds does not take the money twice. If the connected account has no balance
+   * the order ends 'failed'. An operator starts it again (OpsService.retryReversal).
    */
   private static readonly REVERSAL_MAX_ATTEMPTS = 5;
   private static readonly REVERSAL_LEASE_MS = 5 * 60 * 1000;
@@ -322,10 +311,11 @@ export class SchedulerService {
       if (claimed === 0) continue;
 
       try {
-        const result = await this.stripe.createTransferReversal({
+        const result = await this.findReversal(order) ?? await this.stripe.createTransferReversal({
           transfer_id: order.stripe_transfer_id,
           amount_cents: Number(order.amount_cents),
           idempotency_key: order.idempotency_key,
+          order_id: String(order.id),
         });
         if (!result) throw new Error('Stripe returned no reversal');
 
@@ -353,6 +343,7 @@ export class SchedulerService {
         await this.prisma.$executeRaw`
           UPDATE transfer_reversal_orders
           SET status = ${isFinal ? 'failed' : 'pending'}, attempt = ${attempt},
+              idempotency_key = ${keyAfter(order.idempotency_key, err)},
               last_error = ${String(err?.message ?? err).slice(0, 500)},
               next_attempt_at = ${nextAt}, processing_started_at = NULL, updated_at = ${new Date()}
           WHERE id = ${order.id}
@@ -360,6 +351,22 @@ export class SchedulerService {
         this.logger.error(`transfer_reversal_order ${order.id} attempt ${attempt}${isFinal ? ' (FINAL)' : ''} failed: ${err?.message}`);
       }
     }
+  }
+
+  /**
+   * The reversal that this order has made already. One without our mark was made by Laravel or by a
+   * person: it counts when the amount is right and no other order has it.
+   */
+  private async findReversal(order: { id: bigint; stripe_transfer_id: string; amount_cents: number }): Promise<{ reversal_id: string } | null> {
+    const made = await this.stripe.listReversals(order.stripe_transfer_id);
+    const own = made.find((reversal) => reversal.order_id === String(order.id));
+    if (own) return own;
+    const unmarked = made.filter((reversal) => reversal.order_id === null && reversal.amount_cents === Number(order.amount_cents));
+    if (unmarked.length === 0) return null;
+    const taken = await this.prisma.transfer_reversal_orders.findMany({
+      where: { stripe_reversal_id: { in: unmarked.map((reversal) => reversal.reversal_id) } }, select: { stripe_reversal_id: true },
+    });
+    return unmarked.find((reversal) => !taken.some((other) => other.stripe_reversal_id === reversal.reversal_id)) ?? null;
   }
 
   /**
@@ -389,9 +396,38 @@ export class SchedulerService {
         WHERE id = ${lineId} AND status = 'pending' AND stripe_account_id IS NOT NULL
       `;
       return tx.transfer_outbox.findUniqueOrThrow({
-        where: { id }, include: { settlement_lines: { select: { stripe_account_id: true } } },
+        where: { id }, include: { settlement_lines: { select: { stripe_account_id: true, status: true } } },
       });
     }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  /** One attempt failed: the row waits for the next one, or gives up. The line is locked first, as in RefundService. */
+  private async transferFailed(
+    entry: { id: bigint; settlement_line_id: bigint; attempt: number; stripe_idempotency_key: string; settlement_lines: { status: string } }, err: any,
+  ): Promise<void> {
+    const attempt = Number(entry.attempt); // counted by the claim
+    const isFinal = await this.prisma.$transaction(async (tx) => {
+      const [line] = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM settlement_lines WHERE id = ${entry.settlement_line_id} FOR UPDATE`;
+      const last = attempt >= SchedulerService.TRANSFER_MAX_ATTEMPTS;
+      // A refund came during this attempt and left it to us to find out whether anything was sent. We look again,
+      // but not at once, because the transfer may still be on its way.
+      const refunded = last && entry.settlement_lines.status === 'processing' && line.status === 'reversal_pending';
+      const nextAt = refunded ? new Date(Date.now() + 5 * 60_000) : last ? null : new Date(Date.now() + 2 ** attempt * 60 * 1000);
+      await tx.$executeRaw`
+        UPDATE transfer_outbox
+        SET status = ${last && !refunded ? 'failed' : 'pending'}, lease_expires_at = NULL, attempt = ${refunded ? 0 : attempt},
+            stripe_idempotency_key = ${keyAfter(entry.stripe_idempotency_key, err)},
+            last_error = ${String(err?.message ?? err).slice(0, 500)},
+            next_attempt_at = ${nextAt}, updated_at = ${new Date()}
+        WHERE id = ${entry.id}
+      `;
+      await tx.$executeRaw`
+        UPDATE settlement_lines SET status = 'pending', updated_at = ${new Date()}
+        WHERE id = ${entry.settlement_line_id} AND status = 'processing'
+      `;
+      return last && !refunded;
+    }, { isolationLevel: 'ReadCommitted' });
+    this.logger.error(`transfer_outbox ${entry.id} attempt ${attempt}${isFinal ? ' (FINAL)' : ''} failed: ${err?.message}`);
   }
 
   /** Stops the retries. The row stays 'failed', which operators are told about, until one of them acts. */

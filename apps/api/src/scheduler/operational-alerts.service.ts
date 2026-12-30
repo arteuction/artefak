@@ -28,7 +28,7 @@ export class OperationalAlertsService {
     const old = new Date(now - 10 * MINUTE);
     const abandoned = new Date(now - 5 * MINUTE);
 
-    const [transfers, reversals, stuck, failed, transferLeases, reversalLeases] = await Promise.all([
+    const [transfers, reversals, stuck, failed, transferLeases, reversalLeases, unknownRefunds] = await Promise.all([
       this.prisma.transfer_outbox.count({ where: { status: 'failed' } }),
       this.prisma.transfer_reversal_orders.count({ where: { status: 'failed' } }),
       this.prisma.domain_events.count({ where: { status: { in: ['pending', 'processing'] }, created_at: { lt: old } } }),
@@ -40,6 +40,7 @@ export class OperationalAlertsService {
         { lease_expires_at: null, processing_started_at: { lt: abandoned } },
       ] } }),
       this.prisma.transfer_reversal_orders.count({ where: { status: 'processing', processing_started_at: { lt: new Date(now - 10 * MINUTE) } } }),
+      this.prisma.webhook_events.count({ where: { status: 'failed', updated_at: { gt: new Date(now - 7 * 24 * 60 * MINUTE) } } }), // nobody can close one
     ]);
 
     this.report('transfer_failed', transfers, 'transfer(s) failed and need a manual review.');
@@ -48,6 +49,7 @@ export class OperationalAlertsService {
     this.report('domain_event_failed', failed, 'domain event(s) failed and need investigation.');
     this.report('outbox_lease_abandoned', transferLeases, 'transfer(s) were started and never finished. Check Stripe before trying again.');
     this.report('reversal_lease_abandoned', reversalLeases, 'transfer reversal(s) were started and never finished.');
+    this.report('refund_without_sale', unknownRefunds, 'event(s) from Stripe about a refund of a payment that has no sale here.');
   }
 
   /** The room hears every check, so an operator who has just connected knows too. The log only hears changes. */
