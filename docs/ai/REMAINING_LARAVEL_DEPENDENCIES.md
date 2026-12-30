@@ -1,9 +1,8 @@
 # Remaining Laravel Dependencies — ARTeuCtion
 
-_Originally generated 2026-11-03 from route/composer inspection. **Rebased 2026-11-11** against `apps/api/src` at `origin/main` `00d9505e`._
-_The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, realtime and email as absent. They now exist in code. This revision separates **absent**, **stub**, and **implemented-but-unverified**._
+_Written 2026-11-03. Sections A to E were brought up to date on 2026-12-30, in the last pull request of the stack; the later sections say when each part was done._
 
-**Reading rule:** "implemented" means code + unit tests exist. It never means Laravel parity, and never means it has run against real MariaDB, Stripe or S3. Parity is proven only by the gates in `LARAVEL_EXIT_PLAN.md` and `PRODUCTION_CUTOVER_PLAN.md`.
+**Reading rule:** "implemented" means that code and tests exist, where it matters on a real MariaDB. It never means that it has run with the real Stripe, a real bucket or a real mail server. Parity is proven only by the gates in `LARAVEL_EXIT_PLAN.md` and `PRODUCTION_CUTOVER_PLAN.md`.
 
 ---
 
@@ -12,7 +11,7 @@ _The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, rea
 | Responsibility | Laravel implementation | Risk if missing |
 |---|---|---|
 | PDF generation | `barryvdh/laravel-dompdf` | Settlement statements. NestJS makes them with PDFKit now. The tax receipt of a donor is JSON in Laravel, not a PDF |
-| Admin UI | Filament 4.0 (7 resources) | **No decision made** — hard blocker for retirement |
+| Admin UI | Filament 4.0 (8 resources) | **No decision made** — hard blocker for retirement |
 | Commands that a person runs | 8 of 15 commands | None. `catalogue:import-csv` is `node dist/commands/import-artworks.js`, and `governance:health` is two operational alerts. Two commands only serve the tests of Laravel (`settlement:create-test`, `refund:create-test`). The others check the Laravel application itself and leave with it: `cultural:conformance`, `pilot:payment-rehearsal`, `pilot:readiness`, `release:gate`, `security:audit`, `supply-chain:audit`. All scheduled commands are ported (Section K, Scheduled work) |
 | Screen for operational alerts | none | Both applications send alerts to a private live channel that no page shows. NestJS also writes them to the log |
 
@@ -25,76 +24,40 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | `GET /artworks/{artwork}/iiif/info.json` | 501. It describes an image server, which neither application has |
 | Confirming a sell-now payment by hand | 501 on purpose: only Stripe confirms payments |
 
-## Section C: Implemented in code, parity/real-service evidence MISSING
+## Section C: Works in the tests, never tried for real
 
-| Integration | What exists | What is still unproven |
-|---|---|---|
-| Stripe checkout | `createCheckoutSession` (stub session when key unset) | Test-mode E2E (P0.4) |
-| Stripe webhooks | `WebhookHandlerService`: `checkout.session.completed`, `payment_intent.succeeded/.amount_capturable_updated/.payment_failed`, `charge.refunded` and `refund.created/.updated/.failed` (delegate to `RefundService`); dedup by `stripe_event_id` | 30-day shadow comparison; event types Laravel handles that NestJS does not (needs an audit) |
-| Stripe transfers / refunds / reversals | `createTransfer` + `dispatch-transfer-outbox` cron with lease claims; `RefundService` (port of `ProcessRefund`); `createTransferReversal` + `dispatch-transfer-reversals` cron (port of `DispatchStripeReversal`) — last two added 2026-11-11, mocked-Prisma tests only | Idempotency under real Stripe; payout reconciliation |
-| Settlement | `settle`, `preview`, `SplitProfile` | Cent-for-cent parity vs Laravel vectors; three-ledger separation on a real DB |
-| Payout | `artistPayouts`, `galleryPayouts`, `pendingTransfers` real Prisma queries | Parity of totals vs Laravel |
-| Scheduler | 5 `@nestjs/schedule` crons (close lots, expire bid auth, dispatch domain events, dispatch transfer outbox, recover stale claims) | Behaviour under multi-instance + load; **no BullMQ** — design is DB outbox + cron, a deliberate difference from Laravel queues that needs an ADR |
-| S3 | Signed uploads and downloads, checked images with public copies, book files | Real bucket run. Without its settings the API answers 503 and does not start in production |
-| Search | `SearchService` | Nothing known. Same words, filters and order as Laravel (`search-db.spec.ts`). Laravel's `cursor` parameter is not carried over: Laravel never gives out a first cursor |
-| Realtime | `BidGateway` (Socket.io) | Reconnect/API-reconciliation per INVARIANT 14; Reverb protocol compatibility with the existing frontend |
-| Email | `EmailService` with 5 templates | Triggers wired (outbid, payment); deliverability |
-| Auth | JWT + rotation + `$2y$` shim | A1–A14/P1–P12 on real DB |
+| Integration | What is still unproven |
+|---|---|
+| Stripe: checkout, bids with 3-D Secure, transfers, refunds, reversals, payouts | Everything that Stripe itself does. The tests fake its API. Needs test mode (P0.4) |
+| Stripe webhooks | 30 days next to Laravel with the same events |
+| Settlement | Real past sales. 1,200 made-up cases give the same amounts as Laravel |
+| Scheduled work | 14 days next to Laravel. Several instances at once are tested, load is not |
+| Images and book files | A real bucket. Without its settings the API answers 503 and does not start in production |
+| E-mail | A real mail server, and whether the e-mails arrive |
+| Realtime | Many visitors at once. After a lost connection the page reads the auction again |
+| Search | Real data. Laravel's `cursor` parameter is not carried over: Laravel never gives out a first cursor |
+| Accounts | Real Laravel users. The format of their passwords is tested |
 
 ---
 
 ## Section D: Rebased effort estimate
 
-**Methodology:** 1 SP ≈ 1 focused dev-day including tests. One experienced NestJS developer. **Confidence: low.** Items exist in code but their depth was not audited line by line, so the "verify/parity" rows may grow.
+1 day = one focused day of one experienced developer, with tests. **Confidence: low.** The numbers of 2026-11-11 (193 to 313 days in all) were made before most of the work was done; these replace them.
 
-### Stage 2 — functional migration (remaining)
-
-| Work item | Remaining SP | Basis |
+| Work | Days | Needs first |
 |---|---|---|
-| Settlement parity with real past sales | 1 | The calculation gives the same amounts as Laravel (Section E). Real past sales need production data |
-| Stripe checkout parity + E2E | 2–3 | Exists |
-| Stripe webhook event-coverage audit + shadow tooling | 3–5 | Exists |
-| Stripe transfer dispatch E2E | 2–3 | Exists |
-| Stripe refund/reversal real-DB + Stripe test-mode verification, plus `payout.*` webhook handler | 3–5 | Refund/reversal ported 2026-11-11 (unit-tested only); payout events absent |
-| **Stripe bid re-authorization** | 1–2 | Done, with 3-D Secure and a page for winners (`/wins`). Not tried with the real Stripe |
-| S3 artwork presign/confirm vs real bucket | 1–2 | Exists |
-| S3 book upload/complete vs real bucket | 1–2 | Exists |
-| Retry/DLQ/monitoring design for cron + outbox (or adopt BullMQ) | 3–8 | Decision needed |
-| Lot-closing / bid-expiry load verification | 2–3 | Exists |
-| Commands that a person runs | 0 | Ported or not needed (Section A) |
-| Realtime reconnect + frontend parity | 3–5 | Exists |
-| Email trigger wiring + parity | 0–1 | Ported and tested on MariaDB; real mail provider not tried |
-| **Admin panel (decision + build)** | 21–34 | Absent, no decision |
-| Reconciliation engine + ledger views | 8–13 | Stub |
-| Payout parity | 2–3 | Exists |
-| GDPR export verification + erasure | 5–8 | Partial |
-| Fulfillment close + settlement trigger | 5–8 | Partial |
-| API clients / partner onboarding | 5–8 | Stub |
-| Remaining stubs (rights, IIIF/Linked Art/EDM conformance, tax receipt) | 8–13 | Stub |
-| PDF generation | 0 | Settlement statement ported (Section A) |
-| Activity log | 0 | Ported (Section K) |
-| Prisma migration baseline (needs staging DB) | 2–3 | Partial |
-| 50-concurrent-bid load test | 3–5 | Spec exists, never run on real DB |
-| **Stage 2 total** | **≈112–182 SP** | was 154–236 |
-
-### Stage 3 — production cutover
-
-| Work item | SP |
-|---|---|
-| Staging environment | 5–8 |
-| Laravel-vs-NestJS response diff tooling | 5–8 |
-| Stripe shadow mode (elapsed time dominates) | 13–21 |
-| Domain-by-domain cutover | 21–34 |
-| Monitoring/alerting | 5–8 |
-| **Stage 3 total** | **49–79 SP** |
-
-### Total
-
-| | SP |
-|---|---|
-| Stage 2 + Stage 3 | 161–261 |
-| 20% buffer | 32–52 |
-| **Grand total** | **≈193–313 SP** (was 244–378) |
+| Merge the open pull requests, with a look at each | 3–5 | You |
+| Staging server | 5–8 | Hosting decision |
+| Rehearsal with Stripe in test mode, and what it finds | 5–10 | Staging server |
+| Real bucket and mail server | 2–4 | Accounts there |
+| Admin panel | 21–34 | Decision. Less if Filament stays for a while |
+| Taking the money of winning bids | 2–4 | Decision L4 |
+| Comparing answers of Laravel and NestJS | 5–8 | Staging server |
+| Load test on server hardware, and what it finds | 2–5 | Staging server |
+| Stripe in shadow mode | 5–10 | Production events |
+| Moving the domains one by one, with the new website | 15–25 | Everything above |
+| Monitoring | 3–5 | Staging server |
+| **Together** | **68–118** | |
 
 ### Calendar floor (independent of headcount)
 
@@ -102,15 +65,13 @@ Stripe shadow comparison (30 days) + post-cutover webhook monitoring (30 days) +
 
 ---
 
-## Section E: Recommended next work (no staging needed)
+## Section E: Next steps
 
-1. ~~Stripe refund/reversal dispatch~~ — ported 2026-11-11 (`RefundService`, reversal cron). Next in the same area: `payout.*` webhook handling and the `reversal_pending` race (Section F).
-2. ~~Settlement parity vectors~~ — done 2026-12-30. `tests/Fixtures/settlement-vectors.json` has 1,200 sales, books, co-author splits and refunds with the amounts that Laravel gives. PHPUnit and Jest both check it, so neither side can change alone. One known difference: when two co-authors have exactly equal remainders, Laravel can give the last cent to the later one, because it compares with floating point. NestJS gives it to the first, as the rule says. The sum is always the same.
-3. ~~Webhook event-coverage audit~~ — done 2026-11-11: Laravel routes 8 event types, NestJS handles 5. The missing `payout.*` events (O1) were added 2026-12-30.
-4. **Admin panel decision** (React admin vs keep Filament vs port) — blocks Stage 3 entry; needs a product decision, not code.
-5. **Prove the stub fallbacks cannot activate in production.** `config-validation.service.ts` already throws at startup when `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` or `AWS_*` are missing in production, which mitigates this. Add a test that `S3Service.enabled`/`StripeService.enabled` are true whenever production validation passes, so the `stub-s3.local` URL and stub checkout session stay dev-only.
+1. Merge the open pull requests, #32 first.
+2. Decide about the admin panel and L4.
+3. Set up the staging server. Then P0.4 (Stripe) and the load test.
 
-Needs staging DB: P0.1 (Prisma baseline), P0.2 (83 HAS_DB tests), P0.4 (Stripe E2E), load test.
+The amounts of both applications are compared in `tests/Fixtures/settlement-vectors.json`: 1,200 sales, books, co-author splits and refunds, with the amounts that Laravel gives. PHPUnit and Jest both check the file, so neither side can change alone. One known difference: when two co-authors have exactly equal remainders, Laravel can give the last cent to the later one, because it compares with floating point. NestJS gives it to the first, as the rule says. The sum is always the same.
 
 ---
 
@@ -134,8 +95,8 @@ Found by comparing NestJS against Laravel `ProcessRefund`, `DispatchStripeTransf
 |---|---|---|
 | ~~O1~~ | `payout.paid/failed/canceled` not handled | Fixed 2026-12-30: `ConnectedPayoutService`. Unlike Laravel, a later `failed` replaces `paid` |
 | ~~O2~~ | Transfers never reached `failed` | Fixed 2026-12-30: `failed` after 5 attempts, retries 2^attempt minutes apart, the same idempotency key as Laravel |
-| O3 | Race: a refund arrives while a transfer is `processing`, then the transfer succeeds, and no reversal order is created | Fixed in NestJS 2026-12-30: the order is created when the transfer is recorded. **Still open in Laravel** (`DispatchStripeTransfer`) |
-| O4 | `refund.created/updated` events not routed; a refund first seen as `pending` is never re-evaluated when it succeeds (idempotency returns early) — same in Laravel | Parity gap to decide on |
+| O3 | Race: a refund arrives while a transfer is `processing`, then the transfer succeeds, and no reversal order is created | Fixed in NestJS 2026-12-30: the order is created when the transfer is recorded |
+| ~~O4~~ | `refund.created/updated` events not routed; a refund first seen as `pending` is never looked at again | Fixed in NestJS 2026-12-30 |
 | O5 | Newer Stripe API versions send `charge.refunded` without the list of refunds | NestJS reads the list from Stripe then, and also handles `refund.created`, `refund.updated` and `refund.failed`. Subscribe the webhook endpoint to these three events. Not tried with the real Stripe |
 | ~~O6~~ | Wrong: Laravel migration `2026_10_14_000002` already allows `author`/`co_author`; only the Prisma schema was stale | Fixed 2026-12-30: author lines can be refunded |
 
@@ -160,9 +121,9 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | # | Defect | Status |
 |---|---|---|
 | L1 | Paid sell-now offers never get a settlement: `ledger_entries.idempotency_key` is missing from the insert | Separate PR to `main` |
-| L2 | Book checkout stores profile `book_default` (70/15/15), which `SplitProfile` does not know, so finalising a paid purchase throws: the buyer is charged and gets no access | Needs a decision: 70/15/15 or `library_80_10_10` |
-| L3 | If `payment_intent.succeeded` arrives before `checkout.session.completed`, a book purchase is never finalised. Stripe does not guarantee the order | Fix together with L2 |
-| L4 | Winning bids are never captured. `SettleAuction` runs only on `payment_intent.amount_capturable_updated`, which Stripe sends when the bid is placed, while the auction is still live. Nothing runs it after the auction closes, so the authorization expires after 7 days | Needs a decision: capture automatically when the auction closes, or by an admin |
+| L2 | The split of the price of a book | Needs a decision: 70/15/15 or `library_80_10_10` |
+| L3 | The order in which Stripe sends the events of a book purchase | Fix together with L2. NestJS accepts both orders |
+| L4 | When the money of a winning bid is taken | Needs a decision: automatically when the auction closes, or by an admin |
 | L5 | Access rules for fulfillment and impact projects are not defined | Needs a decision on who may do what. Staff only in NestJS |
 | L6 | `DELETE /galleries/{gallery}/staff/{user}` always fails, because the controller passes argument names that `RevokeGalleryStaff` does not have | Small fix in Laravel |
 | L7 | Access rule for accepting offers | Separate PR to `main`. Fixed in NestJS |
@@ -218,7 +179,7 @@ Refunds and payouts, for operators:
 - A refund of a payment that has no sale after a day ends as `failed` in `webhook_events`, with the alert `refund_without_sale`. Nothing is booked. After the sale is corrected, send the event again from the Stripe Dashboard.
 - Refunds that connected accounts give to customers of their own are ignored.
 
-The seller can waive the reserve or make a counter-offer (added 2026-12-30). Unlike Laravel, waiving also sets the winner and marks the art lot as sold, so it cannot be sold twice.
+The seller can waive the reserve or make a counter-offer (added 2026-12-30). Waiving sets the winner and marks the art lot as sold.
 
 Open: L4, who captures the winning bid. Neither stack lets the buyer accept a counter-offer, and neither has a way to approve or decline.
 
@@ -288,7 +249,7 @@ Then privacy, impact, museum formats and ArtMetro:
 - **Linked Art, Europeana EDM, IIIF, QR codes and the provenance graph.** They cover listed artworks only. They link the public WebP copy of an approved image, never the original. The licence is the one that the artist declared, or "not evaluated". The graph names galleries, not people.
 - **ArtMetro** artifact page, scans, visits, linking a lot, and published routes. Staff, or a gallery at the venue, link a lot. These routes also answer at their Laravel addresses, `/api/artifacts/…` and `/api/routes/…`.
 
-Public image addresses need `AWS_URL` and the WebP copies. Only Laravel makes the copies so far, so an image that was approved in NestJS does not appear in these documents yet. The bucket must not allow public reads of `quarantine/`.
+Public image addresses need `AWS_URL` and the WebP copies, which NestJS makes when an upload is confirmed. The bucket must not allow public reads of `quarantine/`.
 
 Two routes answer 501 instead of a made-up success: confirming a payment by hand, and the IIIF image service. A search for methods that touch neither the database nor another service found no other fixed answers.
 
