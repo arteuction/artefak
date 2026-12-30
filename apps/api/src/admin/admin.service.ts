@@ -1,6 +1,7 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { oneOf, text } from '../common/input';
 import { recordAudit } from './audit';
+import { settlementStatementPdf } from '../settlement/settlement-statement';
 import { PrismaService } from '../prisma.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 
@@ -44,6 +45,20 @@ export class AdminService {
     });
     if (!s) throw new NotFoundException(`Settlement ${id} not found`);
     return s;
+  }
+
+  /** The statement of one settlement as PDF, for accounting. */
+  async settlementStatement(id: number): Promise<{ name: string; pdf: Buffer }> {
+    const s = await this.prisma.settlements.findUnique({
+      where: { id: BigInt(id) },
+      include: {
+        settlement_lines: { orderBy: { id: 'asc' }, include: { users: { select: { name: true } } } },
+        refunds: { orderBy: { id: 'asc' } },
+      },
+    });
+    if (!s) throw new NotFoundException(`Settlement ${id} not found`);
+    const settlement_lines = s.settlement_lines.map((line) => ({ ...line, name: line.entity_name ?? line.users?.name ?? null }));
+    return { name: `settlement-${s.stripe_payment_intent_id}.pdf`, pdf: await settlementStatementPdf({ ...s, settlement_lines }) };
   }
 
   // ── Ledger ───────────────────────────────────────────────────────────────────

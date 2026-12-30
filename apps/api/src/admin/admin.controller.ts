@@ -1,11 +1,10 @@
-import { Controller, Get, Post, Patch, Delete, Param, Body, Query, UseGuards, HttpCode, ParseIntPipe, DefaultValuePipe } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Param, Body, Query, UseGuards, Header, HttpCode, ParseIntPipe, StreamableFile, DefaultValuePipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/auth.types';
-import { notImplemented } from '../common/not-implemented';
 import { AdminService } from './admin.service';
 import { ArtmetroAdminService } from './artmetro-admin.service';
 import { BackOfficeService } from './back-office.service';
@@ -52,8 +51,12 @@ export class AdminController {
   }
 
   @Get('settlements/:id/statement')
-  @ApiOperation({ summary: 'Get settlement statement' })
-  statement() { return notImplemented('The PDF statement'); }
+  @Header('Cache-Control', 'private, no-store')
+  @ApiOperation({ summary: 'Download the statement of a settlement as PDF' })
+  async statement(@Param('id', ParseIntPipe) id: number) {
+    const { name, pdf } = await this.adminService.settlementStatement(id);
+    return new StreamableFile(pdf, { type: 'application/pdf', disposition: `attachment; filename="${name.replace(/[^\w.-]/g, '_')}"` });
+  }
 
   // ── Reconciliation ───────────────────────────────────────────────────────────
 

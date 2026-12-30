@@ -11,7 +11,7 @@ _The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, rea
 
 | Responsibility | Laravel implementation | Risk if missing |
 |---|---|---|
-| PDF generation | `barryvdh/laravel-dompdf` | Tax receipts, settlement statements |
+| PDF generation | `barryvdh/laravel-dompdf` | Settlement statements. NestJS makes them with PDFKit now. The tax receipt of a donor is JSON in Laravel, not a PDF |
 | Activity log | `spatie/laravel-activitylog` | No audit trail on model mutations |
 | Admin UI | Filament 4.0 (7 resources) | **No decision made** — hard blocker for retirement |
 | Commands that a person runs | 9 of 15 commands | CSV import of artworks, settlement by hand, governance and conformance reports, release and security checks. All scheduled commands are ported (Section K, Scheduled work) |
@@ -23,7 +23,6 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 
 | Area | State |
 |---|---|
-| `GET /admin/settlements/{id}/statement` | 501 until PDF documents exist in NestJS |
 | Maximum bid | 501 until automatic bidding exists (L13) |
 | `GET /artworks/{artwork}/iiif/info.json` | 501. It describes an image server, which neither application has |
 | Confirming a sell-now payment by hand | 501 on purpose: only Stripe confirms payments |
@@ -288,7 +287,7 @@ Then privacy, impact, museum formats and ArtMetro:
 
 Public image addresses need `AWS_URL` and the WebP copies. Only Laravel makes the copies so far, so an image that was approved in NestJS does not appear in these documents yet. The bucket must not allow public reads of `quarantine/`.
 
-Four routes answer 501 instead of a made-up success: the PDF statement of a settlement, a maximum bid, confirming a payment by hand, and the IIIF image service. A search for methods that touch neither the database nor another service found no other fixed answers.
+Three routes answer 501 instead of a made-up success: a maximum bid, confirming a payment by hand, and the IIIF image service. A search for methods that touch neither the database nor another service found no other fixed answers.
 
 ### Bids and payment
 

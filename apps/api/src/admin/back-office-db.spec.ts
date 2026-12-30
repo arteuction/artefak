@@ -122,6 +122,25 @@ describeWithDb('Admin area on MariaDB', () => {
     expect((await office.mismatches({ reconciliation_run_id: String(data.id) })).meta.total).toBe(1);
   });
 
+  it('the statement of a settlement names its recipients and refunds', async () => {
+    const money = { amount_cents: 4500, currency: 'EUR' };
+    const settlement = await db.settlements.create({ data: {
+      stripe_payment_intent_id: `pi_${P}_statement`, stripe_event_id: 'e', profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000,
+      gross_cents: 10000, artist_cents: 4500, fund_cents: 4500, ops_cents: 1000, status: 'partially_refunded',
+      settlement_lines: { create: [{ ...money, recipient_type: 'artist', user_id: BigInt(buyer) }, { ...money, recipient_type: 'fund', entity_name: 'Фонд' }] },
+      refunds: { create: [{ stripe_refund_id: `re_${P}`, amount_cents: 100 }] },
+    } });
+    try {
+      const { name, pdf } = await users.settlementStatement(Number(settlement.id));
+      expect(name).toBe(`settlement-pi_${P}_statement.pdf`);
+      expect(pdf.subarray(0, 5).toString()).toBe('%PDF-');
+      await expect(users.settlementStatement(999_999_999)).rejects.toMatchObject({ status: 404 });
+    } finally {
+      await db.refunds.deleteMany({ where: { settlement_id: settlement.id } });
+      await db.settlement_lines.deleteMany({ where: { settlement_id: settlement.id } });
+    }
+  });
+
   it('evidence is judged once', async () => {
     const { id } = await db.evidence.create({ data: { subject_type: 'x', subject_id: 1n, type: 'photo', issuer: P } });
     expect(await office.verifyEvidence(admin.id, Number(id), { status: 'rejected', notes: 'blurred' }))
