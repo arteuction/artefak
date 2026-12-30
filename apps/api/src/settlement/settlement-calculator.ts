@@ -22,8 +22,8 @@ export class SettlementCalculator {
       throw new Error(`Gross amount cannot be negative, got: ${gross.cents} cents`);
 
     const grossCents  = gross.cents;
-    const artistCents = Math.floor((grossCents * profile.artistBps) / 10000);
-    const fundCents   = Math.floor((grossCents * profile.fundBps)   / 10000);
+    const artistCents = share(grossCents, profile.artistBps);
+    const fundCents   = share(grossCents, profile.fundBps);
     const opsCents    = grossCents - artistCents - fundCents;
 
     const result = new SettlementResult(
@@ -42,3 +42,6 @@ export class SettlementCalculator {
     return result;
   }
 }
+
+/** Whole cents, rounded down. BigInt, because a division of numbers is floating point. */
+const share = (cents: number, bps: number): number => Number((BigInt(cents) * BigInt(bps)) / 10000n);

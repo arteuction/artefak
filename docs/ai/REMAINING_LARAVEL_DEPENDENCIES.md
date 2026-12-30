@@ -51,7 +51,7 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 
 | Work item | Remaining SP | Basis |
 |---|---|---|
-| Settlement parity tests vs Laravel vectors | 3–5 | Service exists |
+| Settlement parity with real past sales | 1 | The calculation gives the same amounts as Laravel (Section E). Real past sales need production data |
 | Stripe checkout parity + E2E | 2–3 | Exists |
 | Stripe webhook event-coverage audit + shadow tooling | 3–5 | Exists |
 | Stripe transfer dispatch E2E | 2–3 | Exists |
@@ -106,7 +106,7 @@ Stripe shadow comparison (30 days) + post-cutover webhook monitoring (30 days) +
 ## Section E: Recommended next work (no staging needed)
 
 1. ~~Stripe refund/reversal dispatch~~ — ported 2026-11-11 (`RefundService`, reversal cron). Next in the same area: `payout.*` webhook handling and the `reversal_pending` race (Section F).
-2. **Settlement parity vectors** — port Laravel test vectors into `financial-integrity`-style unit tests that need no DB.
+2. ~~Settlement parity vectors~~ — done 2026-12-30. `tests/Fixtures/settlement-vectors.json` has 1,200 sales, books, co-author splits and refunds with the amounts that Laravel gives. PHPUnit and Jest both check it, so neither side can change alone. One known difference: when two co-authors have exactly equal remainders, Laravel can give the last cent to the later one, because it compares with floating point. NestJS gives it to the first, as the rule says. The sum is always the same.
 3. ~~Webhook event-coverage audit~~ — done 2026-11-11: Laravel routes 8 event types, NestJS handles 5. The missing `payout.*` events (O1) were added 2026-12-30.
 4. **Admin panel decision** (React admin vs keep Filament vs port) — blocks Stage 3 entry; needs a product decision, not code.
 5. **Prove the stub fallbacks cannot activate in production.** `config-validation.service.ts` already throws at startup when `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` or `AWS_*` are missing in production, which mitigates this. Add a test that `S3Service.enabled`/`StripeService.enabled` are true whenever production validation passes, so the `stub-s3.local` URL and stub checkout session stay dev-only.
