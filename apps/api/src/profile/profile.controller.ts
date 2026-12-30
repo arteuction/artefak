@@ -72,7 +72,7 @@ export class ProfileController {
   }
 
   @Get('collections')
-  @ApiOperation({ summary: "List authenticated user's public collections" })
+  @ApiOperation({ summary: "The collections of the signed-in person, also the private ones" })
   getCollections(
     @CurrentUser() user: AuthenticatedUser,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,

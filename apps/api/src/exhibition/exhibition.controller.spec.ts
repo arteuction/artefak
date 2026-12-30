@@ -60,7 +60,7 @@ const mockExhibitionService = {
   },
   createExhibition: async (_user: unknown, _dto: Record<string, unknown>) => CREATED_EXHIBITION,
   updateExhibition: async (_id: string, _user: unknown, dto: Record<string, unknown>) => ({ ...STUB_EXHIBITION, ...dto }),
-  tagSdgs: async (_id: string, _user: unknown, sdgNumbers: number[]) => ({ sdg_numbers: sdgNumbers }),
+  tagSdgs: async (_id: string, _user: unknown, dto: object) => dto,
 };
 
 describe('Phase 0.3L — Exhibition controller (public routes)', () => {

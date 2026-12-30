@@ -63,7 +63,7 @@ const mockCollectionService = {
   },
   getCollectionArtworks: async () => STUB_ARTWORKS,
   createCollection: async (_uid: number, dto: object) => ({ ...STUB_COLLECTION, ...dto, id: 2 }),
-  updateCollection: async (_id: string, _uid: number, _role: string, dto: object) => ({ ...STUB_COLLECTION, ...dto }),
+  updateCollection: async (_id: string, _uid: number, dto: object) => ({ ...STUB_COLLECTION, ...dto }),
   deleteCollection: async () => ({ deleted: true }),
   addArtwork: async () => ({ collection_id: 1, artwork_id: 5, position: 2 }),
   removeArtwork: async () => ({ deleted: true }),

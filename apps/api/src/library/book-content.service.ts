@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import { Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { flag, oneOf, optionalText, optionalWhole, text, whole } from '../common/input';
+import { freshSlug } from '../common/slug';
 import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
 import { assertManages, findBook } from './book-access';
@@ -28,7 +29,7 @@ export class BookContentService {
       throw new UnprocessableEntityException('owner_id does not exist.');
     const now = new Date();
     return { data: await this.prisma.book.create({
-      data: { ...data, title, owner_id: ownerId, currency, slug: `${slugify(title) || 'book'}-${now.getTime()}`, status: 'draft', created_at: now, updated_at: now },
+      data: { ...data, title, owner_id: ownerId, currency, slug: freshSlug(title, 'book'), status: 'draft', created_at: now, updated_at: now },
     }) };
   }
 
@@ -173,9 +174,6 @@ function assertShares(others: { share_bps: number }[], share: number): void {
   const total = others.reduce((sum, a) => sum + a.share_bps, share);
   if (total > 10_000) throw new UnprocessableEntityException(`The shares of all authors would be ${total} bps, more than 10000.`);
 }
-
-export const slugify = (value: string) =>
-  value.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
 
 /** Letters, digits, dot and dash only, so a file name cannot leave its folder. */
 const safeName = (filename: string) => filename.replace(/[^A-Za-z0-9.-]+/g, '_').replace(/\.{2,}/g, '.').slice(-120);

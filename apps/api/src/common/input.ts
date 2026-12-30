@@ -20,6 +20,11 @@ export function optionalUrl(value: unknown, field: string, max = 500): string | 
   return url && /^https?:$/.test(url.protocol) && url.href.length <= max ? url.href : fail(`${field} must be a web address such as https://example.com.`);
 }
 
+export function optionalEmail(value: unknown, field: string, max: number): string | null {
+  const address = optionalText(value, field, max);
+  return address === null || /^\S+@\S+$/.test(address) ? address : fail(`${field} must be an email address.`);
+}
+
 export function whole(value: unknown, field: string, min: number, max = Number.MAX_SAFE_INTEGER): number {
   if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max)
     return fail(`${field} must be a whole number from ${min} to ${max}.`);

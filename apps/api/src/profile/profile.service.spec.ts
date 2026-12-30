@@ -107,7 +107,7 @@ describe('Phase 0.3U â€” ProfileService', () => {
   });
 
   it('PR14: getUserCollections — returns paged public collections', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[{ id: BigInt(1), title: 'My Coll', visibility: 'public' }], 1]);
+    mockPrisma.$transaction.mockResolvedValueOnce([[{ id: BigInt(1), title: 'My Coll', visibility: 'public', _count: { collection_artworks: 2 } }], 1]);
     const result = await svc.getUserCollections(10);
     expect(result.data).toHaveLength(1);
     expect(result.meta.total).toBe(1);

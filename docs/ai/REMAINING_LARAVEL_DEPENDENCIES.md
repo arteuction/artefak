@@ -422,3 +422,24 @@ Differences from Laravel:
 A transfer to an artist is no longer sent when Stripe's answer about an earlier attempt is unclear or missing. The row waits, and after five attempts an operator decides.
 
 The live connection answered every message with an error, because the limit of requests per minute was applied to it too. So a live auction page never received a bid. The smoke test in CI now connects and follows a lot, as that page does.
+
+## Section M: The answers of both applications compared (2026-12-31)
+
+A route can exist, work and still answer something else than Laravel. `apps/api/scripts/compare-answers.mjs` asks both applications every GET route of Laravel, as a visitor, a buyer, an artist and an admin, with rows of the same database, and says where status or fields differ. It needs both servers on the throwaway database (see the top of the file). A report can contain what only some people may see, so it is not published and CI does not make one.
+
+It cannot say which answer is right. Everything it found was compared with the code, and the parts below were then written again. They now have in common:
+
+- **Every field is checked before it is stored.** A wrong one gives 422 with its name. It used to give 500, or was ignored. A request without a body counts as empty.
+- **Lists have pages** with `meta`, also the filters are checked, and a number that no row can have gives 404.
+- Rows get `created_at` and `updated_at`, which the lists are ordered by.
+
+### Places and collections
+
+Tested on MariaDB in `venue/places-db.spec.ts`.
+
+- **Collections** are `private` at first. `public` ones are listed, an `unlisted` one opens only with its slug. Only its owner changes a collection, not even an admin. A collection shows no drafts of other people.
+- **Institutions**: visitors see the active ones. The address of their interface and their Europeana number are for admins. A work is linked once in the same way from the same day.
+- **Exhibitions** start inactive, so the page of the venue shows their works only after somebody activates them. Tagging replaces all goals of the exhibition.
+- **Venues**: the map shows open venues with coordinates.
+- **Transfers of ownership** are visible to the two people and to admins. Operators see only their own.
+- **A slug** comes from the title, stays when the title changes, and is never only digits, because digits are read as an id. Institutions are the exception: they are looked up by slug first.

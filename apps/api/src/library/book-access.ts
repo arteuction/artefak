@@ -1,11 +1,9 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import type { Book, Prisma } from '@prisma/client';
+import { byIdOrSlug } from '../common/slug';
 import type { PrismaService } from '../prisma.service';
 
 export const isLibraryStaff = (role: string) => role === 'admin' || role === 'operator';
-
-/** Books are addressed by id, as in Laravel, or by slug, as the frontend does. */
-export const byIdOrSlug = (key: string) => (/^\d{1,18}$/.test(key) ? { id: BigInt(key) } : { slug: key });
 
 export async function findBook(db: Prisma.TransactionClient | PrismaService, key: string, publishedOnly = false): Promise<Book> {
   const book = await db.book.findFirst({ where: { ...byIdOrSlug(key), deleted_at: null, ...(publishedOnly ? { status: 'published' } : {}) } });

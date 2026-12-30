@@ -1,9 +1,8 @@
 /** The shape of an artwork in every list and page (Laravel ArtworkData). */
-import { randomBytes } from 'node:crypto';
 import { UnprocessableEntityException } from '@nestjs/common';
 import type { artworks_medium, Prisma } from '@prisma/client';
 import { flag, oneOf, optionalText, optionalWhole, text } from '../common/input';
-import { slugify } from '../library/book-content.service';
+import { freshSlug, slugify } from '../common/slug';
 
 export const MEDIUMS: artworks_medium[] = ['painting', 'sculpture', 'photography', 'digital', 'nft', 'mixed', 'other'];
 
@@ -66,7 +65,7 @@ export function artworkInput(dto: Record<string, unknown> = {}, stored?: { editi
 /** A slug that the artist chose must be free. One made from the title gets a random ending, so two works may have the same title. */
 export function artworkSlug(chosen: unknown, title: string): string {
   const slug = optionalText(chosen, 'slug', 255);
-  if (slug === null) return `${slugify(title).slice(0, 200) || 'artwork'}-${randomBytes(4).toString('hex')}`;
+  if (slug === null) return freshSlug(title, 'artwork');
   // A number would be read as an id.
   if (slugify(slug) !== slug || /^\d+$/.test(slug)) throw new UnprocessableEntityException('slug may contain lower case letters, digits and single dashes, and not only digits.');
   return slug;
