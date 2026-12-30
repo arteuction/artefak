@@ -10,6 +10,7 @@ import { ArtistService } from './artist/artist.service';
 import { ArtworkService } from './artwork/artwork.service';
 import { AuctionService } from './auction/auction.service';
 import { BidConcurrencyService } from './auction/bid-concurrency.service';
+import { nextBidCents } from './auction/next-bid';
 import { ListQueryPipe } from './common/list-query';
 import { ConsignmentService } from './consignment/consignment.service';
 import { PrismaService } from './prisma.service';
@@ -83,7 +84,8 @@ describeWithDb('What the website reads, on MariaDB', () => {
       const venue = await tx.venues.create({ data: { name: 'Hall', slug: `${P}-hall`, geo_locality_id: place.id, latitude: '43.9961600', longitude: '22.8679300', website: 'https://hall.example' } });
       id.venue = venue.id;
       const show = async (slug: string, ends: number) => (await tx.exhibitions.create({ data: { title: slug, slug: `${P}-${slug}`, venue_id: venue.id, starts_at: new Date(Date.now() - 5 * DAY), ends_at: new Date(Date.now() + ends) } })).id;
-      const [now, past] = [await show('now', DAY), await show('past', -DAY)];
+      const midnight = new Date().setUTCHours(0, 0, 0, 0) - Date.now(); // "until today", sent as a date without a time
+      const [now, past] = [await show('now', midnight), await show('past', -DAY)];
       const hidden = await tx.artworks.create({ data: { user_id: id.artist, title: 'Secret', slug: `${P}-secret`, status: 'draft' } });
       const label = (data: object) => tx.artmetro_artifacts.create({ data: { title: 'Label', ...data } });
       await label({ exhibition_id: now, qr_token: `${P}-1`, art_lot_id: id.lot });
@@ -122,6 +124,8 @@ describeWithDb('What the website reads, on MariaDB', () => {
     expect(saved).toMatchObject({ medium: 'sculpture', year_created: 1950, edition_number: 3, edition_total: 10 });
     expect((await artworks.updateArtwork(created.slug, n('artist'), 'artist', { title: 'Stone' }))).toMatchObject({ title: 'Stone', medium: 'sculpture', year_created: 1950 });
 
+    await expect(artworks.updateArtwork(created.slug, n('artist'), 'artist', { edition_total: 2 })).rejects.toThrow('edition_number'); // it is number 3
+
     for (const wrong of [{ title: '' }, { title: undefined }, { medium: 'marble' }, { year_created: 1850 }, { edition_number: 11 }, { slug: `${P}-sea` }, { slug: '12' }, { slug: 'a/b' }])
       await expect(artworks.createArtwork(n('artist'), { ...form, ...wrong })).rejects.toThrow(UnprocessableEntityException);
 
@@ -157,6 +161,11 @@ describeWithDb('What the website reads, on MariaDB', () => {
 
     const text = JSON.stringify([await auctions.showAuction(`${P}-live`), await auctions.getAuctionItem(`${P}-live`, n('item'))], (_, v) => (typeof v === 'bigint' ? Number(v) : v));
     for (const secret of ['777777', 'reserve', `${P}-pi`, 'winner', 'user_id']) expect(text).not.toContain(secret);
+  });
+
+  it('without a starting price the first bid is one cent, because zero is refused', async () => {
+    expect(nextBidCents(null, { startingBidCents: 0n, itemIncrementCents: null, rulesetIncrementCents: null })).toBe(1n);
+    expect(nextBidCents(null, { startingBidCents: null, itemIncrementCents: 500n, rulesetIncrementCents: null })).toBe(1n);
   });
 
   it('only announced and running auctions are listed, and a draft is hidden', async () => {

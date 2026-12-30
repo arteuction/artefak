@@ -83,7 +83,8 @@ export default function PublicationDetailPage() {
         return <p className="text-red-600">Publication not found.</p>;
     }
 
-    const isFree = pub.is_free || pub.price_cents === 0;
+    const isFree = pub.is_free;
+    const notForSale = !isFree && pub.price_cents === 0;
     const hasPurchased = pub.access === 'purchased' || pub.access === 'free' || isFree;
     const canDownload = hasPurchased && pub.status === 'published';
 
@@ -140,7 +141,7 @@ export default function PublicationDetailPage() {
                         )}
                         <dt className="text-[var(--color-text-faint)]">Price</dt>
                         <dd className="font-medium">
-                            {isFree ? 'Free' : formatEur(pub.price_cents, pub.currency)}
+                            {isFree ? 'Free' : notForSale ? 'Not for sale' : formatEur(pub.price_cents, pub.currency)}
                         </dd>
                     </dl>
 
@@ -159,7 +160,7 @@ export default function PublicationDetailPage() {
                                 </span>
                             )}
                         </div>
-                    ) : user ? (
+                    ) : notForSale ? null : user ? (
                         <div className="space-y-3">
                             {!purchasing ? (
                                 <Button onClick={() => setPurchasing(true)}>

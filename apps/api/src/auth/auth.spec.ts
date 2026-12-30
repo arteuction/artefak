@@ -40,6 +40,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import * as bcrypt from 'bcrypt';
+import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma.service';
 import { EmailService } from '../email/email.service';
 import { AuthService } from './auth.service';
@@ -304,6 +305,9 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     ).toThrow();
   });
 
+  const usedLongAgo = (token: string) => prisma.$executeRaw`
+    UPDATE refresh_tokens SET revoked_at = revoked_at - INTERVAL 1 MINUTE WHERE token_hash = ${createHash('sha256').update(token).digest('hex')}`;
+
   // ── A5. Refresh token rotation ────────────────────────────────────────────────
 
   it('A5: rotateRefreshToken revokes old token and issues a new pair', async () => {
@@ -320,8 +324,26 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     expect(typeof newRefresh).toBe('string');
     expect(newRefresh).not.toBe(first);
 
-    // Old token is now revoked — rotation must fail
-    await expect(authService.rotateRefreshToken(first)).rejects.toThrow();
+    // Once the few seconds for a lost answer are over, the old token must fail.
+    await usedLongAgo(first);
+    await expect(authService.rotateRefreshToken(first)).rejects.toThrow('reuse detected');
+  });
+
+  it('A5b: a page that lost the answer may send the same token again', async () => {
+    const user = await authService.validateCredentials(`${TEST_PREFIX}artist@test.invalid`, PASSWORD);
+    const { refreshToken } = await authService.issueTokenPair(user);
+    const { refreshToken: lost } = await authService.rotateRefreshToken(refreshToken);
+    const { refreshToken: received } = await authService.rotateRefreshToken(refreshToken);
+    expect(received).not.toBe(lost);
+    await authService.rotateRefreshToken(received); // the session goes on
+  });
+
+  it('A5c: signing out leaves no such seconds', async () => {
+    const user = await authService.validateCredentials(`${TEST_PREFIX}artist@test.invalid`, PASSWORD);
+    const { refreshToken: used } = await authService.issueTokenPair(user);
+    await authService.rotateRefreshToken(used);
+    await authService.revokeAllForUser(user.id);
+    await expect(authService.rotateRefreshToken(used)).rejects.toThrow('reuse detected');
   });
 
   // ── A6. Refresh token reuse detection ────────────────────────────────────────
@@ -335,6 +357,7 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     // Rotate once — original is now revoked
     const { refreshToken: rotated } = await authService.rotateRefreshToken(original);
 
+    await usedLongAgo(original);
     // Reuse the revoked original — should revoke everything including `rotated`
     await expect(
       authService.rotateRefreshToken(original),
@@ -346,16 +369,11 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     ).rejects.toThrow();
   });
 
-  it('A6b: two concurrent uses of one refresh token: one wins, then all sessions end', async () => {
+  it('A6b: two concurrent uses of one refresh token both continue the session', async () => {
     const user = await authService.validateCredentials(`${TEST_PREFIX}admin@test.invalid`, PASSWORD);
     const { refreshToken } = await authService.issueTokenPair(user);
-    const results = await Promise.allSettled([
-      authService.rotateRefreshToken(refreshToken),
-      authService.rotateRefreshToken(refreshToken),
-    ]);
-    const won = results.filter((r) => r.status === 'fulfilled') as PromiseFulfilledResult<{ refreshToken: string }>[];
-    expect(won).toHaveLength(1);
-    await expect(authService.rotateRefreshToken(won[0].value.refreshToken)).rejects.toThrow('reuse detected');
+    const pairs = await Promise.all([authService.rotateRefreshToken(refreshToken), authService.rotateRefreshToken(refreshToken)]);
+    expect(new Set(pairs.map((pair) => pair.refreshToken)).size).toBe(2);
   });
 
   // ── A7. Logout ────────────────────────────────────────────────────────────────

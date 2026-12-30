@@ -73,6 +73,16 @@ describe('Layout — session', () => {
     });
 });
 
+describe('Layout — failed sign-out', () => {
+    it('says that the user is still signed in', async () => {
+        mockLogout.mockRejectedValueOnce(new Error('Network Error'));
+        renderLayout(makeUser());
+        await userEvent.click(screen.getByText('Sign out'));
+        expect(await screen.findByRole('alert')).toHaveTextContent('still signed in');
+        expect(mockNavigate).not.toHaveBeenCalled();
+    });
+});
+
 describe('Layout — structure', () => {
     it('renders the brand name "ARTeuCtion"', () => {
         renderLayout();

@@ -270,6 +270,13 @@ describe('PublicationDetailPage — download', () => {
         expect(mockPost).toHaveBeenCalledWith('/books/test-book/purchase');
     });
 
+    it('a book with neither a price nor the free mark is not offered', async () => {
+        mockGet.mockResolvedValue({ data: makePub({ is_free: false, price_cents: 0, access: 'none', status: 'published' }) });
+        render(<Wrapper><PublicationDetailPage /></Wrapper>);
+        expect(await screen.findByText('Not for sale')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /download|buy/i })).not.toBeInTheDocument();
+    });
+
     it('a guest is asked to sign in for a free book', async () => {
         mockGet.mockResolvedValue({ data: makePub({ is_free: true, access: 'none', status: 'published' }) });
         render(<Wrapper user={null}><PublicationDetailPage /></Wrapper>);

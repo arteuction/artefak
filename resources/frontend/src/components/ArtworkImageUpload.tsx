@@ -14,7 +14,7 @@ interface Props {
     onComplete?: (imageKey: string) => void;
 }
 
-function UploadWidget({ artworkId, onComplete }: Props) {
+function UploadWidget() {
     const containerRef = useRef<HTMLDivElement>(null);
     const { uppy } = useUppyContext();
 
@@ -32,22 +32,6 @@ function UploadWidget({ artworkId, onComplete }: Props) {
         }
     }, [uppy]);
 
-    useEffect(() => {
-        const handler = async (_file: unknown, response: { body?: { key?: string } }) => {
-            // The API chose the key when it signed the request, and Uppy gives it back.
-            const key = response.body?.key;
-            try {
-                await api.post(`/artworks/${artworkId}/images/confirm`, { key });
-                onComplete?.(key ?? '');
-            } catch (error) {
-                uppy.info(errorMessage(error, 'The image was uploaded but could not be confirmed. Please try again.'), 'error', 10_000);
-            }
-        };
-
-        uppy.on('upload-success', handler);
-        return () => { uppy.off('upload-success', handler); };
-    }, [uppy, artworkId, onComplete]);
-
     return <div ref={containerRef} className="artwork-image-upload" />;
 }
 
@@ -60,9 +44,12 @@ function UploadWidget({ artworkId, onComplete }: Props) {
  *   3. The upload-success handler tells the API that the file is there.
  */
 export default function ArtworkImageUpload({ artworkId, onComplete }: Props) {
+    const complete = useRef(onComplete);
+    useEffect(() => { complete.current = onComplete; }, [onComplete]);
+
     const uppy = useMemo(
-        () =>
-            new Uppy({
+        () => {
+            const instance = new Uppy({
                 restrictions: {
                     maxNumberOfFiles: 1,
                     allowedFileTypes: ['image/jpeg', 'image/png', 'image/webp'],
@@ -78,13 +65,27 @@ export default function ArtworkImageUpload({ artworkId, onComplete }: Props) {
                     });
                     return { url: data.upload_url, key: data.key };
                 },
-            }),
+            });
+
+            // Belongs to the upload and not to the widget: an artist who leaves this page keeps the image.
+            instance.on('upload-success', async (_file, response) => {
+                // The API chose the key when it signed the request, and Uppy gives it back.
+                const { key } = response.body as unknown as { key: string };
+                try {
+                    await api.post(`/artworks/${artworkId}/images/confirm`, { key });
+                    complete.current?.(key);
+                } catch (error) {
+                    instance.info(errorMessage(error, 'The image was uploaded but could not be confirmed. Please try again.'), 'error', 10_000);
+                }
+            });
+            return instance;
+        },
         [artworkId],
     );
 
     return (
         <UppyContextProvider uppy={uppy}>
-            <UploadWidget artworkId={artworkId} onComplete={onComplete} />
+            <UploadWidget />
         </UppyContextProvider>
     );
 }

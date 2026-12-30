@@ -87,6 +87,9 @@ try {
   const first = cookieOf(registered);
   const refreshed = await call('POST', '/api/v1/auth/refresh', { headers: { cookie: first } });
   check(refreshed.status === 200, `refresh: ${refreshed.status}`);
+  const again = await call('POST', '/api/v1/auth/refresh', { headers: { cookie: first } });
+  check(again.status === 200, `a page that lost the answer can refresh again: ${again.status}`);
+  await db.$executeRaw`UPDATE refresh_tokens SET revoked_at = revoked_at - INTERVAL 1 MINUTE WHERE revoked_at IS NOT NULL AND user_id IN (SELECT id FROM users WHERE email = ${EMAIL})`;
   const reused = await call('POST', '/api/v1/auth/refresh', { headers: { cookie: first } });
   check(reused.status === 403, `a used refresh token is refused: ${reused.status}`);
 
