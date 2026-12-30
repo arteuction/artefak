@@ -11,18 +11,12 @@
  * AU8  getAuctionItem — item not found: throws NotFoundException
  * AU9  listBidsForItem — returns bids
  * AU10 getBidHistory — returns history
- * AU11 shipItem — updates fulfillment_status shipped
- * AU12 confirmDelivery — updates fulfillment_status delivered
  * AU13 health — db error: returns status degraded
- * AU14 reAuthorizeItem — found: returns payment_re_authorized true
- * AU15 reAuthorizeItem — not found: throws NotFoundException
  * AU16 createCheckoutSession — item not found: throws NotFoundException
  * AU17 createCheckoutSession — item not 'won': throws ForbiddenException
  * AU18 createCheckoutSession — winner initiates: returns checkout_url
  * AU19 listBidsForItem — item not found: throws NotFoundException
  * AU20 getBidHistory — item not found: throws NotFoundException
- * AU21 shipItem — item not found: throws NotFoundException
- * AU22 confirmDelivery — item not found: throws NotFoundException
  * AU23 createCheckoutSession — wrong user (not winner): throws ForbiddenException
  * AU24 createCheckoutSession — winning bid missing: throws NotFoundException
  */
@@ -134,37 +128,11 @@ describe('Phase 0.3V — AuctionService', () => {
     expect(result).toHaveLength(2);
   });
 
-  it('AU11: shipItem — updates fulfillment_status shipped', async () => {
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce({ id: BigInt(1) });
-    mockPrisma.auctionItem.update.mockResolvedValueOnce({ id: BigInt(1), fulfillment_status: 'shipped' });
-    const result = await svc.shipItem(1);
-    expect(result.fulfillment_status).toBe('shipped');
-  });
-
-  it('AU12: confirmDelivery — updates fulfillment_status delivered', async () => {
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce({ id: BigInt(1) });
-    mockPrisma.auctionItem.update.mockResolvedValueOnce({ id: BigInt(1), fulfillment_status: 'delivered' });
-    const result = await svc.confirmDelivery(1);
-    expect(result.fulfillment_status).toBe('delivered');
-  });
-
   it('AU13: health — db error: returns status degraded', async () => {
     mockPrisma.$queryRaw.mockRejectedValueOnce(new Error('Connection refused'));
     const result = await svc.health();
     expect(result.status).toBe('degraded');
     expect(result.db).toBe('disconnected');
-  });
-
-  it('AU14: reAuthorizeItem — found: returns payment_re_authorized true', async () => {
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce({ id: BigInt(1), status: 'sold' });
-    const result = await svc.reAuthorizeItem(1);
-    expect(result.payment_re_authorized).toBe(true);
-    expect(result.id).toBe(1);
-  });
-
-  it('AU15: reAuthorizeItem — not found: throws NotFoundException', async () => {
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce(null);
-    await expect(svc.reAuthorizeItem(999)).rejects.toThrow(NotFoundException);
   });
 
   it('AU16: createCheckoutSession — item not found: throws NotFoundException', async () => {
@@ -202,16 +170,6 @@ describe('Phase 0.3V — AuctionService', () => {
   it('AU20: getBidHistory — item not found: throws NotFoundException', async () => {
     mockPrisma.auctionItem.findFirst.mockResolvedValueOnce(null);
     await expect(svc.getBidHistory(999)).rejects.toThrow(NotFoundException);
-  });
-
-  it('AU21: shipItem — item not found: throws NotFoundException', async () => {
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce(null);
-    await expect(svc.shipItem(999)).rejects.toThrow(NotFoundException);
-  });
-
-  it('AU22: confirmDelivery — item not found: throws NotFoundException', async () => {
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce(null);
-    await expect(svc.confirmDelivery(999)).rejects.toThrow(NotFoundException);
   });
 
   it('AU23: createCheckoutSession — wrong user (not winner): throws ForbiddenException', async () => {

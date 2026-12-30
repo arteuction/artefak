@@ -157,6 +157,23 @@ export class StripeService {
     }
   }
 
+  /** Reserves the amount on the card. The money is taken later by capturePaymentIntent. */
+  async authorizePayment(params: {
+    amountCents: number; currency: string; paymentMethodId: string; metadata: Record<string, string>;
+  }): Promise<{ id: string; status: string }> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot authorize a payment');
+    const intent = await this.stripe.paymentIntents.create({
+      amount: params.amountCents,
+      currency: params.currency.toLowerCase(),
+      payment_method: params.paymentMethodId,
+      allowed_payment_method_types: ['card'],
+      capture_method: 'manual',
+      confirm: true,
+      metadata: params.metadata,
+    });
+    return { id: intent.id, status: intent.status };
+  }
+
   /** Releases an authorized, not captured PaymentIntent. */
   async cancelPaymentIntent(paymentIntentId: string): Promise<void> {
     if (!this.stripe) throw new Error('Stripe is not configured: cannot cancel a payment');

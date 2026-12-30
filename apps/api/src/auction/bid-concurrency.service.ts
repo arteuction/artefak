@@ -1,5 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
+import type { Prisma } from '@prisma/client';
+import { appendDomainEvent } from '../settlement/append-domain-event';
 import { BidGateway } from '../realtime/bid.gateway';
 
 export class BidRejected extends Error {
@@ -9,18 +11,13 @@ export class BidRejected extends Error {
   }
 }
 
+type Db = Prisma.TransactionClient | PrismaService;
+
 /**
- * Minimal PlaceBid equivalent demonstrating Prisma + MariaDB row-level locking.
+ * Port of Laravel PlaceBid without Stripe, which BidPaymentService handles.
  *
- * This service intentionally omits Stripe (the PoC tests the locking contract,
- * not the payment flow). In the full migration Stripe is added back inside the
- * transaction after the lock is acquired, exactly as PlaceBid.php does.
- *
- * The critical invariant replicated from PlaceBid.php:
- *   SELECT ... FOR UPDATE on auction_items ensures only one bid writer holds
- *   the lock at a time. The second concurrent writer blocks until the first
- *   commits, then re-reads the already-updated state and must respect the new
- *   minimum bid amount.
+ * SELECT ... FOR UPDATE on the auction item lets one bid at a time through. A bid that
+ * waited reads the new highest bid and must beat it.
  */
 @Injectable()
 export class BidConcurrencyService {
@@ -31,108 +28,26 @@ export class BidConcurrencyService {
     @Optional() private readonly gateway?: BidGateway,
   ) {}
 
-  /**
-   * Place a bid inside a serializable transaction with FOR UPDATE.
-   *
-   * Prisma does not expose lockForUpdate() in its fluent API, so we use
-   * $queryRaw for the locking SELECT, then Prisma's typed API for writes.
-   * This is the same pattern as Eloquent's lockForUpdate() — both compile
-   * to "SELECT ... FOR UPDATE".
-   */
+  /** Throws BidRejected when the bid would be refused now. Takes no lock. */
+  async assertAcceptable(auctionItemId: number, amountCents: bigint): Promise<void> {
+    await this.check(this.prisma, auctionItemId, amountCents, false);
+  }
+
   async placeBid(params: {
     auctionItemId: number;
     bidderId: number;
     amountCents: bigint;
     ipAddress?: string;
+    authorization?: { paymentIntentId: string; expiresAt: Date };
   }): Promise<{ bidId: bigint; amountCents: bigint; status: string }> {
-    const { auctionItemId, bidderId, amountCents, ipAddress } = params;
+    const { auctionItemId, bidderId, amountCents, ipAddress, authorization } = params;
 
     try {
      const { announce, ...placed } = await this.prisma.$transaction(
       async (tx) => {
-        // NOTE: all reads and writes in this function use the same `tx` client —
-        // the FOR UPDATE lock is only effective when every operation is on the
-        // same transaction connection (Prisma Interactive Transactions guarantee this).
-        // ── Step 1: acquire exclusive row lock ──────────────────────────
-        // Equivalent to: AuctionItem::lockForUpdate()->findOrFail($item->id)
-        // Join auctions to check ends_at — mirrors isOpenForBidding() in AuctionItem.php:
-        //   "status must be 'open' AND auction.ends_at must be in the future"
-        // Also join art_lots for starting_bid_cents — it does NOT live on auction_items.
-        // auction_ended: 1 if NOW() >= ends_at (server-side comparison avoids
-        // timezone mismatch between application and DB server clocks)
-        const rows = await tx.$queryRaw<
-          Array<{
-            id: number;
-            status: string;
-            bid_increment_cents: bigint | null;
-            auction_ended: number;
-            starting_bid_cents: bigint | null;
-            ruleset_increment: bigint | null;
-            currency: string;
-          }>
-        >`
-          SELECT
-            ai.id,
-            ai.status,
-            ai.bid_increment_cents,
-            (UTC_TIMESTAMP() >= a.ends_at) AS auction_ended,
-            al.starting_bid_cents,
-            a.currency,
-            ar.default_bid_increment_cents AS ruleset_increment
-          FROM auction_items ai
-          JOIN auctions a ON a.id = ai.auction_id
-          LEFT JOIN art_lots al ON al.id = ai.art_lot_id
-          LEFT JOIN auction_rulesets ar ON ar.id = a.ruleset_id
-          WHERE ai.id = ${auctionItemId}
-          FOR UPDATE
-        `;
+        const { item, currentBest } = await this.check(tx, auctionItemId, amountCents, true);
 
-        if (rows.length === 0) {
-          throw new BidRejected(`Auction item ${auctionItemId} not found`);
-        }
-
-        const item = rows[0];
-
-        // Server-authoritative check — matches isOpenForBidding() exactly
-        if (item.status !== 'open') {
-          throw new BidRejected(
-            `Lot ${auctionItemId} is not open for bidding (status: ${item.status})`,
-          );
-        }
-        // auction_ended is computed server-side (NOW() >= ends_at) to avoid
-        // timezone skew between the Node.js process and the MariaDB server clock.
-        if (item.auction_ended) {
-          throw new BidRejected(`Lot ${auctionItemId} auction has ended`);
-        }
-
-        // ── Step 2: compute minimum bid — mirrors nextBidCents() ─────────
-        // increment priority: auction_items.bid_increment_cents
-        //   → auction_rulesets.default_bid_increment_cents → 1000
-        const increment =
-          item.bid_increment_cents ?? item.ruleset_increment ?? BigInt(1000);
-
-        const currentBestRows = await tx.$queryRaw<
-          Array<{ max_amount: bigint | null }>
-        >`
-          SELECT MAX(amount_cents) AS max_amount
-          FROM bids
-          WHERE auction_item_id = ${auctionItemId}
-          AND status = 'accepted'
-        `;
-
-        const currentBest = currentBestRows[0]?.max_amount ?? null;
-        const minimum =
-          currentBest !== null
-            ? currentBest + increment
-            : (item.starting_bid_cents ?? BigInt(0));
-
-        if (amountCents < minimum) {
-          throw new BidRejected(
-            `Bid of ${amountCents} cents is below the minimum of ${minimum} cents`,
-          );
-        }
-
-        // ── Step 3: outbid the previous leader ───────────────────────────
+        // ── Outbid the previous leader ───────────────────────────
         // Only call updateMany when there IS a current leader — avoids acquiring a
         // next-key/supremum lock on an empty bids range, which would deadlock
         // concurrent transactions on different auction items.
@@ -149,7 +64,8 @@ export class BidConcurrencyService {
           });
         }
 
-        // ── Step 4: insert new accepted bid ──────────────────────────────
+        // ── Insert the new accepted bid ──────────────────────────────
+        const now = new Date();
         const bid = await tx.bid.create({
           data: {
             auction_item_id: auctionItemId,
@@ -157,7 +73,22 @@ export class BidConcurrencyService {
             amount_cents: amountCents,
             status: 'accepted',
             ip_address: ipAddress ?? null,
+            created_at: now,
+            updated_at: now,
+            ...(authorization && {
+              stripe_payment_intent_id: authorization.paymentIntentId,
+              authorization_expires_at: authorization.expiresAt,
+              payment_status: 'authorized' as const,
+            }),
           },
+        });
+        await appendDomainEvent(tx, {
+          aggregateType: 'AuctionItem', aggregateId: BigInt(auctionItemId), eventType: 'bid.placed',
+          payload: {
+            bid_id: Number(bid.id), bidder_id: bidderId, amount_cents: Number(amountCents),
+            bid_type: bid.bid_type ?? 'live', auction_id: Number(item.auction_id),
+          },
+          idempotencyKey: `bid.placed:${bid.id}`,
         });
 
         this.logger.log(
@@ -172,10 +103,8 @@ export class BidConcurrencyService {
         };
       },
       {
-        // RepeatableRead is sufficient for SELECT ... FOR UPDATE locking in MariaDB InnoDB.
-        // SERIALIZABLE would also work but causes unnecessary cross-row deadlocks when
-        // two transactions touch different auction_items rows simultaneously.
-        isolationLevel: 'RepeatableRead',
+        // A bid that waited for the lock must read what the previous one committed.
+        isolationLevel: 'ReadCommitted',
         timeout: 10_000,
       },
     );
@@ -214,5 +143,38 @@ export class BidConcurrencyService {
       }
       throw err;
     }
+  }
+
+  /** The rules of a bid. With `lock` the auction item stays locked until the transaction ends. */
+  private async check(db: Db, auctionItemId: number, amountCents: bigint, lock: boolean) {
+    // The database compares the time, so a different clock on this server does not matter.
+    const rows = await db.$queryRawUnsafe<Array<{
+      status: string; auction_status: string; auction_id: bigint; auction_ended: number; currency: string;
+      bid_increment_cents: bigint | null; ruleset_increment: bigint | null; starting_bid_cents: bigint | null;
+    }>>(
+      `SELECT ai.status, ai.bid_increment_cents, a.id AS auction_id, a.status AS auction_status, a.currency,
+              (UTC_TIMESTAMP() >= a.ends_at) AS auction_ended, al.starting_bid_cents,
+              ar.default_bid_increment_cents AS ruleset_increment
+       FROM auction_items ai
+       JOIN auctions a ON a.id = ai.auction_id
+       LEFT JOIN art_lots al ON al.id = ai.art_lot_id
+       LEFT JOIN auction_rulesets ar ON ar.id = a.ruleset_id
+       WHERE ai.id = ? ${lock ? 'FOR UPDATE' : ''}`,
+      auctionItemId,
+    );
+    if (rows.length === 0) throw new BidRejected(`Auction item ${auctionItemId} not found`);
+    const item = rows[0];
+
+    if (item.auction_status !== 'live') throw new BidRejected('The auction is not live');
+    if (item.status !== 'open') throw new BidRejected(`Lot ${auctionItemId} is not open for bidding (status: ${item.status})`);
+    if (item.auction_ended) throw new BidRejected(`Lot ${auctionItemId} auction has ended`);
+
+    const [{ max_amount: currentBest }] = await db.$queryRaw<[{ max_amount: bigint | null }]>`
+      SELECT MAX(amount_cents) AS max_amount FROM bids WHERE auction_item_id = ${auctionItemId} AND status = 'accepted'`;
+    const increment = item.bid_increment_cents ?? item.ruleset_increment ?? 1000n;
+    const minimum   = currentBest !== null ? currentBest + increment : (item.starting_bid_cents ?? 0n);
+    if (amountCents < minimum) throw new BidRejected(`Bid of ${amountCents} cents is below the minimum of ${minimum} cents`);
+
+    return { item, currentBest };
   }
 }

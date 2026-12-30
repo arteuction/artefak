@@ -100,32 +100,6 @@ export class AuctionService {
     });
   }
 
-  async reAuthorizeItem(itemId: number) {
-    const item = await this.prisma.auctionItem.findFirst({ where: { id: BigInt(itemId) } });
-    if (!item) throw new NotFoundException(`Auction item ${itemId} not found`);
-    return { id: itemId, payment_re_authorized: true };
-  }
-
-  async shipItem(itemId: number) {
-    const item = await this.prisma.auctionItem.findFirst({ where: { id: BigInt(itemId) } });
-    if (!item) throw new NotFoundException(`Auction item ${itemId} not found`);
-    return this.prisma.auctionItem.update({
-      where: { id: item.id },
-      data: { fulfillment_status: 'shipped' as any },
-      select: { id: true, fulfillment_status: true, updated_at: true },
-    });
-  }
-
-  async confirmDelivery(itemId: number) {
-    const item = await this.prisma.auctionItem.findFirst({ where: { id: BigInt(itemId) } });
-    if (!item) throw new NotFoundException(`Auction item ${itemId} not found`);
-    return this.prisma.auctionItem.update({
-      where: { id: item.id },
-      data: { fulfillment_status: 'delivered' as any },
-      select: { id: true, fulfillment_status: true, updated_at: true },
-    });
-  }
-
   /**
    * Creates a Stripe checkout session for an auction winner to pay.
    * Only the winner of the item may call this; the item must be in 'won' status.

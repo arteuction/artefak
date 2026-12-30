@@ -12,7 +12,7 @@
  * AC6  GET  /auctions/:a/items/:i         — show item
  * AC7  GET  /health                       — health
  * AC8  GET  /auctions/:a/items/:i/bids    — bid history
- * AC9  POST /auctions/:a/items/:i/max-bid — 200 inline stub (auth)
+ * AC9  POST /auctions/:a/items/:i/max-bid — 501 (auth)
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
@@ -180,17 +180,14 @@ describe('Phase 0.3C — Auction controller', () => {
     expect(body).toHaveProperty('timestamp');
   });
 
-  // ── AC9: max-bid (inline stub) ────────────────────────────────────────────
+  // ── AC9: max-bid ────────────────────────────────────────────
 
-  it('AC9: POST /auctions/:a/items/:i/max-bid returns 200 (inline stub)', async () => {
+  it('AC9: POST /auctions/:a/items/:i/max-bid is refused with 501', async () => {
     const res = await app.inject({
       method: 'POST', url: '/api/v1/auctions/1/items/1/max-bid',
       headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' },
       payload: JSON.stringify({ max_amount_cents: 200000 }),
     });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.status).toBe('max_bid_placed');
-    expect(body.proxy_active).toBe(true);
+    expect(res.statusCode).toBe(501);
   });
 });

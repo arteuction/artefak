@@ -168,7 +168,16 @@ export class WebhookHandlerService {
       where:  { stripe_payment_intent_id: piId, status: 'won' },
       select: { auction_item_id: true },
     });
-    if (!bid) return;
+    if (!bid) {
+      // Stripe can be faster than our own update of the bid: fail, so that Stripe sends the event again.
+      const { bid_id: bidId, re_authorization: renewed } = event.data.object.metadata ?? {};
+      if (renewed !== 'true' || !/^\d+$/.test(bidId ?? '')) return;
+      const pending = await this.prisma.bid.findFirst({
+        where: { id: BigInt(bidId), status: 'won', payment_status: 'authorization_expired' }, select: { id: true },
+      });
+      if (pending) throw new Error(`Bid ${bidId} is not updated with ${piId} yet`);
+      return;
+    }
 
     const item = await this.prisma.auctionItem.findUnique({
       where:  { id: bid.auction_item_id },

@@ -28,7 +28,7 @@ const FORBIDDEN_WRITES = [
   'POST artworks', 'PATCH artworks/{artwork}', 'POST artworks/{artwork}/submit', 'POST artworks/{artwork}/evidence',
   'POST artworks/{artwork}/sdg-claims', 'POST artworks/{artwork}/revisions', 'POST artworks/{artwork}/images/presign',
   'PATCH artworks/{artwork}/rights', 'GET artworks/{artwork}', 'GET evidence', 'GET api-clients', 'GET domain-events',
-  'POST art-lots', 'POST consignments',
+  'POST art-lots', 'POST consignments', 'POST auction-items/1/ship', 'POST auction-items/1/confirm-delivery',
   'POST sell-now-offers/1/confirm-delivery', 'POST sell-now-offers/1/close',
   'POST admin/settlement-lines/1/disburse', 'POST ops/transfer-outbox/1/retry',
 ];

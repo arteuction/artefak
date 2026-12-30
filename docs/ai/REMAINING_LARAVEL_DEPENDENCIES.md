@@ -178,6 +178,9 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | L9 | `GET /art-lots/{artLot}` shows the secret reserve price to everybody, also without a login | Hidden in NestJS |
 | L10 | Anybody signed in can consign or put up for sale somebody else's artwork, create a lot from any active consignment, and approve a consignment that has no gallery | Checked in NestJS |
 | L11 | `GET /art-lots/{artLot}/bids` reads a `currency` column that `bids` does not have, so it fails when the lot has an auction item | Fixed in NestJS |
+| L12 | `PlaceBid` and `ReAuthorizeBid` accept a payment that still waits for the bank's confirmation (`requires_action`) as authorized, so a bid can win without reserved money | NestJS accepts only `requires_capture` |
+| L13 | A maximum bid is stored, but nothing bids for the user. The ruleset switches for it are ignored, and raising it a second time fails on a unique key | NestJS answers 501 until automatic bidding exists |
+| L14 | A won item can never be shipped: `ShipAuctionItem` needs a delivery record, which only `FulfillAuctionItem::createRecord` creates, and nothing calls it. After it, the status would be `preparing`, while `ShipAuctionItem` needs `paid` | NestJS has `POST /auction-items/{item}/shipping-address` for the winner |
 
 **Open, in NestJS:**
 
@@ -260,17 +263,22 @@ Open:
 
 Both applications have the same routes: of the 248 in Laravel, NestJS lacks only `/login`, `/logout` and `/register`, which moved under `/auth`. But a route in NestJS may return a fixed answer without reading or writing anything. Such a route must be implemented, or answer 501, before it gets traffic.
 
-Implemented on this date: lots (create, change, lifecycle, bids), consignments, disputes, offers on the seller's lots, and the watchlist, which now uses the same rows as Laravel.
+Implemented on this date: lots (create, change, lifecycle, bids), consignments, disputes, offers on the seller's lots, paid bids, renewing an expired authorization, shipping and delivery of auction items, and the watchlist, which now uses the same rows as Laravel.
 
 Still a fixed answer:
 
 | Area | Routes |
 |---|---|
 | Admin | Users, settlement lines and transfer outbox lists; evidence, API clients, partner onboarding and domain events |
-| Auctions | Placing a maximum bid, `re-authorize`. Shipping and delivery write a status without checks |
 | Library | Categories, authors, files, reviews, purchase, granting and revoking access |
 | Artworks and lots | Provenance graph of a lot, Linked Art, EDM, IIIF, QR codes |
 | Privacy | Data export and erasure requests under `/me` |
 | Impact | Evidence of an impact project, recording an SDG claim |
 
-A maximum bid is the most dangerous one: the bidder is told that it was placed, and it was not.
+### Bids and payment
+
+Until now a bid in NestJS reserved no money, so a won auction could not be paid. A bid now needs `payment_method_id`, as in Laravel, and is stored only with an authorized card payment. Before auctions can run:
+
+- **The frontend must collect the card.** `AuctionRoomPage.tsx` sends only the amount, which both applications refuse.
+- **3-D Secure is not supported.** Many European cards ask the buyer to confirm. Such a bid is refused with 402 in NestJS. Laravel accepts it without the money being reserved (L12).
+- **Nothing was tried with the real Stripe.** The tests fake its API.
