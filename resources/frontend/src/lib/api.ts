@@ -186,6 +186,12 @@ export type AuctionItem = {
     artwork: { id: number; title: string; slug: string; medium: string | null; image_derivatives: ArtworkImageDerivatives | null };
 };
 
+/** Whether bidders may, or must, give a maximum up to which the API bids for them. */
+export type AutomaticBidding = 'disabled' | 'enabled' | 'required';
+
+/** A lot on which the signed-in user has bid. `maximum_cents` is set while we bid for them. */
+export type MyLot = { auction_item_id: number; leading: boolean; amount_cents: number; maximum_cents: number | null };
+
 /** A lot of an auction that the signed-in user has won. */
 export type WonLot = {
     id: number;

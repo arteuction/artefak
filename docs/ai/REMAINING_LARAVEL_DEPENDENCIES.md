@@ -23,7 +23,6 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 
 | Area | State |
 |---|---|
-| Maximum bid | 501 until automatic bidding exists (L13) |
 | `GET /artworks/{artwork}/iiif/info.json` | 501. It describes an image server, which neither application has |
 | Confirming a sell-now payment by hand | 501 on purpose: only Stripe confirms payments |
 
@@ -174,7 +173,7 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | L10 | Access rules for lots and consignments | Fixed in NestJS |
 | L11 | `GET /art-lots/{artLot}/bids` reads a `currency` column that `bids` does not have, so it fails when the lot has an auction item | Fixed in NestJS |
 | L12 | Payment status check for bids | NestJS accepts only `requires_capture` |
-| L13 | A maximum bid is stored, but nothing bids for the user. The ruleset switches for it are ignored, and raising it a second time fails on a unique key | NestJS answers 501 until automatic bidding exists |
+| L13 | A maximum bid is stored, but nothing bids for the user. The ruleset switches for it are ignored, and raising it a second time fails on a unique key | NestJS bids for the user (Section K). Off unless an admin turns it on |
 | L14 | A won item can never be shipped: `ShipAuctionItem` needs a delivery record, which only `FulfillAuctionItem::createRecord` creates, and nothing calls it. After it, the status would be `preparing`, while `ShipAuctionItem` needs `paid` | NestJS has `POST /auction-items/{item}/shipping-address` for the winner |
 | L15 | Access rule and logging for role changes | Fixed in NestJS |
 | L16 | The ruleset form accepts `highest_wins`, `reject_tie`, `auto_increment` and `cap`, which the columns do not have, and refuses the values that they do have | NestJS accepts the values of the columns |
@@ -287,7 +286,7 @@ Then privacy, impact, museum formats and ArtMetro:
 
 Public image addresses need `AWS_URL` and the WebP copies. Only Laravel makes the copies so far, so an image that was approved in NestJS does not appear in these documents yet. The bucket must not allow public reads of `quarantine/`.
 
-Three routes answer 501 instead of a made-up success: a maximum bid, confirming a payment by hand, and the IIIF image service. A search for methods that touch neither the database nor another service found no other fixed answers.
+Two routes answer 501 instead of a made-up success: confirming a payment by hand, and the IIIF image service. A search for methods that touch neither the database nor another service found no other fixed answers.
 
 ### Bids and payment
 
@@ -301,6 +300,19 @@ Until now a bid in NestJS reserved no money, so a won auction could not be paid.
 Winners have a page (`/wins`): the lots they won, a new confirmation when the bank has released the money, the delivery address, and the tracking number. Whoever wins still pays only when L4 is decided.
 
 ---
+
+### Automatic bids up to a maximum
+
+`POST /auctions/{auction}/items/{item}/max-bid` bids for the user, only as much as it takes to lead. The website offers it in the auction room.
+
+- **It is off by default.** An admin turns it on in the ruleset of the auction: `proxy_bid_enabled` and `max_bid_policy`. With `required` nobody can bid a single amount. It stays off with the tie policy `admin_decides`, because a program cannot apply that.
+- **The card reserves the whole maximum once.** The payment moves from bid to bid while the bidder leads. The winner pays only the price of the lot: `SettleAuctionService` takes that part, and Stripe releases the rest.
+- **Only NestJS may close and settle such an auction.** Do not take these payments by hand in Stripe or with Laravel: that would take the whole maximum.
+- Of equal maximums the first one leads. With `last_wins` the last one does.
+- If the maximum allows it, the bid goes to the reserve price at once. Otherwise the lot could stay unsold although somebody offered enough.
+- A bidder can raise a maximum, but not lower or withdraw it.
+- If the reservation expires after 7 days, the maximum stays valid. The winner then confirms the payment again, as for a single bid.
+- Tests play random auctions on MariaDB and check that the highest limit always leads, for at most one step more than the best limit of the others. Stripe is faked.
 
 ## Section L: The website on NestJS (2026-12-30)
 

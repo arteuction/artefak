@@ -142,4 +142,20 @@ describe('Phase 0.3U â€” BidController', () => {
       expect(res.statusCode).toBe(400);
       expect(mockBidService.placeBid).not.toHaveBeenCalled();
     });
+
+  it('BID8: a maximum is sent as an automatic bid, and may be beaten at once', async () => {
+    const send = (payload: object, token = buyerToken) => (app as NestFastifyApplication).inject({
+      method: 'POST', url: '/api/v1/auctions/1/items/2/max-bid', headers: { authorization: `Bearer ${token}` }, payload,
+    });
+    mockBidService.placeBid.mockResolvedValueOnce({ bidId: 99n, amountCents: 9000n, status: 'outbid' });
+    const res = await send({ ceiling_cents: 9000, payment_method_id: 'pm_1' });
+    expect([res.statusCode, res.json()]).toEqual([201, { bid_id: '99', amount_cents: '9000', status: 'outbid', ceiling_cents: '9000' }]);
+    expect(mockBidService.placeBid).toHaveBeenLastCalledWith(expect.objectContaining({ auctionItemId: 2, bidderId: 42, amountCents: 9000, automatic: true }));
+
+    mockBidService.placeBid.mockRejectedValueOnce(new BidRejected('This auction has no automatic bids.'));
+    expect((await send({ ceiling_cents: 9000, payment_method_id: 'pm_1' })).statusCode).toBe(422);
+    for (const payload of [{ amount_cents: 9000, payment_method_id: 'pm_1' }, { ceiling_cents: 1.5, payment_method_id: 'pm_1' }, { ceiling_cents: 9000 }])
+      expect((await send(payload)).statusCode).toBe(400);
+    expect((await send({ ceiling_cents: 9000, payment_method_id: 'pm_1' }, 'x')).statusCode).toBe(401);
+  });
 });

@@ -121,15 +121,15 @@ export class StripeService {
     );
   }
 
-  /** Reverses (part of) a prior transfer to a connected account. Idempotent on the supplied key. */
   /**
-   * Captures an authorized PaymentIntent. One that Stripe reports as already captured counts as
+   * Takes `amountCents` of a reserved payment. Stripe releases the rest, which exists after automatic bids: they
+   * reserve the maximum of the bidder. One that Stripe reports as already captured counts as
    * success. Throws when it was not captured, and when Stripe is not configured.
    */
-  async capturePaymentIntent(paymentIntentId: string): Promise<{ amount_received: number }> {
+  async capturePaymentIntent(paymentIntentId: string, amountCents: number): Promise<{ amount_received: number }> {
     if (!this.stripe) throw new Error('Stripe is not configured: cannot capture a payment');
     try {
-      const pi = await this.stripe.paymentIntents.capture(paymentIntentId);
+      const pi = await this.stripe.paymentIntents.capture(paymentIntentId, { amount_to_capture: amountCents });
       return { amount_received: pi.amount_received };
     } catch (err: any) {
       if (err?.code !== 'payment_intent_unexpected_state') throw err;
@@ -210,6 +210,7 @@ export class StripeService {
     }
   }
 
+  /** Reverses (part of) a prior transfer to a connected account. Idempotent on the supplied key. */
   async createTransferReversal(params: {
     transfer_id: string;
     amount_cents: number;

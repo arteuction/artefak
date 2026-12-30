@@ -32,10 +32,11 @@ export class BidPaymentService {
     private readonly bids: BidConcurrencyService,
   ) {}
 
+  /** With `automatic` the amount is a maximum. The card reserves all of it, and only the price of the lot is taken later. */
   async placeBid(params: {
-    auction: string; auctionItemId: number; bidderId: number; amountCents: number; payment: CardPayment; ipAddress?: string;
+    auction: string; auctionItemId: number; bidderId: number; amountCents: number; payment: CardPayment; automatic?: boolean; ipAddress?: string;
   }) {
-    const { auctionItemId, bidderId } = params;
+    const { auctionItemId, bidderId, automatic = false } = params;
     const auction = /^\d+$/.test(params.auction) ? { id: BigInt(params.auction) } : { slug: params.auction };
     const item = await this.prisma.auctionItem.findFirst({
       where: { id: BigInt(auctionItemId), auction }, select: { auction_id: true, auction: { select: { currency: true } } },
@@ -45,16 +46,18 @@ export class BidPaymentService {
     // Refuse a hopeless bid before touching the card. The same rules are checked again under the lock.
     // A confirmed payment has reserved the money already, so its refusal must come later and release it.
     const amountCents = BigInt(params.amountCents);
-    if ('paymentMethodId' in params.payment) await this.bids.assertAcceptable(auctionItemId, amountCents);
+    if ('paymentMethodId' in params.payment) await this.bids.assertAcceptable({ auctionItemId, bidderId, amountCents, automatic });
 
     const { id: paymentIntentId, expiresAt } = await this.authorize(params.amountCents, item.auction.currency, params.payment, {
-      auction_item_id: String(auctionItemId), auction_id: String(item.auction_id), bidder_id: String(bidderId),
+      auction_item_id: String(auctionItemId), auction_id: String(item.auction_id), bidder_id: String(bidderId), ...(automatic && { maximum: 'true' }),
     });
     try {
-      return await this.bids.placeBid({
-        auctionItemId, bidderId, amountCents, ipAddress: params.ipAddress,
+      const { replacedPayment, ...placed } = await this.bids.placeBid({
+        auctionItemId, bidderId, amountCents, automatic, ipAddress: params.ipAddress,
         authorization: { paymentIntentId, expiresAt },
       });
+      if (replacedPayment) await this.release(replacedPayment);
+      return placed;
     } catch (err) {
       const placed = await this.releaseUnlessUsed(paymentIntentId);
       if (placed) return { bidId: placed.id, amountCents: placed.amount_cents, status: placed.status };

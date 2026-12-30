@@ -11,7 +11,7 @@ import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthContext } from '@/context/AuthContext';
-import type { AuctionItem } from '@/lib/api';
+import type { AuctionItem, MyLot } from '@/lib/api';
 import type { AuthUser } from '@/lib/auth';
 import type { RealtimeStatus } from '@/lib/echo';
 import AuctionRoomPage from './AuctionRoomPage';
@@ -143,8 +143,14 @@ function makeAuction(overrides: Record<string, unknown> = {}) {
     };
 }
 
-async function renderAndConnect(user: AuthUser | null = BUYER) {
-    mockGet.mockResolvedValue({ data: makeAuction() });
+/** What the API answers from now on. */
+function serve(auction = makeAuction(), mine: MyLot[] = []) {
+    mockGet.mockImplementation(async (url: string) => ({ data: url.endsWith('/my-bids') ? { data: mine } : auction }));
+}
+const my = (lot: number, leading: boolean, amount_cents: number, maximum_cents: number | null = null): MyLot => ({ auction_item_id: lot, leading, amount_cents, maximum_cents });
+
+async function renderAndConnect(user: AuthUser | null = BUYER, ...answers: Parameters<typeof serve>) {
+    serve(...answers);
     const view = render(<Wrapper user={user}><AuctionRoomPage /></Wrapper>);
     // Wait for data to load — use heading role to avoid matching breadcrumb text too
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Spring Auction 2026' })).toBeInTheDocument());
@@ -367,6 +373,7 @@ describe('AuctionRoomPage — lot:closed', () => {
     it('tells the winner, and only the winner', async () => {
         mockPost.mockResolvedValue({ data: { bid_id: '500', amount_cents: '6000', status: 'accepted' } });
         await renderAndConnect();
+        serve(makeAuction(), [my(101, true, 6_000)]);
         submitBid('60.00');
         await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
         emitClosed(102, 11_000);
@@ -377,7 +384,7 @@ describe('AuctionRoomPage — lot:closed', () => {
 
     it('prefers the final status reported by the API', async () => {
         await renderAndConnect();
-        mockGet.mockResolvedValue({ data: makeAuction({ items: [{ ...LOT_1, status: 'reserve_not_met' }, LOT_2] }) });
+        serve(makeAuction({ items: [{ ...LOT_1, status: 'reserve_not_met' }, LOT_2] }));
         emitClosed(101, null);
         await waitFor(() => expect(screen.getByText('Reserve not met')).toBeInTheDocument());
         expect(screen.getAllByTestId('bid-submit')).toHaveLength(1);
@@ -388,19 +395,26 @@ describe('AuctionRoomPage — outbid', () => {
     it('shows the banner only on the lot where our accepted bid was beaten', async () => {
         mockPost.mockResolvedValue({ data: { bid_id: '1', amount_cents: '6000', status: 'accepted' } });
         await renderAndConnect();
+        serve(makeAuction(), [my(101, true, 6_000)]);
         submitBid('60.00');
         await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
 
         emitBid(101, 6_000, 1); // broadcast of our own bid
         expect(screen.queryByTestId('outbid-banner')).not.toBeInTheDocument();
 
+        serve(makeAuction(), [my(101, false, 6_000)]);
         emitBid(101, 7_000, 2);
         await waitFor(() => expect(screen.getAllByTestId('outbid-banner')).toHaveLength(1));
     });
 
+    it('says it also after the page is loaded again', async () => {
+        await renderAndConnect(BUYER, makeAuction(), [my(102, false, 9_000)]);
+        expect(await screen.findByTestId('outbid-banner')).toHaveTextContent('New leading bid: €100.00');
+    });
+
     it('does not report outbid when our own higher bid is broadcast before its HTTP response', async () => {
         mockPost.mockResolvedValueOnce({ data: { bid_id: '1', amount_cents: '6000', status: 'accepted' } });
-        await renderAndConnect();
+        await renderAndConnect(BUYER, makeAuction(), [my(101, false, 6_000)]);
         submitBid('60.00');
         await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
 
@@ -408,6 +422,7 @@ describe('AuctionRoomPage — outbid', () => {
         mockPost.mockReturnValueOnce(new Promise(r => { resolvePost = r; }));
         submitBid('80.00');
         emitBid(101, 8_000, 2);
+        serve(makeAuction(), [my(101, true, 8_000)]);
         await act(async () => resolvePost({ data: { bid_id: '2', amount_cents: '8000', status: 'accepted' } }));
 
         await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toHaveTextContent('€80.00'));
@@ -422,6 +437,40 @@ describe('AuctionRoomPage — outbid', () => {
     });
 });
 
+describe('AuctionRoomPage — automatic bids', () => {
+    const automatic = makeAuction({ automatic_bidding: 'enabled' });
+    const giveMaximum = (value: string) => {
+        fireEvent.click(screen.getAllByRole('checkbox', { name: /my maximum/ })[0]);
+        submitBid(value);
+    };
+
+    it('sends the maximum, and then tells the bidder that we bid for them', async () => {
+        mockPost.mockResolvedValue({ data: { bid_id: '1', amount_cents: '5000', status: 'accepted', ceiling_cents: '20000' } });
+        await renderAndConnect(BUYER, automatic);
+        expect(screen.getByText(/it reserves the whole maximum/)).toBeInTheDocument();
+        serve(automatic, [my(101, true, 5_000, 20_000)]);
+        giveMaximum('200.00');
+        expect(await screen.findByText('You lead. We bid for you up to €200.00.')).toBeInTheDocument();
+        expect(mockPost).toHaveBeenCalledWith('/auctions/7/items/101/max-bid', { ceiling_cents: 20_000, payment_method_id: 'pm_1' });
+
+        // Somebody bids 70, and our automatic bid answers with 80. We still lead.
+        serve(makeAuction({ automatic_bidding: 'enabled', items: [{ ...LOT_1, current_bid_cents: 8_000, next_bid_cents: 9_000 }, LOT_2] }), [my(101, true, 8_000, 20_000)]);
+        emitBid(101, 7_000, 2); emitBid(101, 8_000, 3);
+        await waitFor(() => expect(screen.getAllByText('€80.00').length).toBeGreaterThan(1));
+        expect(screen.queryByTestId('outbid-banner')).not.toBeInTheDocument();
+    });
+
+    it('explains a bid that a maximum of somebody else has beaten at once', async () => {
+        mockPost.mockResolvedValue({ data: { bid_id: '1', amount_cents: '6000', status: 'outbid' } });
+        await renderAndConnect(BUYER, automatic);
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('Somebody else has a maximum that is at least as high.'));
+        serve(automatic, [my(101, false, 6_000)]);
+        emitBid(101, 6_000, 2);
+        await waitFor(() => expect(screen.getByTestId('outbid-banner')).toHaveTextContent('€60.00. Somebody else offered the same amount before you.'));
+    });
+});
+
 // ── 4. Race conditions ────────────────────────────────────────────────────────
 
 describe('AuctionRoomPage — race conditions', () => {
@@ -431,6 +480,7 @@ describe('AuctionRoomPage — race conditions', () => {
         await renderAndConnect();
 
         submitBid('60.00');
+        serve(makeAuction(), [my(101, false, 6_000)]);
         emitBid(101, 7_000, 888);
         await act(async () => resolvePost({ data: { bid_id: '501', amount_cents: '6000', status: 'accepted' } }));
 
@@ -442,7 +492,7 @@ describe('AuctionRoomPage — race conditions', () => {
 
 describe('AuctionRoomPage — connection lifecycle', () => {
     it('shows "Connecting…" initially', async () => {
-        mockGet.mockResolvedValue({ data: makeAuction() });
+        serve();
         render(<Wrapper><AuctionRoomPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Spring Auction 2026' }));
         expect(screen.getByText('Connecting…')).toBeInTheDocument();
@@ -460,7 +510,7 @@ describe('AuctionRoomPage — connection lifecycle', () => {
     it('re-reads the auction after a reconnect to recover missed events', async () => {
         await renderAndConnect();
         setStatus('disconnected');
-        mockGet.mockResolvedValue({ data: makeAuction({ items: [{ ...LOT_1, current_bid_cents: 9_000 }, LOT_2] }) });
+        serve(makeAuction({ items: [{ ...LOT_1, current_bid_cents: 9_000 }, LOT_2] }));
         setStatus('connected');
         await waitFor(() => expect(screen.getByText('€90.00')).toBeInTheDocument());
         expect(screen.getByText('Connected')).toBeInTheDocument();

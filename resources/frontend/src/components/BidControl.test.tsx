@@ -49,7 +49,7 @@ describe('BidControl — successful submission', () => {
     it('calls onBid with the correct cents value', async () => {
         const { onBid } = renderControl();
         typeAndSubmit('100.00');
-        await waitFor(() => expect(onBid).toHaveBeenCalledWith(10_000));
+        await waitFor(() => expect(onBid).toHaveBeenCalledWith(10_000, false));
     });
 
     it('shows the confirmed banner immediately after HTTP success (not waiting for Reverb)', async () => {
@@ -254,5 +254,45 @@ describe('BidControl — network error', () => {
         renderControl({ onBid: vi.fn().mockRejectedValue(new Error('Network error')) });
         typeAndSubmit('100.00');
         await waitFor(() => expect(screen.getByTestId('rejected-banner')).toBeInTheDocument());
+    });
+});
+
+// ── Automatic bids ───────────────────────────────────────────────────────────
+
+describe('BidControl — a maximum', () => {
+    const inputName = () => screen.getByTestId('bid-input').getAttribute('aria-label');
+
+    it('is offered only when the auction allows it', () => {
+        renderControl();
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+
+    it('is sent when the bidder chooses it', async () => {
+        const { onBid } = renderControl({ automaticBidding: 'enabled' });
+        onBid.mockImplementation(() => accepted()); // the price is lower than the maximum
+        expect(inputName()).toMatch(/^Bid amount/);
+        fireEvent.click(screen.getByRole('checkbox', { name: /my maximum/ }));
+        expect(inputName()).toMatch(/^Your maximum/);
+        typeAndSubmit('500.00');
+        await waitFor(() => expect(onBid).toHaveBeenCalledWith(50_000, true));
+        expect(await screen.findByTestId('confirmed-banner')).toHaveTextContent('Bid confirmed — €100.00, your maximum is €500.00');
+    });
+
+    it('is the only way when the auction requires it', async () => {
+        const { onBid } = renderControl({ automaticBidding: 'required' });
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+        typeAndSubmit('100.00');
+        await waitFor(() => expect(onBid).toHaveBeenCalledWith(10_000, true));
+    });
+
+    it('can only be raised while the bidder leads', async () => {
+        const { onBid } = renderControl({ automaticBidding: 'enabled', maximumCents: 50_000 });
+        expect(screen.getByText('You lead. We bid for you up to €500.00.')).toBeInTheDocument();
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+        typeAndSubmit('500.00');
+        expect(screen.getByTestId('rejected-banner')).toHaveTextContent('The new maximum must be at least €500.01');
+        expect(onBid).not.toHaveBeenCalled();
+        typeAndSubmit('600.00');
+        await waitFor(() => expect(onBid).toHaveBeenCalledWith(60_000, true));
     });
 });

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { AutomaticBidding } from '@/lib/api';
 import { toCents } from '@/lib/money';
 
 // ── Public types ─────────────────────────────────────────────────────────────
@@ -11,6 +12,8 @@ export type OutbidEvent = {
     auctionItemId: number;
     newLeadingBidCents: number;
     currency: string;
+    /** Somebody else offered the same amount, but earlier. */
+    tie?: boolean;
 };
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
@@ -20,7 +23,7 @@ export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 type BidState =
     | { kind: 'idle' }
     | { kind: 'submitting' }
-    | { kind: 'confirmed'; amountCents: number }
+    | { kind: 'confirmed'; amountCents: number; maximumCents: number | null }
     | { kind: 'rejected'; message: string };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -46,7 +49,10 @@ export type BidControlProps = {
      * Injected bid action — keeps HTTP concerns out of the component and
      * makes the submission path fully deterministic in tests.
      */
-    onBid: (amountCents: number) => Promise<BidResult>;
+    onBid: (amountCents: number, automatic: boolean) => Promise<BidResult>;
+    automaticBidding?: AutomaticBidding;
+    /** The active maximum of this bidder, who leads then. */
+    maximumCents?: number | null;
     /** When true the component renders but bidding is not possible (e.g. lot closed). */
     disabled?: boolean;
 };
@@ -59,10 +65,16 @@ export default function BidControl({
     connectionStatus,
     outbidEvent,
     onBid,
+    automaticBidding = 'disabled',
+    maximumCents = null,
     disabled = false,
 }: BidControlProps) {
     const [bidState, setBidState] = useState<BidState>({ kind: 'idle' });
     const [inputValue, setInputValue] = useState('');
+    const [wantsMaximum, setWantsMaximum] = useState(false);
+    const mustGiveMaximum = automaticBidding === 'required' || maximumCents !== null;
+    const automatic = mustGiveMaximum || (automaticBidding === 'enabled' && wantsMaximum);
+    const minCents = maximumCents !== null ? maximumCents + 1 : minBidCents;
 
     // Hard guard: prevents duplicate submissions regardless of React render timing.
     const submittingRef = useRef(false);
@@ -95,8 +107,9 @@ export default function BidControl({
         if (submittingRef.current || disabled) return;
 
         const rawCents = toCents(inputValue);
-        if (rawCents === null || rawCents < minBidCents) {
-            setBidState({ kind: 'rejected', message: `Minimum bid is ${formatCurrency(minBidCents, currency)}` });
+        if (rawCents === null || rawCents < minCents) {
+            const least = formatCurrency(minCents, currency);
+            setBidState({ kind: 'rejected', message: maximumCents !== null ? `The new maximum must be at least ${least}` : `Minimum bid is ${least}` });
             return;
         }
 
@@ -106,11 +119,11 @@ export default function BidControl({
         try {
             // HTTP response is authoritative. Confirmed = server accepted the bid.
             // We do NOT wait for a Reverb event to reflect success.
-            const result = await onBid(rawCents);
+            const result = await onBid(rawCents, automatic);
 
             if (result.status === 'accepted') {
                 setInputValue('');
-                setBidState({ kind: 'confirmed', amountCents: result.amountCents });
+                setBidState({ kind: 'confirmed', amountCents: result.amountCents, maximumCents: automatic ? rawCents : null });
             } else {
                 setBidState({ kind: 'rejected', message: result.message });
             }
@@ -127,7 +140,7 @@ export default function BidControl({
     // ── Derived flags ───────────────────────────────────────────────────────
     const isSubmitting = bidState.kind === 'submitting';
     const isDisabled   = disabled || isSubmitting;
-    const minEur       = formatCurrency(minBidCents, currency);
+    const minEur       = formatCurrency(minCents, currency);
 
     return (
         <div data-testid="bid-control">
@@ -185,6 +198,7 @@ export default function BidControl({
                 >
                     You've been outbid. New leading bid:{' '}
                     <strong>{formatCurrency(outbidEvent.newLeadingBidCents, outbidEvent.currency)}</strong>
+                    {outbidEvent.tie && '. Somebody else offered the same amount before you.'}
                 </div>
             )}
 
@@ -205,6 +219,7 @@ export default function BidControl({
                     }}
                 >
                     Bid confirmed — {formatCurrency(bidState.amountCents, currency)}
+                    {bidState.maximumCents !== null && `, your maximum is ${formatCurrency(bidState.maximumCents, currency)}`}
                 </div>
             )}
 
@@ -228,14 +243,18 @@ export default function BidControl({
                 </div>
             )}
 
+            {maximumCents !== null && (
+                <p className="mb-2 text-sm">You lead. We bid for you up to {formatCurrency(maximumCents, currency)}.</p>
+            )}
+
             {/* Bid input row */}
             {!disabled && (
                 <div style={{ display: 'flex', gap: '0.5rem' }}>
                     <input
                         type="number"
                         data-testid="bid-input"
-                        aria-label={`Bid amount in ${currency}, minimum ${minEur}`}
-                        min={(minBidCents / 100).toFixed(2)}
+                        aria-label={`${automatic ? 'Your maximum' : 'Bid amount'} in ${currency}, minimum ${minEur}`}
+                        min={(minCents / 100).toFixed(2)}
                         step="0.01"
                         placeholder={`Min ${minEur}`}
                         value={inputValue}
@@ -274,9 +293,18 @@ export default function BidControl({
                             cursor: isDisabled ? 'not-allowed' : 'pointer',
                         }}
                     >
-                        {isSubmitting ? '…' : 'Bid'}
+                        {isSubmitting ? '…' : maximumCents !== null ? 'Raise' : 'Bid'}
                     </button>
                 </div>
+            )}
+            {!disabled && automaticBidding === 'enabled' && !mustGiveMaximum && (
+                <label className="mt-2 flex items-start gap-2 text-xs text-[var(--color-text-muted)]">
+                    <input type="checkbox" checked={wantsMaximum} disabled={isSubmitting} onChange={(e) => setWantsMaximum(e.target.checked)} />
+                    This is my maximum. Bid for me, only as much as it takes to lead.
+                </label>
+            )}
+            {!disabled && automaticBidding === 'required' && maximumCents === null && (
+                <p className="mt-2 text-xs text-[var(--color-text-muted)]">Enter your maximum. We bid for you, only as much as it takes to lead.</p>
             )}
         </div>
     );
