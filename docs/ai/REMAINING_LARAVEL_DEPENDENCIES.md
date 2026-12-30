@@ -11,7 +11,7 @@ _Written 2026-11-03. Sections A to E were brought up to date on 2026-12-30, in t
 | Responsibility | Laravel implementation | Risk if missing |
 |---|---|---|
 | PDF generation | `barryvdh/laravel-dompdf` | Settlement statements. NestJS makes them with PDFKit now. The tax receipt of a donor is JSON in Laravel, not a PDF |
-| Admin UI | Filament 4.0 (8 resources) | **No decision made** — hard blocker for retirement |
+| Admin UI | Filament 4.0 (8 resources) | Every resource has a page under `/admin` in `resources/frontend` now (Section K). **Still to be decided** whether they replace Filament |
 | Commands that a person runs | 8 of 15 commands | None. `catalogue:import-csv` is `node dist/commands/import-artworks.js`, and `governance:health` is two operational alerts. Two commands only serve the tests of Laravel (`settlement:create-test`, `refund:create-test`). The others check the Laravel application itself and leave with it: `cultural:conformance`, `pilot:payment-rehearsal`, `pilot:readiness`, `release:gate`, `security:audit`, `supply-chain:audit`. All scheduled commands are ported (Section K, Scheduled work) |
 | Screen for operational alerts | none | `/admin/operations` in `resources/frontend` shows them to administrators. NestJS also writes them to the log. Nobody gets an e-mail about them |
 
@@ -50,14 +50,14 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Staging server | 5–8 | Hosting decision |
 | Rehearsal with Stripe in test mode, and what it finds | 5–10 | Staging server |
 | Real bucket and mail server | 2–4 | Accounts there |
-| Admin panel | 21–34 | Decision. Less if Filament stays for a while |
+| Admin panel: pages for auctions and money, and what the first users miss | 3–6 | Staging server |
 | Taking the money of winning bids | 2–4 | Decision L4 |
 | Comparing answers of Laravel and NestJS | 5–8 | Staging server |
 | Load test on server hardware, and what it finds | 2–5 | Staging server |
 | Stripe in shadow mode | 5–10 | Production events |
 | Moving the domains one by one, with the new website | 15–25 | Everything above |
 | Monitoring | 3–5 | Staging server |
-| **Together** | **68–118** | |
+| **Together** | **50–90** | |
 
 ### Calendar floor (independent of headcount)
 
@@ -68,7 +68,7 @@ Stripe shadow comparison (30 days) + post-cutover webhook monitoring (30 days) +
 ## Section E: Next steps
 
 1. Merge the open pull requests, #32 first.
-2. Decide about the admin panel and L4.
+2. Decide about L4, and whether the pages under `/admin` replace Filament.
 3. Set up the staging server. Then P0.4 (Stripe) and the load test.
 
 The amounts of both applications are compared in `tests/Fixtures/settlement-vectors.json`: 1,200 sales, books, co-author splits and refunds, with the amounts that Laravel gives. PHPUnit and Jest both check the file, so neither side can change alone. One known difference: when two co-authors have exactly equal remainders, Laravel can give the last cent to the later one, because it compares with floating point. NestJS gives it to the first, as the rule says. The sum is always the same.
@@ -326,6 +326,16 @@ Differences from Laravel:
 - A small picture is not enlarged, and a photo that was taken sideways stands upright.
 - The staff route that accepted any key as an approved image is gone. So is the event that a scheduled job marked as done without making copies.
 - `GET /artworks/{artwork}/images/url` gives the original to the artist and the staff.
+
+### Admin pages
+
+Every Filament resource has a page under `/admin` in `resources/frontend`. The table in `LARAVEL_EXIT_PLAN.md` says what each can do. Tested on MariaDB in `admin/panel-db.spec.ts`.
+
+- `PanelService` gives the lists that no route of Laravel has: artworks, auctions and evidence of every status, consignments and disputes with the names of the people. Operators cannot read them, as they cannot open Filament.
+- `POST /admin/artwork-evidence/{id}/review` verifies or rejects evidence once, writes to the audit log, and can make verified evidence public.
+- Filters that NestJS ignored now work: role and e-mail of users, status of transfers, consignments and disputes, type of disputes.
+- `POST /artworks/{artwork}/evidence` lost the date and the document of the evidence. It keeps them now, and refuses an unknown type with 422.
+- A search for `%` or `_` looks for that sign. It used to match everything.
 
 ### Scheduled work
 

@@ -3,6 +3,7 @@ import { logged, loggedCreate } from '../common/activity-log';
 import type { consignments, Prisma } from '@prisma/client';
 import { assertSaleMode, currentOwnerId, isStaffRole, lotPrices, worksAtGallery, type LotPrices } from '../art-lot/lot-rules';
 import type { AuthenticatedUser } from '../auth/auth.types';
+import { filterOf } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 import { SplitProfile } from '../settlement/split-profile';
@@ -12,6 +13,8 @@ export interface ConsignmentInput {
   starts_at?: string; ends_at?: string; notes?: string;
 }
 export interface ConsignmentLotInput extends LotPrices { sale_mode?: string; split_profile_key?: string; currency?: string }
+
+const CONSIGNMENT_STATUSES = ['draft', 'active', 'expired', 'terminated', 'completed'] as const;
 
 /** A lot with one of these statuses no longer holds the artwork. */
 const FINISHED_LOTS = ['sold', 'unsold', 'archived'] as const;
@@ -30,11 +33,12 @@ const isParty = (c: { owner_id: bigint; consignor_id: bigint }, userId: number) 
 export class ConsignmentService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listConsignments(userId: number, role: string, page = 1, perPage = 20) {
+  async listConsignments(userId: number, role: string, page = 1, perPage = 20, status?: string) {
     const skip = (page - 1) * perPage;
-    const where = role === 'admin' || role === 'operator'
-      ? {}
-      : { OR: [{ owner_id: BigInt(userId) }, { consignor_id: BigInt(userId) }] };
+    const where = {
+      ...filterOf({ status }, 'status', CONSIGNMENT_STATUSES),
+      ...(isStaffRole(role) ? {} : { OR: [{ owner_id: BigInt(userId) }, { consignor_id: BigInt(userId) }] }),
+    };
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.consignments.findMany({

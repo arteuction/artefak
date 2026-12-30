@@ -71,3 +71,5 @@ export function artworkSlug(chosen: unknown, title: string): string {
   if (slugify(slug) !== slug || /^\d+$/.test(slug)) throw new UnprocessableEntityException('slug may contain lower case letters, digits and single dashes, and not only digits.');
   return slug;
 }
+
+export const ARTWORK_EVIDENCE_TYPES = ['authenticity', 'provenance', 'condition', 'ownership', 'certificate', 'exhibition_history', 'restoration'] as const;

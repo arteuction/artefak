@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import type { Book, Prisma } from '@prisma/client';
 import { optionalText, whole } from '../common/input';
-import { paged } from '../common/paged';
+import { containing, paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
 import { SplitProfile } from '../settlement/split-profile';
@@ -50,7 +50,7 @@ export class LibraryService {
       ...(featured ? { is_featured: true } : {}),
       ...(is_free ? { is_free: true } : {}),
       ...(language ? { language } : {}),
-      ...(q ? { OR: [{ title: { contains: q } }, { short_description: { contains: q } }] } : {}),
+      ...(q ? { OR: [{ title: containing(q) }, { short_description: containing(q) }] } : {}),
     };
     const { data, meta } = await paged(this.prisma.book, { where, include: WITH_AUTHORS, orderBy: NEWEST }, { page, per_page: perPage });
     return {

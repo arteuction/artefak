@@ -46,7 +46,7 @@ const mockPrisma = {
   ledger_entries: { findMany: fn(), count: fn() },
   refunds: { findMany: fn(), count: fn() },
   user: { findMany: fn(), count: fn(), findUnique: fn(), update: fn() },
-  transfer_outbox: { findMany: fn(), count: fn(), findUnique: fn(), findFirst: fn(), updateMany: fn() },
+  transfer_outbox: { findMany: fn(), count: fn(), findUnique: fn(), findFirst: fn(), updateMany: fn(), groupBy: fn() },
   settlement_lines: { findMany: fn(), count: fn(), findUnique: fn(), update: fn() },
   auction: { findUnique: fn(), update: fn(), create: fn() },
   art_lots: { findUnique: fn() },
@@ -92,9 +92,9 @@ describe('Phase 0.6 — AdminService', () => {
   });
 
   it('AS3: listUsers — returns paged result', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
-    const result = await svc.listUsers();
-    expect(result.meta.total).toBe(0);
+    mockPrisma.user.findMany.mockResolvedValueOnce([]);
+    mockPrisma.user.count.mockResolvedValueOnce(0);
+    expect(await svc.listUsers()).toEqual({ data: [], meta: { current_page: 1, last_page: 1, per_page: 25, total: 0 } });
   });
 
   it('AS5: closeAuction — closes every open lot, then the auction', async () => {
@@ -190,10 +190,13 @@ describe('Phase 0.6 — AdminService', () => {
   });
 
   it('AS21: listTransferOutbox — returns paged result', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[{ id: BigInt(1) }], 1]);
+    mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([{ id: BigInt(1) }]);
+    mockPrisma.transfer_outbox.count.mockResolvedValueOnce(1);
+    mockPrisma.transfer_outbox.groupBy.mockResolvedValueOnce([{ status: 'failed', _count: 1, _sum: { amount_cents: 5 } }]);
     const result = await svc.listTransferOutbox();
     expect(result.data).toHaveLength(1);
     expect(result.meta.total).toBe(1);
+    expect(result.summary).toEqual({ failed: { cnt: 1, total_cents: 5 } });
   });
 
   it('AS22: getTransferOutboxItem — found: returns item', async () => {

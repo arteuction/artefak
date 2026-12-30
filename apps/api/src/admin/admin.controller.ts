@@ -99,12 +99,7 @@ export class AdminController {
 
   @Get('users')
   @ApiOperation({ summary: 'List users' })
-  users(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.adminService.listUsers(page, perPage);
-  }
+  users(@Query() query: Json) { return this.adminService.listUsers(query); }
 
   @Get('users/:user')
   @ApiOperation({ summary: 'Get user' })
@@ -189,12 +184,7 @@ export class AdminController {
 
   @Get('transfer-outbox')
   @ApiOperation({ summary: 'List transfer outbox' })
-  transferOutbox(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.adminService.listTransferOutbox(page, perPage);
-  }
+  transferOutbox(@Query() query: Json) { return this.adminService.listTransferOutbox(query); }
 
   @Get('transfer-outbox/:id')
   @ApiOperation({ summary: 'Get transfer outbox item' })

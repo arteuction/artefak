@@ -28,13 +28,13 @@ _Brought up to date 2026-12-30. Update after each cutover._
 | **Artwork (IIIF / Linked Art / EDM)** | Laravel (primary) | NestJS | IN PROGRESS | Validators of IIIF and Europeana | The IIIF image service answers 501, because there is no image server |
 | **ArtLot** | Laravel (primary) | NestJS | IN PROGRESS | Stripe in test mode | Purchase at a fixed price included |
 | **Auction (read)** | Laravel (primary) | NestJS | IN PROGRESS | Parallel read comparison for 7 days | Complete |
-| **Auction (admin: create/publish/open/close)** | Laravel (primary) | NestJS | IN PROGRESS | Admin panel decision | Routes work; there are no pages |
+| **Auction (admin: create/publish/open/close)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Routes work; there are no pages |
 | **Bidding (place bid, max-bid, re-authorize)** | Laravel (primary) | NestJS | IN PROGRESS | Load test (50 concurrent, P95<200ms); BidConcurrencyService SELECT FOR UPDATE | Bids, automatic bids and renewed payments work on MariaDB. Not tried with real Stripe |
 | **Sell Now (offers, counter, accept, reject)** | Laravel (primary) | NestJS | IN PROGRESS | Stripe in test mode | Checkout included |
 | **Fulfillment (ship, confirm-delivery, close)** | Laravel (primary) | NestJS | IN PROGRESS | Decision L5: who may do it | Shipping, delivery and closing work. A page for winners exists |
 | **Settlement (calculate, disburse, statement)** | Laravel (primary) | NestJS | IN PROGRESS | Comparison with real past sales | The same amounts as Laravel in 1,200 cases. PDF statement included |
 | **Payout (artist, gallery)** | Laravel (primary) | NestJS | IN PROGRESS | Stripe in test mode | Complete |
-| **Ledger (admin view, refunds)** | Laravel (primary) | NestJS | IN PROGRESS | Admin panel decision | Routes work; there are no pages |
+| **Ledger (admin view, refunds)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Routes work; there are no pages |
 | **Reconciliation (runs, mismatches)** | Laravel (primary) | NestJS | IN PROGRESS | 14 nights next to Laravel | Nightly job and routes work; there are no pages |
 | **Stripe Webhooks** | Laravel | NestJS | IN PROGRESS | 30 days in shadow mode with zero discrepancies | 12 event types; each event is handled once |
 | **Stripe Transfers** | Laravel | NestJS | IN PROGRESS | Stripe in test mode. Let the Laravel dispatcher finish its retries first | A transfer is looked up at Stripe before it is sent again |
@@ -63,7 +63,7 @@ _Brought up to date 2026-12-30. Update after each cutover._
 | **Artist Applications** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
 | **Watchlist** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
 | **ArtMetro (artifacts, routes, QR)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Artifact page, scans, visits, routes |
-| **Admin Panel** | Laravel (Filament) | TBD | MISSING | Product decision: React admin, keep Filament, or new tool | 8 Filament resources; no replacement built |
+| **Admin Panel** | Laravel (Filament) | NestJS | IN PROGRESS | Somebody works with it on staging; decision whether Filament goes | Pages under `/admin` for all 8 Filament resources |
 | **Queue Workers** | Laravel | NestJS | IN PROGRESS | 14-day parallel run. Only one application may do this work: `SCHEDULER_ENABLED` | No BullMQ: rows in the database with a lease |
 | **Scheduled Tasks** | Laravel | NestJS | IN PROGRESS | 14-day parallel run | All scheduled commands ported: lot closing, bid authorizations, domain events with e-mails, transfers and reversals, alerts, nightly reconciliation |
 | **File Storage (S3)** | Laravel | NestJS | IN PROGRESS | Run against a real bucket | Signed uploads and downloads for images and book files |
@@ -73,8 +73,8 @@ _Brought up to date 2026-12-30. Update after each cutover._
 | **PDF Generation** | Laravel (DomPDF) | NestJS | IN PROGRESS | None in code | `settlement-statement.ts` (PDFKit). Laravel makes no other PDF |
 | **Activity Log** | Laravel (Spatie) | NestJS | IN PROGRESS | None in code | `common/activity-log.ts` writes the same table in the same format |
 | **Domain Events (outbox)** | Laravel | NestJS | IN PROGRESS | 14-day parallel run. Only one application may do this work | `DomainEventsService` |
-| **Operations Console** | Laravel | NestJS | IN PROGRESS | Admin panel decision | One page: alerts, failed transfers, reversals and events. The reports have no pages |
-| **Partner Onboarding / API Clients** | Laravel | NestJS | IN PROGRESS | Admin panel decision | Routes work; there are no pages |
+| **Operations Console** | Laravel | NestJS | IN PROGRESS | Website release | One page: alerts, failed transfers, reversals and events. The reports have no pages |
+| **Partner Onboarding / API Clients** | Laravel | NestJS | IN PROGRESS | Website release | Routes work; there are no pages |
 | **GDPR Data Portability** | Laravel | NestJS | IN PROGRESS | Legal review | Export under `/me` |
 | **Bid Re-authorization** | Laravel | NestJS | IN PROGRESS | Stripe in test mode | With a page for winners |
 

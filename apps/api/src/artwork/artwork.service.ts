@@ -4,8 +4,9 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
 import type { PublicArtwork } from './museum-formats';
-import { ARTWORK_FIELDS, artworkInput, artworkSlug, artworkView, MEDIUMS, WITH_ARTIST } from './artwork-view';
-import { oneOf } from '../common/input';
+import { ARTWORK_EVIDENCE_TYPES, ARTWORK_FIELDS, artworkInput, artworkSlug, artworkView, MEDIUMS, WITH_ARTIST } from './artwork-view';
+import { day, oneOf, optionalText } from '../common/input';
+import { containing } from '../common/paged';
 
 export interface ArtworksQuery {
   status?: string;
@@ -37,7 +38,7 @@ export class ArtworkService {
     if (status) where['status'] = HIDDEN_STATUSES.includes(status) ? { in: [] } : oneOf(status, 'status', ['listed', 'in_auction', 'sold']);
     if (medium) where['medium'] = oneOf(medium, 'medium', MEDIUMS);
     if (artistId) where['user_id'] = /^\d{1,18}$/.test(artistId) ? BigInt(artistId) : { in: [] };
-    if (search) where['title'] = { contains: String(search) };
+    if (search) where['title'] = containing(String(search));
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.artworks.findMany({
@@ -140,16 +141,20 @@ export class ArtworkService {
     });
   }
 
-  async createEvidence(idOrSlug: string, userId: number, role: string, dto: { type: string; issuer?: string; notes?: string }) {
+  async createEvidence(idOrSlug: string, userId: number, role: string, dto: Record<string, unknown>) {
     const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
+    const now = new Date();
     return this.prisma.artwork_evidence.create({
       data: {
         artwork_id: artwork.id,
-        type: dto.type as any,
-        issuer: dto.issuer ?? null,
-        notes: dto.notes ?? null,
+        type: oneOf(dto?.type, 'type', ARTWORK_EVIDENCE_TYPES),
+        issuer: optionalText(dto.issuer, 'issuer', 200),
+        issued_at: dto.issued_at == null ? null : day(dto.issued_at, 'issued_at'),
+        document_path: optionalText(dto.document_path, 'document_path', 500),
+        notes: optionalText(dto.notes, 'notes', 2000),
+        created_at: now, updated_at: now,
       },
-      select: { id: true, type: true, issuer: true, verification_status: true, created_at: true },
+      select: { id: true, type: true, issuer: true, issued_at: true, verification_status: true, created_at: true },
     });
   }
 

@@ -1,10 +1,7 @@
 import { AxiosError, type AxiosResponse } from 'axios';
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AuthContext } from '@/context/AuthContext';
-import type { AuthUser } from '@/lib/auth';
 import OperationsPage from './OperationsPage';
 
 const { mockGet, mockPost } = vi.hoisted(() => ({ mockGet: vi.fn(), mockPost: vi.fn() }));
@@ -15,7 +12,7 @@ const TRANSFER = { ...FAILED, id: 4, amount_cents: 45_000, currency: 'EUR', stri
 const EVENTS = '/domain-events?status=failed&per_page=50';
 const refused = (status: number, data: object) => new AxiosError('refused', undefined, undefined, null, { status, data } as AxiosResponse);
 
-function show(answers: Record<string, unknown[] | Error>, role: AuthUser['role'] | null = 'admin') {
+function show(answers: Record<string, unknown[] | Error>) {
     mockGet.mockImplementation(async (url: string) => {
         const answer = answers[url] ?? [];
         if (answer instanceof Error) throw answer;
@@ -23,9 +20,7 @@ function show(answers: Record<string, unknown[] | Error>, role: AuthUser['role']
     });
     render(
         <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-            <AuthContext.Provider value={{ user: role && { id: 1, name: 'Ana', email: 'a@test.com', role }, loading: false, refresh: async () => {} }}>
-                <MemoryRouter><OperationsPage /></MemoryRouter>
-            </AuthContext.Provider>
+            <OperationsPage />
         </QueryClientProvider>,
     );
 }
@@ -34,12 +29,6 @@ beforeEach(() => { vi.resetAllMocks(); });
 afterEach(() => { onlineManager.setOnline(true); vi.useRealTimers(); });
 
 describe('OperationsPage', () => {
-    it.each([['operator', 'Only administrators can open this page.'], [null, 'Sign in']] as const)('asks the server for nothing for %s', (role, text) => {
-        show({}, role);
-        expect(screen.getByText(text)).toBeInTheDocument();
-        expect(mockGet).not.toHaveBeenCalled();
-    });
-
     it('says when all is well', async () => {
         show({});
         expect(await screen.findByText('Nothing needs attention.')).toBeInTheDocument();

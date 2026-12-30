@@ -22,8 +22,10 @@ export class DisputeController {
     @CurrentUser() user: AuthenticatedUser,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
+    @Query('status') status?: string,
+    @Query('type') type?: string,
   ) {
-    return this.disputeService.listDisputes(user.id, user.role, page, perPage);
+    return this.disputeService.listDisputes(user.id, user.role, page, perPage, { status, type });
   }
 
   @Get(':dispute')
