@@ -9,7 +9,7 @@
  * RF6  second partial refund writes only the cumulative delta (33.33 + 66.66 == 99.99, no lost cent)
  * RF7  cumulative refund above gross: throws, nothing written
  * RF8  line states: transferred -> reversal order, processing -> reversal_pending, pending -> canceled
- * RF9  unsupported refund recipient (author/co_author): throws
+ * RF9  author/co_author lines are refunded like any other
  * RF10 partial refund below gross: settlement partially_refunded
  */
 
@@ -180,9 +180,10 @@ describe('RefundService', () => {
     expect(mockTx.transfer_outbox.updateMany).toHaveBeenCalledTimes(1);
   });
 
-  it('RF9: unsupported refund recipient — throws', async () => {
+  it('RF9: author line keeps its recipient_type on the refund line', async () => {
     arrange({ lines: lines({ 0: { recipient_type: 'author' } }) });
-    await expect(svc.process(P)).rejects.toThrow('not supported');
+    await svc.process(P);
+    expect((mockTx.refund_lines.create.mock.calls[0] as any)[0].data.recipient_type).toBe('author');
   });
 
   it('RF10: partial refund below gross — is_partial and partially_refunded', async () => {

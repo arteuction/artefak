@@ -17,9 +17,6 @@ export interface ProcessRefundResult {
   reversalOrderIds: bigint[];
 }
 
-// refund_lines.recipient_type is a narrower enum than settlement_lines.recipient_type.
-const REFUNDABLE_RECIPIENTS = new Set(['artist', 'fund', 'ops']);
-
 /**
  * Port of Laravel ProcessRefund. Idempotent on stripe_refund_id.
  *
@@ -120,10 +117,6 @@ export class RefundService {
         const line = lines[i];
         const delta = cumulative[i].cents - (prevByLine.get(String(line.id)) ?? 0);
         if (delta <= 0) continue;
-
-        if (!REFUNDABLE_RECIPIENTS.has(String(line.recipient_type))) {
-          throw new Error(`Refund of ${line.recipient_type} settlement line ${line.id} is not supported (refund_lines enum).`);
-        }
 
         const refundLine = await tx.refund_lines.create({
           data: {

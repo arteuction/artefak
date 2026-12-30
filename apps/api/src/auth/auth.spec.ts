@@ -41,6 +41,7 @@ import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma.service';
+import { EmailService } from '../email/email.service';
 import { AuthService } from './auth.service';
 import { AuthorizationService } from './authorization.service';
 import { JwtStrategy } from './jwt.strategy';
@@ -131,7 +132,9 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
           signOptions: { expiresIn: '15m' },
         }),
       ],
-      providers: [AuthService, AuthorizationService, JwtStrategy, JwtRefreshStrategy, PrismaService],
+      providers: [AuthService, AuthorizationService, JwtStrategy, JwtRefreshStrategy, PrismaService,
+        // Delivery is not under test; never send mail from the suite.
+        { provide: EmailService, useValue: new Proxy({}, { get: (_t, key) => (key === 'then' ? undefined : async () => undefined) }) }],
     }).compile();
 
     authService  = module.get(AuthService);

@@ -1,7 +1,7 @@
 # ARTeuCtion — Phase 0.8 Hard Blocker Status
 
 **Branch:** `test/phase-180-preservation-provenance`
-**Last updated:** 2026-11-11
+**Last updated:** 2026-12-30
 
 ---
 
@@ -9,8 +9,8 @@
 
 | # | Blocker | Status | Resolvable without staging |
 |---|---|---|---|
-| P0.1 | Migration and schema ownership | PARTIAL — see below | Partially |
-| P0.2 | Real MariaDB integration (83 tests) | BLOCKED — needs live DB | No |
+| P0.1 | Migration and schema ownership | **RESOLVED on a test DB** (2026-12-30), not on staging | Yes |
+| P0.2 | Real MariaDB integration (83 tests) | **RUNNING IN CI** since 2026-12-30 (job `api`) | Yes |
 | P0.3 | Legacy bcrypt compatibility | **RESOLVED** (Phase 0.8) | Yes |
 | P0.4 | Stripe end-to-end rehearsal | BLOCKED — needs Stripe test mode + staging | No |
 | P0.5 | Traffic switch and rollback design | **DESIGNED, not executed** — `PRODUCTION_CUTOVER_PLAN.md` + `TRAFFIC_SWITCH_AND_ROLLBACK.md` (NestJS addendum) | Yes (design only) |
@@ -49,8 +49,10 @@ One NestJS-originated migration exists: `20261103000001_add_outbox_lease_columns
    ```
    Not yet run. Whether the `HAS_DB` suites need seed data beyond what they create themselves is unverified; do not use `migrate:fresh --seed` against any database that is not a throwaway local one.
 
-1. Apply the NestJS outbox migration to `arteuction_test`:
+1. Baseline once, then apply the NestJS migrations. Without the baseline, deploy stops with P3005 because Laravel already created the schema:
    ```bash
+   DATABASE_URL="mysql://root:...@127.0.0.1:3306/arteuction_test" \
+     npx prisma migrate resolve --applied 0_laravel_baseline
    DATABASE_URL="mysql://root:...@127.0.0.1:3306/arteuction_test" \
      npx prisma migrate deploy
    ```
@@ -81,7 +83,14 @@ Prisma's schema comparison does **not** cover all database features. After `migr
 
 ## P0.2 — Real MariaDB integration (83 tests)
 
-### Status: BLOCKED
+### Status: running in CI (2026-12-30)
+
+The `api` job in `ci.yml` applies the Laravel migrations, then the Prisma ones, and runs the whole suite on MariaDB 11. The first real run found:
+
+- `prisma.config.ts` used an unsupported `datasources` key, so `prisma migrate deploy` could not run anywhere. Fixed.
+- `refresh_tokens` did not exist in any migration, so NestJS login would have failed on every real database. Added as a Prisma migration.
+- The Prisma schema was missing `book_categories`, `book_category_book` and five `books` columns, and had a stale `refund_lines.recipient_type` enum. Re-pulled.
+- `bid-load`: exactly one winner out of 50 concurrent bids. Latency was P95 ≈ 1.2 s on a local Windows machine, above the 200 ms target. Not measured on server hardware.
 
 All 83 tests are gated on `HAS_DB = Boolean(process.env.DATABASE_URL)` and skip without a live connection.
 
@@ -103,7 +112,6 @@ DATABASE_URL="mysql://root:...@127.0.0.1:3306/arteuction_test" \
 | `bid-load.spec.ts` | 50-concurrent | `SELECT FOR UPDATE NOWAIT` under real contention |
 | `timezone-roundtrip.spec.ts` | datetime | MariaDB timezone handling |
 
-**None of these have run against `arteuction_test`.** This is the most significant unknown before production.
 
 ---
 
