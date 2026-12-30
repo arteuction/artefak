@@ -22,7 +22,7 @@ final class BookAuthorController extends Controller
      */
     public function index(Book $book): JsonResponse
     {
-        $authors = $book->bookAuthors()->with('author:id,name,email')->get();
+        $authors = $book->bookAuthors()->with('author:id,name')->get();
         return response()->json(['data' => $authors]);
     }
 

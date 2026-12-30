@@ -154,6 +154,8 @@ final class LibraryController extends Controller
      */
     public function grant(Request $request, Book $book): JsonResponse
     {
+        Gate::authorize('grantEntitlement', Book::class);
+
         $data = $request->validate([
             'user_id' => ['required', 'integer', 'exists:users,id'],
         ]);

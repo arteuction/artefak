@@ -65,6 +65,11 @@ final class UserAdminController extends Controller
             'role' => ['required', 'in:buyer,artist,admin'],
         ]);
 
+        // Operators manage users, but only an admin decides who is an admin.
+        if ($data['role'] !== $user->role && in_array('admin', [$data['role'], $user->role], true)) {
+            Gate::authorize('admin');
+        }
+
         \Illuminate\Support\Facades\DB::table('users')->where('id', $user->id)->update($data);
 
         return response()->json(['data' => $user->fresh()->only(['id', 'name', 'email', 'role'])]);
