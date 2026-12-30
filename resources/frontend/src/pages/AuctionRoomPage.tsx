@@ -315,7 +315,7 @@ export default function AuctionRoomPage() {
                     <h2 className="text-sm font-medium text-[var(--color-text)] mb-3">Recent bids</h2>
                     {recentBids.length === 0 && (
                         <p className="text-xs text-[var(--color-text-faint)]">
-                            {isLive ? 'No bids yet — be the first!' : 'No live bid stream available.'}
+                            {isLive ? 'New bids appear here.' : 'The auction is not live.'}
                         </p>
                     )}
                     {recentBids.map((bid, i) => (
