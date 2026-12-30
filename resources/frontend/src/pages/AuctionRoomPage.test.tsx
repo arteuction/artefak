@@ -1,12 +1,8 @@
 /**
  * Integration tests for AuctionRoomPage.
  *
- * HTTP is mocked via vi.mock('@/lib/api'). Realtime (Reverb/Echo) is mocked via
- * a deterministic fake channel adapter — vi.mock('@/lib/echo'). This lets tests
- * fire events at will without a WebSocket server.
- *
- * The fake channel records listeners and lets tests call emit(eventName, payload)
- * to push events synchronously into the component under test.
+ * HTTP is mocked via vi.mock('@/lib/api'). Realtime is mocked with a fake of the
+ * '@/lib/echo' exports, typed against the real module so the two cannot drift.
  */
 
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
@@ -15,59 +11,41 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthContext } from '@/context/AuthContext';
 import type { AuthUser } from '@/lib/auth';
+import type { RealtimeStatus } from '@/lib/echo';
 import AuctionRoomPage from './AuctionRoomPage';
 
-// ── Fake Echo channel ─────────────────────────────────────────────────────────
+// ── Fake realtime client ──────────────────────────────────────────────────────
 
-type Listener = (payload: unknown) => void;
+const rt = vi.hoisted(() => {
+    const bid = new Map<number, (e: unknown) => void>();
+    const closed = new Map<number, (e: unknown) => void>();
+    const status = new Set<(s: string) => void>();
+    return { bid, closed, status, joined: new Set<number>() };
+});
 
-class FakeChannel {
-    private listeners: Record<string, Listener[]> = {};
-    private _subscribed: (() => void) | null = null;
-    private _error: (() => void) | null = null;
-
-    subscribed(cb: () => void): this { this._subscribed = cb; return this; }
-    error(cb: () => void): this { this._error = cb; return this; }
-
-    listen(event: string, cb: Listener): this {
-        (this.listeners[event] ??= []).push(cb);
-        return this;
-    }
-    stopListening(event: string): this {
-        delete this.listeners[event];
-        return this;
-    }
-
-    /** Test helper: fire a subscribed callback */
-    triggerSubscribed() { this._subscribed?.(); }
-    /** Test helper: fire an error callback */
-    triggerError() { this._error?.(); }
-    /** Test helper: emit an event to all registered listeners */
-    emit(event: string, payload: unknown) {
-        for (const cb of this.listeners[event] ?? []) cb(payload);
-    }
-}
-
-// Maps channel names → FakeChannel instances; tests access these to emit events.
-const channels: Record<string, FakeChannel> = {};
-const privateChannels: Record<string, FakeChannel> = {};
-
-vi.mock('@/lib/echo', () => ({
-    echo: {
-        channel(name: string) {
-            channels[name] = new FakeChannel();
-            return channels[name];
-        },
-        private(name: string) {
-            privateChannels[name] = new FakeChannel();
-            return privateChannels[name];
-        },
-        leave(name: string) {
-            delete channels[name];
-            delete privateChannels[name];
-        },
+vi.mock('@/lib/echo', (): typeof import('@/lib/echo') => ({
+    subscribeLot: (lotId) => { rt.joined.add(lotId); },
+    unsubscribeLot: (lotId) => { rt.joined.delete(lotId); },
+    onBidPlaced: (lotId, cb) => {
+        rt.bid.set(lotId, cb as (e: unknown) => void);
+        return () => { rt.bid.delete(lotId); };
+    },
+    onLotClosed: (lotId, cb) => {
+        rt.closed.set(lotId, cb as (e: unknown) => void);
+        return () => { rt.closed.delete(lotId); };
+    },
+    onRealtimeStatus: (cb) => {
+        rt.status.add(cb as (s: string) => void);
+        cb('connecting');
+        return () => { rt.status.delete(cb as (s: string) => void); };
     },
 }));
+
+const setStatus = (s: RealtimeStatus) => act(() => rt.status.forEach((cb) => cb(s)));
+const emitBid = (lotId: number, amount_cents: number, bidId = 999) =>
+    act(() => rt.bid.get(lotId)?.({ lotId, bidId, amount_cents, currency: 'EUR', placed_at: '2026-01-01T00:00:00Z' }));
+const emitClosed = (lotId: number, winning_bid_cents: number | null) =>
+    act(() => rt.closed.get(lotId)?.({ lotId, winning_bid_cents, currency: 'EUR' }));
 
 // ── Fake API ──────────────────────────────────────────────────────────────────
 
@@ -150,27 +128,28 @@ function makeAuction(overrides: Record<string, unknown> = {}) {
     };
 }
 
-// Resolve auction GET then flush channels (subscribed callback sets connStatus).
 async function renderAndConnect(user: AuthUser | null = BUYER) {
     mockGet.mockResolvedValue({ data: makeAuction() });
-    render(<Wrapper user={user}><AuctionRoomPage /></Wrapper>);
-
+    const view = render(<Wrapper user={user}><AuctionRoomPage /></Wrapper>);
     // Wait for data to load — use heading role to avoid matching breadcrumb text too
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Spring Auction 2026' })).toBeInTheDocument());
+    setStatus('connected');
+    return view;
+}
 
-    // Trigger subscribed on public channel
-    act(() => channels['auction.7']?.triggerSubscribed());
-    if (user) act(() => privateChannels[`bidder.${user.id}`]?.triggerSubscribed());
-
-    return { publicChannel: channels['auction.7']!, privateChannel: user ? privateChannels[`bidder.${user.id}`] : undefined };
+function submitBid(value: string, index = 0) {
+    fireEvent.change(screen.getAllByTestId('bid-input')[index], { target: { value } });
+    fireEvent.click(screen.getAllByTestId('bid-submit')[index]);
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 beforeEach(() => {
     vi.clearAllMocks();
-    Object.keys(channels).forEach(k => delete channels[k]);
-    Object.keys(privateChannels).forEach(k => delete privateChannels[k]);
+    rt.bid.clear();
+    rt.closed.clear();
+    rt.status.clear();
+    rt.joined.clear();
 });
 
 afterEach(() => {
@@ -207,7 +186,7 @@ describe('AuctionRoomPage — initial load', () => {
         expect(screen.getByTestId('auction-timer')).toBeInTheDocument();
     });
 
-    it('shows "Connected" after the channel fires subscribed', async () => {
+    it('shows "Connected" once the socket connects', async () => {
         await renderAndConnect();
         expect(screen.getByText('Connected')).toBeInTheDocument();
     });
@@ -216,8 +195,8 @@ describe('AuctionRoomPage — initial load', () => {
 // ── 2. Bid submission — HTTP authoritative ────────────────────────────────────
 
 describe('AuctionRoomPage — bid submission', () => {
-    it('shows confirmed banner immediately from HTTP, no Reverb needed', async () => {
-        mockPost.mockResolvedValue({ data: { id: 500, amount_cents: 6_000 } });
+    it('shows confirmed banner immediately from HTTP, no realtime event needed', async () => {
+        mockPost.mockResolvedValue({ data: { bid_id: '500', amount_cents: '6000', status: 'accepted' } });
         await renderAndConnect();
 
         const inputs = screen.getAllByTestId('bid-input');
@@ -258,197 +237,142 @@ describe('AuctionRoomPage — bid submission', () => {
 
 // ── 3. Realtime events ────────────────────────────────────────────────────────
 
-describe('AuctionRoomPage — realtime bid.placed event', () => {
-    it('updates recent bids sidebar when a bid is placed', async () => {
-        const { publicChannel } = await renderAndConnect();
-
-        act(() => publicChannel.emit('.bid.placed', {
-            bidId: 999,
-            auctionItemId: 101,
-            amountCents: 7_000,
-            currency: 'EUR',
-            nextBidCents: 7_500,
-            bidderId: 99,
-        }));
-
-        // €70.00 appears at least once (sidebar + possibly lot price)
-        await waitFor(() => expect(screen.getAllByText('€70.00').length).toBeGreaterThanOrEqual(1));
+describe('AuctionRoomPage — bid:placed', () => {
+    it('joins the room of every lot', async () => {
+        await renderAndConnect();
+        expect([...rt.joined]).toEqual([101, 102]);
     });
 
-    it('marks the updated lot with "Just updated" indicator', async () => {
-        const { publicChannel } = await renderAndConnect();
+    it('updates the lot and the recent bids sidebar', async () => {
+        await renderAndConnect();
+        emitBid(101, 7_000);
+        await waitFor(() => expect(screen.getAllByText('€70.00')).toHaveLength(2));
+        expect(screen.getByText('● Just updated')).toBeInTheDocument();
+    });
 
-        act(() => publicChannel.emit('.bid.placed', {
-            bidId: 1001,
-            auctionItemId: 102,
-            amountCents: 11_000,
-            currency: 'EUR',
-            nextBidCents: 11_500,
-            bidderId: 55,
-        }));
-
-        await waitFor(() => expect(screen.getByText('● Just updated')).toBeInTheDocument());
+    it('does not let an older event hide a higher bid from the API', async () => {
+        await renderAndConnect();
+        emitBid(102, 9_000); // API already reports 10_000
+        await waitFor(() => expect(screen.getByText('€90.00')).toBeInTheDocument()); // sidebar only
+        expect(screen.getByText('€100.00')).toBeInTheDocument();
     });
 });
 
-describe('AuctionRoomPage — realtime auction-item.status-changed event', () => {
-    it('reflects lot closure when status-changed event arrives', async () => {
-        const { publicChannel } = await renderAndConnect();
-
-        act(() => publicChannel.emit('.auction-item.status-changed', {
-            auctionItemId: 101,
-            newStatus: 'sold',
-            hammerPriceCents: 6_500,
-            currency: 'EUR',
-        }));
-
+describe('AuctionRoomPage — lot:closed', () => {
+    it('shows a sold lot, hides its BidControl and keeps the other one', async () => {
+        await renderAndConnect();
+        expect(screen.getAllByTestId('bid-submit')).toHaveLength(2);
+        emitClosed(101, 6_500);
         await waitFor(() => expect(screen.getByText('sold')).toBeInTheDocument());
+        expect(screen.getAllByTestId('bid-submit')).toHaveLength(1);
     });
 
-    it('hides BidControl for a sold lot', async () => {
-        const { publicChannel } = await renderAndConnect();
-        const controlsBefore = screen.getAllByTestId('bid-submit');
+    it('shows a lot closed without a winner as unsold', async () => {
+        await renderAndConnect();
+        emitClosed(101, null);
+        await waitFor(() => expect(screen.getByText('unsold')).toBeInTheDocument());
+    });
 
-        act(() => publicChannel.emit('.auction-item.status-changed', {
-            auctionItemId: 101,
-            newStatus: 'sold',
-            hammerPriceCents: 6_500,
-            currency: 'EUR',
-        }));
-
-        await waitFor(() => {
-            expect(screen.getAllByTestId('bid-submit').length).toBeLessThan(controlsBefore.length);
-        });
+    it('prefers the final status reported by the API', async () => {
+        await renderAndConnect();
+        mockGet.mockResolvedValue({ data: makeAuction({ items: [{ ...LOT_1, status: 'reserve_not_met' }, LOT_2] }) });
+        emitClosed(101, null);
+        await waitFor(() => expect(screen.getByText('reserve_not_met')).toBeInTheDocument());
+        expect(screen.getAllByTestId('bid-submit')).toHaveLength(1);
     });
 });
 
-describe('AuctionRoomPage — outbid notification (private channel)', () => {
-    it('shows the outbid banner on the correct lot only', async () => {
-        const { privateChannel } = await renderAndConnect();
+describe('AuctionRoomPage — outbid', () => {
+    it('shows the banner only on the lot where our accepted bid was beaten', async () => {
+        mockPost.mockResolvedValue({ data: { bid_id: '1', amount_cents: '6000', status: 'accepted' } });
+        await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
 
-        act(() => privateChannel!.emit('.bid.outbid', {
-            auctionItemId: 102,
-            previousBidCents: 10_000,
-            newLeadingBidCents: 11_000,
-            currency: 'EUR',
-        }));
+        emitBid(101, 6_000, 1); // broadcast of our own bid
+        expect(screen.queryByTestId('outbid-banner')).not.toBeInTheDocument();
 
-        await waitFor(() => expect(screen.getByTestId('outbid-banner')).toBeInTheDocument());
-        // Only one outbid banner (not on lot 101)
-        expect(screen.getAllByTestId('outbid-banner')).toHaveLength(1);
+        emitBid(101, 7_000, 2);
+        await waitFor(() => expect(screen.getAllByTestId('outbid-banner')).toHaveLength(1));
     });
 
-    it('does not subscribe to private channel when unauthenticated', async () => {
-        mockGet.mockResolvedValue({ data: makeAuction() });
-        render(<Wrapper user={null}><AuctionRoomPage /></Wrapper>);
-        await waitFor(() => screen.getByRole('heading', { name: 'Spring Auction 2026' }));
+    it('does not report outbid when our own higher bid is broadcast before its HTTP response', async () => {
+        mockPost.mockResolvedValueOnce({ data: { bid_id: '1', amount_cents: '6000', status: 'accepted' } });
+        await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
 
-        // No private channel created
-        expect(Object.keys(privateChannels)).toHaveLength(0);
+        let resolvePost!: (v: unknown) => void;
+        mockPost.mockReturnValueOnce(new Promise(r => { resolvePost = r; }));
+        submitBid('80.00');
+        emitBid(101, 8_000, 2);
+        await act(async () => resolvePost({ data: { bid_id: '2', amount_cents: '8000', status: 'accepted' } }));
+
+        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toHaveTextContent('€80.00'));
+        expect(screen.queryByTestId('outbid-banner')).not.toBeInTheDocument();
+    });
+
+    it('never shows the banner to someone who has not bid', async () => {
+        await renderAndConnect(null);
+        emitBid(102, 11_000);
+        await waitFor(() => expect(screen.getAllByText('€110.00').length).toBeGreaterThan(0));
+        expect(screen.queryByTestId('outbid-banner')).not.toBeInTheDocument();
     });
 });
 
 // ── 4. Race conditions ────────────────────────────────────────────────────────
 
 describe('AuctionRoomPage — race conditions', () => {
-    it('shows confirmed from HTTP even when a competing Reverb event arrives mid-flight', async () => {
+    it('tells the bidder they are outbid when a higher bid landed while theirs was in flight', async () => {
         let resolvePost!: (v: unknown) => void;
         mockPost.mockReturnValue(new Promise(r => { resolvePost = r; }));
-
-        const { publicChannel } = await renderAndConnect();
-
-        const inputs = screen.getAllByTestId('bid-input');
-        fireEvent.change(inputs[0], { target: { value: '60.00' } });
-        fireEvent.click(screen.getAllByTestId('bid-submit')[0]);
-
-        // Competing bid fires while ours is in-flight
-        act(() => publicChannel.emit('.bid.placed', {
-            bidId: 888,
-            auctionItemId: 101,
-            amountCents: 7_000,
-            currency: 'EUR',
-            nextBidCents: 7_500,
-        }));
-
-        // Our HTTP resolves after the event
-        act(() => resolvePost({ data: { id: 501, amount_cents: 6_000 } }));
-
-        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
-    });
-
-    it('HTTP confirmed with no Reverb event ever firing', async () => {
-        mockPost.mockResolvedValue({ data: { id: 502, amount_cents: 6_000 } });
         await renderAndConnect();
 
-        const inputs = screen.getAllByTestId('bid-input');
-        fireEvent.change(inputs[0], { target: { value: '60.00' } });
-        fireEvent.click(screen.getAllByTestId('bid-submit')[0]);
+        submitBid('60.00');
+        emitBid(101, 7_000, 888);
+        await act(async () => resolvePost({ data: { bid_id: '501', amount_cents: '6000', status: 'accepted' } }));
 
-        // No Reverb event fired — confirmed must appear from HTTP alone
-        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByTestId('outbid-banner')).toHaveTextContent('€70.00'));
     });
 });
 
-// ── 5. WebSocket connection lifecycle ─────────────────────────────────────────
+// ── 5. Connection lifecycle ───────────────────────────────────────────────────
 
-describe('AuctionRoomPage — WebSocket lifecycle', () => {
+describe('AuctionRoomPage — connection lifecycle', () => {
     it('shows "Connecting…" initially', async () => {
         mockGet.mockResolvedValue({ data: makeAuction() });
         render(<Wrapper><AuctionRoomPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Spring Auction 2026' }));
-        // Before subscribed fires, status is connecting
         expect(screen.getByText('Connecting…')).toBeInTheDocument();
     });
 
-    it('shows "Reconnecting…" after channel error', async () => {
-        const { publicChannel } = await renderAndConnect();
-
-        // triggerError sets connStatus → disconnected synchronously via setState
-        await act(async () => { publicChannel.triggerError(); });
-
+    it('warns when disconnected but still allows bidding over HTTP', async () => {
+        await renderAndConnect();
+        setStatus('disconnected');
         expect(screen.getByText('Reconnecting…')).toBeInTheDocument();
-    });
-
-    it('shows disconnection warning in BidControl when channel errors', async () => {
-        const { publicChannel } = await renderAndConnect();
-
-        await act(async () => { publicChannel.triggerError(); });
-
-        // Both lots have a BidControl — both will show the warning
-        expect(screen.getAllByTestId('disconnection-warning').length).toBeGreaterThanOrEqual(1);
-    });
-
-    it('does not disable bid submit when disconnected (HTTP still available)', async () => {
-        const { publicChannel } = await renderAndConnect();
-
-        await act(async () => { publicChannel.triggerError(); });
-
-        expect(screen.getAllByTestId('disconnection-warning').length).toBeGreaterThanOrEqual(1);
-
-        const inputs = screen.getAllByTestId('bid-input');
-        fireEvent.change(inputs[0], { target: { value: '60.00' } });
+        expect(screen.getAllByTestId('disconnection-warning')).toHaveLength(2);
+        fireEvent.change(screen.getAllByTestId('bid-input')[0], { target: { value: '60.00' } });
         expect(screen.getAllByTestId('bid-submit')[0]).not.toBeDisabled();
+    });
+
+    it('re-reads the auction after a reconnect to recover missed events', async () => {
+        await renderAndConnect();
+        setStatus('disconnected');
+        mockGet.mockResolvedValue({ data: makeAuction({ items: [{ ...LOT_1, current_bid_cents: 9_000 }, LOT_2] }) });
+        setStatus('connected');
+        await waitFor(() => expect(screen.getByText('€90.00')).toBeInTheDocument());
+        expect(screen.getByText('Connected')).toBeInTheDocument();
     });
 });
 
 // ── 6. Cleanup on unmount ─────────────────────────────────────────────────────
 
 describe('AuctionRoomPage — cleanup', () => {
-    it('leaves the public channel on unmount', async () => {
-        const { unmount } = render(<Wrapper><AuctionRoomPage /></Wrapper>);
-        mockGet.mockResolvedValue({ data: makeAuction() });
-        await waitFor(() => screen.queryByText('Spring Auction 2026'));
+    it('leaves every room and removes all listeners', async () => {
+        const { unmount } = await renderAndConnect();
+        expect(rt.joined.size).toBe(2);
         unmount();
-        // Channel should have been removed by echo.leave
-        expect(channels['auction.7']).toBeUndefined();
-    });
-
-    it('leaves the private channel on unmount', async () => {
-        const { unmount } = render(<Wrapper><AuctionRoomPage /></Wrapper>);
-        mockGet.mockResolvedValue({ data: makeAuction() });
-        await waitFor(() => screen.queryByText('Spring Auction 2026'));
-        unmount();
-        expect(privateChannels[`bidder.${BUYER.id}`]).toBeUndefined();
+        expect(rt.joined.size + rt.bid.size + rt.closed.size + rt.status.size).toBe(0);
     });
 });
 
@@ -470,43 +394,7 @@ describe('AuctionRoomPage — non-live auction', () => {
     });
 });
 
-// ── 8. Auction item status variants ──────────────────────────────────────────
-
-describe('AuctionRoomPage — item status variants', () => {
-    it('shows reserve_not_met status badge and hides BidControl for that lot', async () => {
-        const { publicChannel } = await renderAndConnect();
-        const controlsBefore = screen.getAllByTestId('bid-submit').length;
-
-        act(() => publicChannel.emit('.auction-item.status-changed', {
-            auctionItemId: 101,
-            newStatus: 'reserve_not_met',
-            hammerPriceCents: null,
-            currency: 'EUR',
-        }));
-
-        await waitFor(() => expect(screen.getByText('reserve_not_met')).toBeInTheDocument());
-        // BidControl removed for the lot whose status changed
-        expect(screen.getAllByTestId('bid-submit').length).toBeLessThan(controlsBefore);
-    });
-
-    it('preserves BidControl on unaffected lot when a different lot closes', async () => {
-        const { publicChannel } = await renderAndConnect();
-
-        // Close lot 101 only
-        act(() => publicChannel.emit('.auction-item.status-changed', {
-            auctionItemId: 101,
-            newStatus: 'sold',
-            hammerPriceCents: 6_500,
-            currency: 'EUR',
-        }));
-
-        await waitFor(() => expect(screen.getByText('sold')).toBeInTheDocument());
-        // Lot 102 BidControl must still be present
-        expect(screen.getAllByTestId('bid-submit').length).toBeGreaterThanOrEqual(1);
-    });
-});
-
-// ── 9. Double-submit prevention ───────────────────────────────────────────────
+// ── 8. Double-submit prevention ───────────────────────────────────────────────
 
 describe('AuctionRoomPage — double-submit prevention', () => {
     it('disables bid submit button while mutation is in-flight', async () => {
@@ -522,55 +410,5 @@ describe('AuctionRoomPage — double-submit prevention', () => {
         await waitFor(() => {
             expect(screen.getAllByTestId('bid-submit')[0]).toBeDisabled();
         });
-    });
-});
-
-// ── 10. WebSocket reconnect ───────────────────────────────────────────────────
-
-describe('AuctionRoomPage — WebSocket reconnect', () => {
-    it('resubscribes after a 3-second error recovery and becomes Connected again', async () => {
-        const { publicChannel } = await renderAndConnect();
-        vi.useFakeTimers();
-
-        // Trigger channel error → "Reconnecting…"
-        await act(async () => { publicChannel.triggerError(); });
-        expect(screen.getByText('Reconnecting…')).toBeInTheDocument();
-
-        // Fast-forward past the 3s timeout — component calls echo.channel again
-        await act(async () => { vi.advanceTimersByTime(3_100); });
-        vi.useRealTimers();
-
-        // New channel was created; trigger its subscribed callback
-        await act(async () => { channels['auction.7']?.triggerSubscribed(); });
-
-        await waitFor(() => expect(screen.getByText('Connected')).toBeInTheDocument());
-    });
-
-    it('can receive realtime events after reconnect', async () => {
-        const { publicChannel } = await renderAndConnect();
-        vi.useFakeTimers();
-
-        await act(async () => { publicChannel.triggerError(); });
-        await act(async () => { vi.advanceTimersByTime(3_100); });
-        vi.useRealTimers();
-
-        // Wait for component to subscribe on new channel before triggering subscribed
-        await waitFor(() => expect(channels['auction.7']).toBeDefined());
-        await act(async () => { channels['auction.7']?.triggerSubscribed(); });
-        await waitFor(() => expect(screen.getByText('Connected')).toBeInTheDocument());
-
-        // Emit a bid event on the new channel after reconnect
-        await act(async () => {
-            channels['auction.7']!.emit('.bid.placed', {
-                bidId: 2001,
-                auctionItemId: 101,
-                amountCents: 9_000,
-                currency: 'EUR',
-                nextBidCents: 9_500,
-                bidderId: 77,
-            });
-        });
-
-        await waitFor(() => expect(screen.getAllByText('€90.00').length).toBeGreaterThanOrEqual(1));
     });
 });

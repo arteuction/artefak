@@ -21,6 +21,11 @@ export default defineConfig({
                 target: 'http://localhost:8000',
                 changeOrigin: true,
             },
+            // Bid gateway (NestJS)
+            '/socket.io': {
+                target: 'http://localhost:3000',
+                ws: true,
+            },
             '/sanctum': {
                 target: 'http://localhost:8000',
                 changeOrigin: true,

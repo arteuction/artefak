@@ -55,19 +55,6 @@ jobs:
           --health-timeout=5s
           --health-retries=10
 
-      minio:
-        image: minio/minio:latest
-        env:
-          MINIO_ROOT_USER: minioadmin
-          MINIO_ROOT_PASSWORD: minioadmin
-        ports:
-          - 9000:9000
-        options: >-
-          --health-cmd="curl -sf http://localhost:9000/minio/health/live"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
-
     env:
       APP_ENV: testing
       APP_URL: http://localhost:8000
@@ -89,15 +76,27 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      # S3-compatible store. MinIO images are no longer publicly pullable.
+      # Not a service container because the gateway needs command arguments.
+      - name: Start S3 gateway
+        run: |
+          docker run -d --name s3 -p 9000:9000 -v /data \
+            -e ROOT_ACCESS_KEY=minioadmin -e ROOT_SECRET_KEY=minioadmin \
+            versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158 \
+            --port :9000 --health /health posix /data
+          curl -sf --retry 15 --retry-delay 2 --retry-all-errors http://localhost:9000/health \
+            || (docker logs s3 && exit 1)
+
       - name: Cache Composer
         uses: actions/cache@d4323d4df104b026a6aa633fdb11d772146be0bf  # v4.2.2
         with:
           path: ~/.composer/cache/files
-          key: composer-php85-staging-${{ hashFiles('composer.json') }}
+          key: composer-php85-staging-${{ hashFiles('composer.lock') }}
           restore-keys: composer-php85-staging-
 
       - name: Install PHP dependencies
-        run: composer update --prefer-dist --no-interaction --no-progress
+        # Install the committed lock: this is what deploy.yml ships.
+        run: composer install --prefer-dist --no-interaction --no-progress
         env:
           COMPOSER_CAFILE: /etc/ssl/certs/ca-certificates.crt
 
@@ -107,24 +106,26 @@ jobs:
       - name: Build frontend assets
         run: npm run build
 
-      - name: Create MinIO buckets
+      - name: Create S3 buckets
         run: |
-          pip install awscli --quiet
           aws configure set aws_access_key_id minioadmin
           aws configure set aws_secret_access_key minioadmin
           aws configure set default.region us-east-1
-          aws --endpoint-url http://localhost:9000 s3 mb s3://arteuction-artworks --region us-east-1 || true
-          aws --endpoint-url http://localhost:9000 s3 mb s3://arteuction-books --region us-east-1 || true
+          aws --endpoint-url http://localhost:9000 s3 mb s3://arteuction-artworks --region us-east-1
+          aws --endpoint-url http://localhost:9000 s3 mb s3://arteuction-books --region us-east-1
 
       - name: Prepare staging .env
+        env:
+          STRIPE_TEST_KEY: ${{ secrets.STRIPE_TEST_KEY || 'pk_test_placeholder' }}
+          STRIPE_TEST_SECRET: ${{ secrets.STRIPE_TEST_SECRET || 'sk_test_placeholder' }}
         run: |
           cp .env.staging.example .env
           sed -i 's/DB_HOST=mariadb/DB_HOST=127.0.0.1/' .env
           sed -i 's/REDIS_HOST=redis/REDIS_HOST=127.0.0.1/' .env
           sed -i 's|MEILISEARCH_HOST=http://meilisearch:7700|MEILISEARCH_HOST=http://localhost:7700|' .env
           sed -i 's|AWS_ENDPOINT=http://minio:9000|AWS_ENDPOINT=http://localhost:9000|' .env
-          sed -i 's/STRIPE_KEY=pk_test_REPLACE_ME/STRIPE_KEY=${{ secrets.STRIPE_TEST_KEY || '"'"'pk_test_placeholder'"'"' }}/' .env
-          sed -i 's/STRIPE_SECRET=sk_test_REPLACE_ME/STRIPE_SECRET=${{ secrets.STRIPE_TEST_SECRET || '"'"'sk_test_placeholder'"'"' }}/' .env
+          sed -i "s|^STRIPE_KEY=.*|STRIPE_KEY=${STRIPE_TEST_KEY}|" .env
+          sed -i "s|^STRIPE_SECRET=.*|STRIPE_SECRET=${STRIPE_TEST_SECRET}|" .env
           sed -i 's/APP_ENV=staging/APP_ENV=testing/' .env
           php artisan key:generate
 
@@ -140,33 +141,32 @@ jobs:
       - name: Assert Redis reachable
         run: |
           php artisan tinker --execute="
-            \$r = Redis::ping();
+            \$r = \Illuminate\Support\Facades\Redis::ping();
             echo 'Redis: ' . (\$r ? 'OK' : 'FAIL') . PHP_EOL;
             if (!\$r) exit(1);"
 
       - name: Assert Meilisearch reachable
         run: curl -sf http://localhost:7700/health | grep -q '"status":"available"'
 
-      - name: Assert MinIO reachable
+      - name: Assert S3 buckets exist
         run: |
           aws --endpoint-url http://localhost:9000 s3 ls | grep -q arteuction-artworks
           aws --endpoint-url http://localhost:9000 s3 ls | grep -q arteuction-books
 
-      - name: Assert presign endpoint available (S3 integration)
+      - name: Assert S3 upload and presigned download
         run: |
-          php artisan tinker --execute="
-            \$disk = Storage::disk('s3');
-            \$url = \$disk->temporaryUrl('probe.txt', now()->addMinutes(1));
-            echo 'Presign URL generated: ' . (str_contains(\$url, 'localhost') ? 'OK' : 'FAIL') . PHP_EOL;"
+          OUT=$(php artisan tinker --execute="Storage::disk('s3')->put('probe.txt', 'probe-ok'); echo Storage::disk('s3')->temporaryUrl('probe.txt', now()->addMinutes(1));")
+          URL=$(echo "$OUT" | grep -o 'http://localhost:9000[^[:space:]]*') || (echo "FAIL: no presigned URL: $OUT" && exit 1)
+          curl -sf "$URL" | grep -q "probe-ok"
 
       - name: Assert queue worker processes a job
         run: |
-          php artisan tinker --execute="
-            dispatch(new \App\Jobs\ProcessRefund('probe', 'probe', 0));" 2>/dev/null || true
-          php artisan queue:work --once --queue=default --env=testing 2>/dev/null || true
-          # Confirm failed_jobs is empty (job may not exist — that's fine, we're testing dispatch)
-          COUNT=$(php artisan tinker --execute="echo DB::table('failed_jobs')->count();")
-          echo "Failed jobs after dispatch+work: $COUNT"
+          php artisan tinker --execute="Artisan::queue('inspire');"
+          BEFORE=$(php artisan tinker --execute="echo 'size='.Queue::size();")
+          echo "$BEFORE" | grep -q "size=1" || (echo "FAIL: job not queued: $BEFORE" && exit 1)
+          php artisan queue:work --once
+          AFTER=$(php artisan tinker --execute="echo 'size='.Queue::size().' failed='.DB::table('failed_jobs')->count();")
+          echo "$AFTER" | grep -q "size=0 failed=0" || (echo "FAIL: job not processed: $AFTER" && exit 1)
 
       - name: Assert health endpoint
         run: |
@@ -174,6 +174,17 @@ jobs:
           sleep 3
           curl -sf http://localhost:8000/api/v1/health | grep -q '"status"'
           kill %1 2>/dev/null || true
+
+      # The hard DB guard only accepts a database named exactly arteuction_test.
+      - name: Prepare arteuction_test database
+        run: |
+          mysql -h127.0.0.1 -uroot -psecret -e "
+            CREATE DATABASE arteuction_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+            CREATE USER 'arteuction_test'@'%' IDENTIFIED BY 'arteuction_test';
+            GRANT ALL PRIVILEGES ON arteuction_test.* TO 'arteuction_test'@'%';"
+          cp .env.testing.example .env.testing
+          php artisan key:generate --env=testing
+          php artisan migrate:fresh --force --env=testing
 
       - name: Run full PHPUnit suite
         run: php artisan test --env=testing
