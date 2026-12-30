@@ -189,15 +189,34 @@ final class Phase45ApiTest extends TestCase
         $this->assertEquals(2, $response->json('data.version'));
     }
 
-    public function test_owner_can_mark_file_published(): void
+    public function test_owner_cannot_publish_a_file_that_was_not_checked(): void
+    {
+        $owner = User::factory()->create(['role' => 'artist']);
+        $book  = $this->makeBook($owner);
+        $other = $this->makeBook(User::factory()->create(['role' => 'artist']));
+
+        // The owner registers the stored file of another book as their own.
+        $id = $this->actingAs($owner, 'sanctum')
+            ->postJson("/api/v1/books/{$book->id}/files", [
+                'disk' => 's3', 'path' => "books/published/{$other->id}/1/secret.pdf", 'filename' => 'x.pdf',
+                'mime' => 'application/pdf', 'size_bytes' => 1000, 'sha256' => str_repeat('d', 64), 'type' => 'full',
+            ])->assertCreated()->json('data.id');
+
+        $this->patchJson("/api/v1/books/{$book->id}/files/{$id}", ['status' => 'published'])->assertStatus(422);
+        $this->postJson("/api/v1/book-files/{$id}/complete")->assertStatus(422);
+        $this->assertDatabaseHas('book_files', ['id' => $id, 'status' => 'processing']);
+    }
+
+    public function test_owner_can_publish_a_checked_file_again(): void
     {
         $owner = User::factory()->create(['role' => 'artist']);
         $book  = $this->makeBook($owner);
         $file  = BookFile::create([
             'book_id' => $book->id, 'uploaded_by' => $owner->id,
             'disk' => 's3', 'path' => 'p.pdf', 'filename' => 'p.pdf',
-            'mime' => 'application/pdf', 'size_bytes' => 1000, 'sha256' => str_repeat('d', 64), 'type' => 'full', 'version' => 1, 'status' => 'processing',
+            'mime' => 'application/pdf', 'size_bytes' => 1000, 'sha256' => str_repeat('d', 64), 'type' => 'full', 'version' => 1, 'status' => 'rejected',
         ]);
+        $file->update(['path' => "books/published/{$book->id}/{$file->id}/p.pdf"]);
 
         $this->actingAs($owner, 'sanctum')
             ->patchJson("/api/v1/books/{$book->id}/files/{$file->id}", ['status' => 'published'])

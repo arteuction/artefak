@@ -96,6 +96,11 @@ final class BookFileUploadController extends Controller
             abort(422, 'Only files in processing status can be completed.');
         }
 
+        // The row may have been registered with any path, also one of another book.
+        if (! str_starts_with($bookFile->path, "books/staging/{$book->id}/")) {
+            abort(422, 'The file was not uploaded through an upload intent.');
+        }
+
         if (! $this->storage->exists($bookFile->path)) {
             abort(422, 'Uploaded object not found in staging storage. Please retry the upload.');
         }

@@ -103,4 +103,33 @@ final class LibraryApiTest extends TestCase
             ->assertStatus(201)
             ->assertJsonFragment(['source' => 'admin']);
     }
+
+    public function test_users_cannot_grant_themselves_a_paid_book(): void
+    {
+        $book = $this->makePublishedBook();
+
+        foreach (['buyer', 'artist'] as $role) {
+            $user = User::factory()->create(['role' => $role]);
+            $this->actingAs($user, 'sanctum')
+                ->postJson("/api/v1/books/{$book->id}/grant", ['user_id' => $user->id])
+                ->assertForbidden();
+        }
+
+        $this->assertDatabaseMissing('book_entitlements', ['book_id' => $book->id]);
+    }
+
+    public function test_public_book_data_has_no_private_fields(): void
+    {
+        $book = $this->makePublishedBook();
+        $book->update(['access_password' => 'secret', 'embed_code' => '<iframe>', 'review_note' => 'internal']);
+
+        foreach (["/api/v1/books/{$book->id}", '/api/v1/books'] as $url) {
+            $data = $this->getJson($url)->assertOk()->json();
+            $shown = $data['data'][0] ?? $data;
+            $this->assertSame($book->id, $shown['id']);
+            foreach (['access_password', 'embed_code', 'review_note'] as $field) {
+                $this->assertArrayNotHasKey($field, $shown);
+            }
+        }
+    }
 }

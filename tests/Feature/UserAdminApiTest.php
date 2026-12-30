@@ -181,4 +181,20 @@ final class UserAdminApiTest extends TestCase
             ->patchJson('/api/v1/admin/users/99999999', ['role' => 'artist'])
             ->assertStatus(404);
     }
+
+    public function test_only_an_admin_decides_who_is_an_admin(): void
+    {
+        $operator = $this->operator();
+        $admin    = $this->admin();
+        $buyer    = User::factory()->create(['role' => 'buyer']);
+
+        $this->actingAs($operator);
+        $this->patchJson("/api/v1/admin/users/{$operator->id}", ['role' => 'admin'])->assertForbidden();
+        $this->patchJson("/api/v1/admin/users/{$buyer->id}", ['role' => 'admin'])->assertForbidden();
+        $this->patchJson("/api/v1/admin/users/{$admin->id}", ['role' => 'buyer'])->assertForbidden();
+
+        $this->actingAs($admin)
+            ->patchJson("/api/v1/admin/users/{$buyer->id}", ['role' => 'admin'])
+            ->assertOk();
+    }
 }
