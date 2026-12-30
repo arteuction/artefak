@@ -30,8 +30,8 @@ ARTeuCtion is a Laravel 13.8 / PHP 8.4 monolith with ~150 API routes, 63 Eloquen
 | POST | `/api/v1/logout` | `AuthController@logout` | Token revocation |
 | GET | `/api/v1/user` | `AuthController@user` | Current auth user |
 | POST | `/api/v1/register` | `AuthController@register` | |
-| POST | `/api/v1/password/email` | Password reset | |
-| POST | `/api/v1/password/reset` | Password reset confirm | |
+| POST | `/api/v1/password/email` | none | Laravel never had it. NestJS: `POST /api/v1/auth/forgot-password` |
+| POST | `/api/v1/password/reset` | none | Laravel never had it. NestJS: `POST /api/v1/auth/reset-password` |
 
 ### User / Profile
 | Method | Path | Laravel Controller | Notes |

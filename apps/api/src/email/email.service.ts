@@ -123,4 +123,19 @@ export class EmailService {
       text: `Hello,\n\nPlease confirm that this address is yours: ${link}\n\nThe link works for 24 hours. If you have no ARTeuCtion account, ignore this message.`,
     });
   }
+
+  /** The code is behind a `#`, which browsers do not send. So it is in no log of a server. */
+  sendPasswordReset(to: string, token: string): Promise<void> {
+    return this.letter(to, 'Choose a new ARTeuCtion password', [
+      'Somebody asked for a new password for your ARTeuCtion account. The link below works once and for one hour.',
+      'If it was not you, ignore this message. Your password stays as it is.',
+    ], { label: 'Choose a new password', path: `/reset-password#token=${token}` });
+  }
+
+  sendPasswordChanged(to: string): Promise<void> {
+    return this.letter(to, 'Your ARTeuCtion password was changed', [
+      'The password of your ARTeuCtion account was changed, and every device was signed out.',
+      'If it was not you, choose a new password now. Also change the password of this mailbox, because the change was made with a link that was sent to it.',
+    ], { label: 'Choose a new password', path: '/forgot-password' });
+  }
 }

@@ -1,7 +1,8 @@
 /** What the pages get from auth.ts. The token handling itself is tested in session.test.ts. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAuthUser, logout } from './auth';
-import { currentToken } from './session';
+import axios from 'axios';
+import { getAuthUser, logout, requestPasswordReset, resetPassword } from './auth';
+import { currentToken, hasSession, setAccessToken } from './session';
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('./api', () => ({ api: { get, post } }));
@@ -29,6 +30,25 @@ describe('getAuthUser', () => {
         vi.mocked(currentToken).mockResolvedValue(null);
         expect(await getAuthUser()).toBeNull();
         expect(get).not.toHaveBeenCalled();
+    });
+});
+
+describe('a forgotten password', () => {
+    it('is changed without a session, and signs this browser out only when it was changed', async () => {
+        const send = vi.spyOn(axios, 'post');
+        setAccessToken('a.b.c');
+        send.mockRejectedValueOnce(new Error('refused'));
+        await expect(resetPassword('code', 'new-password')).rejects.toThrow('refused');
+        expect(hasSession()).toBe(true);
+
+        send.mockResolvedValue({ data: {} });
+        await requestPasswordReset('ana@test.com');
+        await resetPassword('code', 'new-password');
+        expect(hasSession()).toBe(false);
+        expect(send.mock.calls.slice(1)).toEqual([
+            ['/api/v1/auth/forgot-password', { email: 'ana@test.com' }],
+            ['/api/v1/auth/reset-password', { token: 'code', password: 'new-password' }, { withCredentials: true }],
+        ]);
     });
 });
 

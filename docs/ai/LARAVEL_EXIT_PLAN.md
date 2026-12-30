@@ -193,7 +193,7 @@ These are the concrete, runnable proofs behind Stage 1/2 exit criteria. None can
 **SG3 — Auth parity (must precede any traffic switch)**
 - [ ] Laravel-created user with `$2y$` hash logs in via NestJS; wrong password → 401 with no account-existence leak.
 - [ ] Refresh rotation and reuse detection work; logout invalidates refresh token.
-- [ ] Password reset and email verification work end-to-end. **Neither application has them.**
+- [ ] Password reset and email verification work end-to-end with a real mail server. NestJS has both. Laravel has neither.
 - Laravel authentication code is retained until SG3 has run in production traffic for at least two weeks.
 
 **SG4 — Stripe rehearsal (P0.4, test mode only)**

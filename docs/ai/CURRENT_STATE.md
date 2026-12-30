@@ -28,7 +28,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 
 | Capability | State in `apps/api/src` |
 |---|---|
-| Accounts and permissions | Works. JWT with rotating refresh tokens, passwords of Laravel users, 12 policies. No password reset, as in Laravel |
+| Accounts and permissions | Works. JWT with rotating refresh tokens, passwords of Laravel users, 12 policies. A forgotten password can be changed with a link from an e-mail; Laravel has no such thing |
 | Auctions | Works: bids with a reserved card payment, automatic bids (off by default), reserve price, closing, winners |
 | Stripe | Checkout, bids with 3-D Secure, transfers, refunds, reversals, payouts of connected accounts. Webhook events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `payment_intent.*` (3), `charge.refunded`, `refund.*` (3), `payout.*` (3) |
 | Settlement | The same amounts as Laravel in 1,200 cases (`tests/Fixtures/settlement-vectors.json`). Not compared with real past sales |

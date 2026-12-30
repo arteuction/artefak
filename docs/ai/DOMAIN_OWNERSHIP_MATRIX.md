@@ -20,7 +20,7 @@ _Brought up to date 2026-12-30. Update after each cutover._
 
 | Domain | Current Owner | Target Owner | NestJS Status | Cutover Prerequisite | Notes |
 |--------|--------------|-------------|---------------|---------------------|-------|
-| **Auth (login/register/refresh/logout)** | Laravel (primary) | NestJS | IN PROGRESS | Sign-in of real Laravel users on staging | Complete, with the password format of Laravel. Neither application has a password reset |
+| **Auth (login/register/refresh/logout)** | Laravel (primary) | NestJS | IN PROGRESS | Sign-in of real Laravel users on staging | Complete, with the password format of Laravel. The reset of a forgotten password exists only in NestJS |
 | **Authorization / Policies** | Laravel (primary) | NestJS | IN PROGRESS | Smoke test on staging | 12 policies; the smoke test in CI checks who gets 403 |
 | **Profile (me, artist-profile, buyer-dashboard)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
 | **Artist** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |

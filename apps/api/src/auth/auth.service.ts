@@ -24,7 +24,7 @@ const verificationSecret = () =>
   crypto.createHmac('sha256', process.env.JWT_SECRET ?? 'change-me-in-production').update('verify-email').digest('hex');
 
 /** MariaDB ends one of two deadlocked transactions with error 1213 and expects a retry. */
-async function retryOnDeadlock<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
+export async function retryOnDeadlock<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await run();
@@ -46,7 +46,7 @@ function normalizeBcryptHash(hash: string): string {
 }
 
 /** Stored with the prefix of PHP: both applications read this table, and Laravel refuses `$2b$`. */
-const hashPassword = async (password: string): Promise<string> => '$2y$' + (await bcrypt.hash(password, 12)).slice(4);
+export const hashPassword = async (password: string): Promise<string> => '$2y$' + (await bcrypt.hash(password, 12)).slice(4);
 
 @Injectable()
 export class AuthService {
@@ -60,7 +60,7 @@ export class AuthService {
 
   // â”€â”€ Credential validation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  async validateCredentials(email: string, password: string): Promise<AuthenticatedUser> {
+  async validateCredentials(email: string, password: string): Promise<AuthenticatedUser & { passwordHash: string }> {
     const user = await this.prisma.user.findUnique({
       where: { email },
       select: { id: true, email: true, role: true, password: true, email_verified_at: true },
@@ -82,12 +82,14 @@ export class AuthService {
       email: user.email,
       role: user.role as UserRole,
       emailVerifiedAt: user.email_verified_at,
+      passwordHash: user.password,
     };
   }
 
   // â”€â”€ Token issuance â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  async issueTokenPair(user: AuthenticatedUser, db: Prisma.TransactionClient = this.prisma): Promise<TokenPair> {
+  /** With `passwordHash` only while that is still the password. Its check takes long enough for somebody to change the password meanwhile. */
+  async issueTokenPair(user: AuthenticatedUser & { passwordHash?: string }, db: Prisma.TransactionClient = this.prisma): Promise<TokenPair> {
     const payload: JwtPayload = { sub: user.id, email: user.email, role: user.role };
 
     const accessToken = this.jwt.sign(payload, {
@@ -100,10 +102,18 @@ export class AuthService {
     const refreshHash  = crypto.createHash('sha256').update(refreshToken).digest('hex');
     const expiresAt    = new Date(Date.now() + REFRESH_TOKEN_TTL * 1000);
 
-    await db.$executeRaw`
-      INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
-      VALUES (${user.id}, ${refreshHash}, ${expiresAt})
-    `;
+    if (user.passwordHash === undefined) {
+      await db.$executeRaw`
+        INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
+        VALUES (${user.id}, ${refreshHash}, ${expiresAt})
+      `;
+    } else {
+      const stored = await db.$executeRaw`
+        INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
+        SELECT id, ${refreshHash}, ${expiresAt} FROM users WHERE id = ${user.id} AND password = ${user.passwordHash}
+      `;
+      if (stored === 0) throw new UnauthorizedException('Invalid credentials');
+    }
 
     return { accessToken, refreshToken };
   }
@@ -172,9 +182,9 @@ export class AuthService {
     `;
   }
 
-  async revokeAllForUser(userId: number): Promise<void> {
+  async revokeAllForUser(userId: number, db: Prisma.TransactionClient = this.prisma): Promise<void> {
     // Also the tokens that were just used: they expire now, so they get no more seconds.
-    await this.prisma.$executeRaw`
+    await db.$executeRaw`
       UPDATE refresh_tokens
       SET revoked_at = COALESCE(revoked_at, UTC_TIMESTAMP()), expires_at = UTC_TIMESTAMP()
       WHERE user_id = ${userId} AND expires_at > UTC_TIMESTAMP()
