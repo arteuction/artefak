@@ -48,7 +48,10 @@ export default function Layout() {
                         <NavLink to="/library" className={navLinkClass}>Library</NavLink>
                         <NavLink to="/metro" className={navLinkClass}>ArtMetro</NavLink>
                         {user?.role === 'artist' && (
-                            <NavLink to="/dashboard" className={navLinkClass}>My works</NavLink>
+                            <>
+                                <NavLink to="/dashboard" end className={navLinkClass}>My works</NavLink>
+                                <NavLink to="/dashboard/sales" className={navLinkClass}>My sales</NavLink>
+                            </>
                         )}
                         {user?.role === 'buyer' && (
                             <NavLink to="/offers" className={navLinkClass}>My offers</NavLink>

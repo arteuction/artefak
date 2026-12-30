@@ -2,9 +2,11 @@ import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityE
 import type { Prisma } from '@prisma/client';
 import { CloseAuctionItemService, type LockedItem } from '../auction/close-auction-item.service';
 import { FOR_SALE } from '../art-lot/mark-lot-sold';
+import { declineReserve, releaseOutbid } from '../auction/undecided-bids';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
+import { StripeService } from '../stripe/stripe.service';
 
 export interface CounterOfferDto {
   counter_offer_cents: number;
@@ -23,6 +25,7 @@ export class ReserveService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly lots: CloseAuctionItemService,
+    private readonly stripe: StripeService,
   ) {}
 
   /** The reserve price is secret, so only the consignor and staff may read it. */
@@ -57,6 +60,20 @@ export class ReserveService {
       });
       return updated;
     }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  /** The seller keeps the work. The money that is reserved on the card of the bidder is freed. */
+  async decline(reserveId: number, user: AuthenticatedUser) {
+    const itemId = await this.authorize(reserveId, user);
+    const declined = await this.prisma.$transaction(async (tx) => {
+      const item = await this.lots.lockItem(tx, itemId);
+      const { status } = await tx.reserves.findUniqueOrThrow({ where: { id: BigInt(reserveId) } });
+      if (item?.status !== 'reserve_not_met' || (status !== 'not_reached' && status !== 'counter_offered'))
+        throw new UnprocessableEntityException(`Reserve #${reserveId} is already resolved (status: ${status}).`);
+      return declineReserve(tx, itemId, BigInt(reserveId), user.id, new Date());
+    }, { isolationLevel: 'ReadCommitted' });
+    await releaseOutbid(this.prisma, this.stripe, [itemId]);
+    return declined;
   }
 
   /** The seller proposes a price between the highest bid and the reserve. */

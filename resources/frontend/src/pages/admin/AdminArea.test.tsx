@@ -201,6 +201,17 @@ describe('what can be done with a row', () => {
         expect(screen.queryByRole('button', { name: /Dispute 9/ })).not.toBeInTheDocument();
     });
 
+    it('a sale that nobody paid ends after a question', async () => {
+        const lot = { id: 4, status: 'sold', sale_mode: 'sell_now', currency: 'EUR', created_at: DATE, artwork: { ...ARTWORK, artist: { id: 7, name: 'Ana' } }, gallery: null, seller: { id: 7, name: 'Ana' }, starting_bid_cents: null, reserve_price_cents: null, buy_now_price_cents: 5000, estimate_low_cents: null, estimate_high_cents: null, auction: null, unpaid: true };
+        mockGet.mockResolvedValue(list([lot, { ...lot, id: 5, unpaid: false }]));
+        show('/admin/lots');
+        await waitFor(() => expect(screen.getAllByRole('button', { name: 'End the unpaid sale: Sea' })).toHaveLength(1));
+        press('End the unpaid sale: Sea');
+        expect(mockPost).not.toHaveBeenCalled();
+        fireEvent.click(form('End the unpaid sale: Sea').getByRole('button', { name: 'End the unpaid sale' }));
+        await waitFor(() => expect(mockPost.mock.calls).toEqual([['/art-lots/4/end-unpaid-sale']]));
+    });
+
     it('a draft consignment is approved', async () => {
         const row = { id: 2, status: 'draft', commission_bps: 1250, starts_at: null, ends_at: null, notes: null, created_at: DATE, artwork: ARTWORK, gallery: null, owner: { id: 7, name: 'Ana' }, consignor: { id: 7, name: 'Ana' } };
         mockGet.mockResolvedValue(list([row, { ...row, id: 3, status: 'active' }]));

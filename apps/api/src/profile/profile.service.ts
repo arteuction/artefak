@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, UnprocessableEntityException } from '@ne
 import type { Prisma } from '@prisma/client';
 import { paged } from '../common/paged';
 import { ARTWORK_FIELDS, artworkView, imageCopies } from '../artwork/artwork-view';
+import { refundedLots } from '../art-lot/lot-rules';
 import { PrismaService } from '../prisma.service';
 
 /** Laravel stores the model class as the type. Both applications read the same rows. */
@@ -193,6 +194,40 @@ export class ProfileService {
         artwork: { ...artworks, image_derivatives: imageCopies(artworks.image_derivatives) },
         amount_cents: bid?.amount_cents ?? null, payment_status: bid?.payment_status ?? null,
         refunded: refunded.has(bid?.stripe_payment_intent_id ?? ''), delivery,
+      })),
+      meta,
+    };
+  }
+
+  /** What this person sells, with the reserve price, which only they and the staff may see. */
+  async getMyLots(userId: number, query: Record<string, unknown> = {}) {
+    const { data, meta } = await paged(this.prisma.art_lots, {
+      where: { consignor_id: BigInt(userId) }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true, sale_mode: true, status: true, currency: true, starting_bid_cents: true, reserve_price_cents: true, buy_now_price_cents: true, created_at: true,
+        artworks: { select: { id: true, title: true, slug: true, image_derivatives: true, art_lots: { orderBy: { id: 'desc' }, take: 1, select: { id: true } } } },
+        auction_items: {
+          where: { auction: { status: { not: 'draft' } } }, orderBy: { id: 'desc' }, take: 1,
+          select: {
+            status: true, auction: { select: { id: true, title: true, status: true, starts_at: true, ends_at: true } },
+            reserves: { select: { id: true, status: true, highest_bid_cents: true, counter_offer_cents: true } },
+          },
+        },
+        consignments: { select: { owner_id: true } }, ownership_transfers: { select: { id: true }, take: 1 },
+        _count: { select: { sell_now_offers: { where: { status: 'submitted' } } } },
+      },
+    }, query);
+    const refunded = await refundedLots(this.prisma, data.filter(({ status }) => status === 'sold').map(({ id }) => id));
+    return {
+      data: data.map(({ artworks: { art_lots: [newest], ...artworks }, auction_items: [item], consignments: consignment, ownership_transfers: handedOver, _count, ...lot }) => ({
+        ...lot, artwork: { ...artworks, image_derivatives: imageCopies(artworks.image_derivatives) }, open_offers: lot.status === 'active' ? _count.sell_now_offers : 0,
+        auction: item ? { ...item.auction, item_status: item.status } : null,
+        refunded: refunded.has(lot.id),
+        // The work is still with its owner, and this person is the owner.
+        can_sell_again: refunded.has(lot.id) && newest.id === lot.id && handedOver.length === 0 && (!consignment || consignment.owner_id === BigInt(userId)),
+        // A highest bid below the reserve, about which the seller has not decided yet. After a counter-offer they can only decline.
+        waiting_bid: item?.status === 'reserve_not_met' && (item.reserves?.status === 'not_reached' || item.reserves?.status === 'counter_offered')
+          ? { reserve_id: item.reserves.id, amount_cents: item.reserves.highest_bid_cents, counter_offer_cents: item.reserves.status === 'counter_offered' ? item.reserves.counter_offer_cents : null } : null,
       })),
       meta,
     };

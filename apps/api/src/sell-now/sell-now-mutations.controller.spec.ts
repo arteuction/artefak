@@ -16,6 +16,7 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { Injectable } from '@nestjs/common';
 import { SellNowController } from './sell-now.controller';
 import { SellNowService } from './sell-now.service';
+import { UnpaidSaleService } from './unpaid-sale.service';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 
 const JWT_SECRET = 'test-sell-now-mut-secret';
@@ -53,7 +54,7 @@ describe('Phase 0.3T — Sell-now offer mutations controller', () => {
     const module: TestingModule = await Test.createTestingModule({
       imports: [PassportModule, JwtModule.register({ secret: JWT_SECRET })],
       controllers: [SellNowController],
-      providers: [{ provide: SellNowService, useValue: mockService }, TestJwtStrategy],
+      providers: [{ provide: SellNowService, useValue: mockService }, { provide: UnpaidSaleService, useValue: {} }, TestJwtStrategy],
     }).compile();
 
     app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());

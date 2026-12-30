@@ -102,6 +102,21 @@ describe('OfferManagePage — loading', () => {
     });
 });
 
+// ── 2b. Pages ─────────────────────────────────────────────────────────────────
+
+describe('OfferManagePage — pages', () => {
+    it('reaches the older offers', async () => {
+        mockGet.mockImplementation(async (_url: string, { params }: { params: { page: number } }) => ({
+            data: { data: [makeOffer({ id: params.page, artwork: { id: 10, title: `Work ${params.page}`, slug: 'w' } })], meta: { current_page: params.page, last_page: 2, per_page: 1, total: 2 } },
+        }));
+        render(<Wrapper><OfferManagePage /></Wrapper>);
+        expect(await screen.findByText('Work 1')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByText('Work 2')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    });
+});
+
 // ── 3. Empty state ────────────────────────────────────────────────────────────
 
 describe('OfferManagePage — empty state', () => {

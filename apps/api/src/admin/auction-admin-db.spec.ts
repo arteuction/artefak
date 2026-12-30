@@ -26,7 +26,7 @@ describeWithDb('Running an auction on MariaDB', () => {
     if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
     await cleanup();
     const closer = new CloseAuctionItemService(db, stripe as any);
-    auctions = new AuctionAdminService(db, closer, stripe as any); bids = new BidConcurrencyService(db); reserves = new ReserveService(db, closer);
+    auctions = new AuctionAdminService(db, closer, stripe as any); bids = new BidConcurrencyService(db); reserves = new ReserveService(db, closer, stripe as any);
     const user = async (key: string, role: any) => (await db.user.create({ data: { name: `${P} ${key}`, email: `${P}-${key}@test.invalid`, password: 'x', role } })).id;
     [seller, buyer] = [await user('Seller', 'artist'), await user('Buyer', 'buyer')];
     boss = Number(await user('Boss', 'admin'));
@@ -144,6 +144,19 @@ describeWithDb('Running an auction on MariaDB', () => {
     await db.auction.update({ where: { id: BigInt(id) }, data: { starts_at: new Date(Date.now() - 2 * DAY), ends_at: new Date(Date.now() - DAY) } });
     await expect(auctions.open(id)).rejects.toThrow('The end of this auction has passed already.');
     expect(await status(id)).toBe('published');
+  });
+
+  it('starts only under rules that count the reserve prices of its lots', async () => {
+    const id = await auction({ ruleset_id: null });
+    for (const reserve_price_cents of [null, 5000n, 0n]) await add(id, await lot({ reserve_price_cents }));
+    await expect(auctions.publish(id)).rejects.toThrow('These lots have a reserve price, but the rules of this auction ignore it: 2.');
+    await expect(auctions.update(id, { status: 'published' })).rejects.toThrow('ignore it: 2.');
+    expect((await auctions.update(id, { status: 'published', ruleset_id: Number(rules) })).data.status).toBe('published');
+    await expect(auctions.update(id, { ruleset_id: null })).rejects.toThrow('ignore it: 2.');
+    await db.auction_rulesets.update({ where: { id: rules }, data: { reserve_enabled: false } });
+    await expect(auctions.open(id)).rejects.toThrow('ignore it: 2.');
+    await db.auction_rulesets.update({ where: { id: rules }, data: { reserve_enabled: true } });
+    expect((await auctions.open(id)).data.status).toBe('live');
   });
 
   it('a lot whose highest bid waits for the seller moves on only when that bid is declined', async () => {

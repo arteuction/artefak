@@ -23,6 +23,7 @@ import { Injectable } from '@nestjs/common';
 
 import { SellNowController } from './sell-now.controller';
 import { SellNowService } from './sell-now.service';
+import { UnpaidSaleService } from './unpaid-sale.service';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 
 const JWT_SECRET = 'test-sellnow-secret';
@@ -103,6 +104,7 @@ describe('Phase 0.3I — SellNow controller', () => {
       controllers: [SellNowController],
       providers: [
         { provide: SellNowService, useValue: mockSellNowService },
+        { provide: UnpaidSaleService, useValue: {} },
         TestJwtStrategy,
       ],
     }).compile();

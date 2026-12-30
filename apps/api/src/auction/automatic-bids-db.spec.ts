@@ -17,7 +17,7 @@ const STEP = 100;
 
 describeWithDb('Automatic bids on MariaDB', () => {
   let db: PrismaService; let payments: BidPaymentService; let auctions: AuctionService;
-  let ana: number; let bob: number; let eve: number; let artworkId: bigint;
+  let seller: number; let ana: number; let bob: number; let eve: number; let artworkId: bigint;
   let n = 0; let pi = 0;
   /** What the card of each payment has reserved. A released payment is taken out. */
   const reserved = new Map<string, number>();
@@ -33,7 +33,7 @@ describeWithDb('Automatic bids on MariaDB', () => {
     payments = new BidPaymentService(db, stripe as any, new BidConcurrencyService(db, gateway as any));
     auctions = new AuctionService(db, stripe as any);
     const user = async (key: string) => Number((await db.user.create({ data: { name: key, email: `${P}-${key}@test.invalid`, password: 'x' } as any })).id);
-    ana = await user('ana'); bob = await user('bob'); eve = await user('eve');
+    seller = await user('seller'); ana = await user('ana'); bob = await user('bob'); eve = await user('eve');
     artworkId = (await db.artworks.create({
       data: { user_id: BigInt(ana), title: 'Work', slug: `${P}-artwork`, medium: 'painting', status: 'in_auction' } as any,
     })).id;
@@ -80,7 +80,7 @@ describeWithDb('Automatic bids on MariaDB', () => {
       data: { title: 'A', slug: key, status: 'live', ruleset_id: ruleset.id, starts_at: new Date(Date.now() - 864e5), ends_at: new Date(Date.now() + 864e5) },
     });
     const lot = await db.art_lots.create({
-      data: { artwork_id: artworkId, sale_mode: 'auction', status: 'active', starting_bid_cents: 1000n, reserve_price_cents: reserve, consignor_id: BigInt(ana) } as any,
+      data: { artwork_id: artworkId, sale_mode: 'auction', status: 'active', starting_bid_cents: 1000n, reserve_price_cents: reserve, consignor_id: BigInt(seller) } as any,
     });
     const item = await db.auctionItem.create({ data: { auction_id: auction.id, art_lot_id: lot.id, lot_number: 1, status: 'open', bid_increment_cents: BigInt(STEP) } });
     return { auction: String(auction.id), id: Number(item.id) };

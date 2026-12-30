@@ -17,6 +17,8 @@ import ResetPasswordPage from './pages/ResetPasswordPage';
 import DashboardPage from './pages/artist/DashboardPage';
 import ArtworkCreatePage from './pages/artist/ArtworkCreatePage';
 import ArtworkEditPage from './pages/artist/ArtworkEditPage';
+import SalesPage from './pages/artist/SalesPage';
+import SellPage from './pages/artist/SellPage';
 import OfferListPage from './pages/buyer/OfferListPage';
 import WonLotsPage from './pages/buyer/WonLotsPage';
 import ConsignmentListPage from './pages/gallery/ConsignmentListPage';
@@ -55,6 +57,8 @@ export default function App() {
                     <Route path="dashboard" element={<DashboardPage />} />
                     <Route path="dashboard/artworks/new" element={<ArtworkCreatePage />} />
                     <Route path="dashboard/artworks/:slug/edit" element={<ArtworkEditPage />} />
+                    <Route path="dashboard/artworks/:slug/sell" element={<SellPage />} />
+                    <Route path="dashboard/sales" element={<SalesPage />} />
                     <Route path="offers" element={<OfferListPage />} />
                     <Route path="wins" element={<WonLotsPage />} />
                     <Route path="library" element={<LibraryHomePage />} />

@@ -5,11 +5,13 @@
  */
 import { ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.types';
+import { ArtworkService } from '../artwork/artwork.service';
 import { ConsignmentService } from '../consignment/consignment.service';
 import { DisputeService } from '../dispute/dispute.service';
 import { PrismaService } from '../prisma.service';
 import { ProfileService } from '../profile/profile.service';
 import { ArtLotService } from './art-lot.service';
+import { markLotSold } from './mark-lot-sold';
 
 const describeWithDb = process.env.DATABASE_URL ? describe : describe.skip;
 const P = 'lcd'; // prefix of every row this suite creates
@@ -57,7 +59,11 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
         `DELETE FROM dispute_evidence WHERE dispute_id IN (${disputeIds})`,
         `DELETE FROM disputes WHERE opened_by IN (${users})`,
         `DELETE FROM ownership_transfers WHERE art_lot_id IN (${lotIds})`,
+        `DELETE FROM settlements WHERE stripe_payment_intent_id LIKE 'pi_${P}_%'`,
         `DELETE FROM sell_now_offers WHERE art_lot_id IN (${lotIds})`,
+        `DELETE FROM reserves WHERE auction_item_id IN (SELECT id FROM auction_items WHERE art_lot_id IN (${lotIds}))`,
+        `DELETE FROM auction_items WHERE art_lot_id IN (${lotIds})`,
+        `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
         `DELETE FROM art_lots WHERE artwork_id IN (${artworks})`,
         `DELETE FROM consignments WHERE artwork_id IN (${artworks})`,
         `DELETE FROM artworks WHERE slug LIKE '${P}-%'`,
@@ -86,8 +92,145 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
       await db.ownership_transfers.create({
         data: { art_lot_id: lot.id, from_user_id: BigInt(owner.id), to_user_id: BigInt(other.id), transfer_price_cents: 1n, transferred_at: new Date() },
       });
+      await db.art_lots.update({ where: { id: lot.id }, data: { status: 'sold' } });
       await expect(lots.createArtLot(owner, { artwork_id: artworkId, sale_mode: 'auction' })).rejects.toThrow(ForbiddenException);
       expect((await lots.createArtLot(admin, { artwork_id: artworkId, sale_mode: 'auction' })).consignor_id).toBe(BigInt(other.id));
+    });
+
+    it('one work is for sale in one lot at a time', async () => {
+      const artwork_id = await newArtwork();
+      const sell = () => lots.createArtLot(owner, { artwork_id, sale_mode: 'auction' });
+      const results = await Promise.allSettled([sell(), sell(), sell()]);
+      const [lot] = results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []));
+      expect(results.flatMap((r) => (r.status === 'rejected' ? [r.reason.message] : []))).toEqual(['This artwork is already for sale.', 'This artwork is already for sale.']);
+      // Nor through a gallery.
+      const { id } = await db.consignments.create({ data: { artwork_id: BigInt(artwork_id), owner_id: BigInt(owner.id), consignor_id: BigInt(owner.id), gallery_id: BigInt(galleryId), status: 'active' } });
+      await expect(consignments.createLot(Number(id), owner, { sale_mode: 'auction' })).rejects.toThrow('This artwork is already for sale.');
+      const becomes = (status: 'unsold' | 'archived' | 'sold', which: object = { artwork_id: BigInt(artwork_id) }) => db.art_lots.updateMany({ where: which, data: { status } });
+      await becomes('unsold'); await sell();
+      await becomes('archived'); const last = await sell();
+      // Sold, but the buyer does not have it yet. The staff must end that sale first.
+      await becomes('sold', { id: last.id });
+      await expect(sell()).rejects.toThrow('the buyer does not have it yet');
+      await expect(consignments.createLot(Number(id), owner, { sale_mode: 'auction' })).rejects.toThrow('the buyer does not have it yet');
+      await expect(lots.createArtLot(admin, { artwork_id, sale_mode: 'auction' })).rejects.toThrow('the buyer does not have it yet');
+      // The whole payment was given back, so the owner still has it.
+      const payment = `pi_${P}_back`;
+      await db.sell_now_offers.create({ data: { art_lot_id: last.id, buyer_id: BigInt(other.id), offered_price_cents: 500n, status: 'paid', stripe_payment_intent_id: payment } });
+      const settlement = await db.settlements.create({ data: { stripe_payment_intent_id: payment, stripe_event_id: 'e', gross_cents: 500, profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000, artist_cents: 0, fund_cents: 0, ops_cents: 0, status: 'partially_refunded' } });
+      await expect(sell()).rejects.toThrow('the buyer does not have it yet');
+      const mineAgain = async () => (await new ProfileService(db).getMyLots(owner.id)).data.find((lot) => lot.id === last.id)!;
+      expect(await mineAgain()).toMatchObject({ refunded: false, can_sell_again: false });
+      await db.settlements.update({ where: { id: settlement.id }, data: { status: 'refunded' } });
+      expect(await mineAgain()).toMatchObject({ refunded: true, can_sell_again: true });
+      await becomes('archived', { id: (await sell()).id });
+      // Handed over: it belongs to the buyer, also for the gallery.
+      await db.ownership_transfers.create({ data: { art_lot_id: last.id, from_user_id: BigInt(owner.id), to_user_id: BigInt(other.id), transfer_price_cents: 1n, transferred_at: new Date() } });
+      await expect(sell()).rejects.toThrow(ForbiddenException);
+      await expect(consignments.createLot(Number(id), owner, { sale_mode: 'auction' })).rejects.toThrow('The artwork has a new owner');
+      const mine = await lots.createArtLot(other, { artwork_id, sale_mode: 'auction' });
+      expect(mine.consignor_id).toBe(BigInt(other.id));
+      // An older sale that nobody paid does not stop the later owner.
+      await becomes('archived', { id: mine.id });
+      await becomes('sold', { id: lot.id });
+      await lots.createArtLot(other, { artwork_id, sale_mode: 'auction' });
+    });
+
+    it('the edition of a work stays as it is while it is for sale and after a sale', async () => {
+      const artwork_id = await newArtwork();
+      const artworks = new ArtworkService(db);
+      const change = (dto: Record<string, unknown>) => artworks.updateArtwork(String(artwork_id), owner.id, owner.role, dto);
+      await change({ is_original: true });
+      const lot = await lots.createArtLot(owner, { artwork_id, sale_mode: 'auction' });
+      await expect(change({ is_original: false })).rejects.toThrow('cannot change once');
+      await expect(change({ edition_total: 5 })).rejects.toThrow('cannot change once');
+      await change({ is_original: true, title: 'New title' }); // the same value is no change
+      await db.art_lots.update({ where: { id: lot.id }, data: { status: 'unsold' } });
+      await change({ is_original: false, edition_total: 5 });
+      await db.art_lots.update({ where: { id: lot.id }, data: { status: 'sold' } });
+      await expect(change({ edition_total: 6 })).rejects.toThrow('cannot change once');
+    });
+
+    it('a sold work that is for sale again is listed again', async () => {
+      const artwork_id = await newArtwork();
+      const status = async () => (await db.artworks.findUniqueOrThrow({ where: { id: BigInt(artwork_id) } })).status;
+      await db.artworks.update({ where: { id: BigInt(artwork_id) }, data: { status: 'sold' } });
+      const { id } = await lots.createArtLot(owner, { artwork_id, sale_mode: 'sell_now', buy_now_price_cents: 500 });
+      expect(await status()).toBe('sold'); // a draft is not for sale yet
+      await db.art_lots.update({ where: { id }, data: { status: 'approved' } });
+      await lots.transition(String(id), 'catalogue', admin);
+      expect(await status()).toBe('listed');
+    });
+
+    it('an edition without a number has as many lots as copies, and stays with the artist', async () => {
+      const artwork_id = await newArtwork();
+      await db.artworks.update({ where: { id: BigInt(artwork_id) }, data: { is_original: false, edition_total: 3 } });
+      const sell = (who = owner) => lots.createArtLot(who, { artwork_id, sale_mode: 'sell_now' });
+      const sold = async (lot: { id: bigint }) => {
+        await db.art_lots.update({ where: { id: lot.id }, data: { status: 'active' } });
+        await db.$transaction((tx) => markLotSold(tx, lot.id, { priceCents: 100n, buyerId: BigInt(other.id), idempotencyKey: `${P}:${lot.id}` }, new Date()));
+        await db.ownership_transfers.create({ data: { art_lot_id: lot.id, from_user_id: BigInt(owner.id), to_user_id: BigInt(other.id), transfer_price_cents: 1n, transferred_at: new Date() } });
+        return (await db.artworks.findUniqueOrThrow({ where: { id: BigInt(artwork_id) } })).status;
+      };
+      expect(await sold(await sell())).toBe('listed');
+      await expect(sell(other)).rejects.toThrow(ForbiddenException); // one copy is not the edition
+      const [second, third] = [await sell(), await sell()];
+      await expect(sell()).rejects.toThrow('All 3 copies are for sale or sold already.');
+      expect(await sold(second)).toBe('listed');
+      expect(await sold(third)).toBe('sold');
+      await expect(sell()).rejects.toThrow('All 3 copies');
+      // A numbered copy is one thing.
+      const numbered = await newArtwork();
+      await db.artworks.update({ where: { id: BigInt(numbered) }, data: { is_original: false, edition_total: 3, edition_number: 2 } });
+      await lots.createArtLot(owner, { artwork_id: numbered, sale_mode: 'auction' });
+      await expect(lots.createArtLot(owner, { artwork_id: numbered, sale_mode: 'auction' })).rejects.toThrow('already for sale');
+    });
+
+    it('the seller takes a lot back, unless somebody may still win it', async () => {
+      const id = await draftLot();
+      await lots.transition(id, 'submit', owner);
+      for (const person of [sales, other]) await expect(lots.transition(id, 'withdraw', person)).rejects.toThrow('Only the seller can withdraw a lot.');
+      expect((await lots.transition(id, 'withdraw', owner)).status).toBe('archived');
+      expect(await events('ArtLot', id)).toEqual(['art_lot.submitted', 'art_lot.withdrawn']);
+      await expect(lots.transition(id, 'submit', owner)).rejects.toThrow("Cannot submit a lot with status 'archived'.");
+
+      const seen = await draftLot({ sale_mode: 'hybrid', buy_now_price_cents: 9000 });
+      await db.art_lots.update({ where: { id: BigInt(seen) }, data: { status: 'active' } });
+      const auction = await db.auction.create({ data: { title: 'Autumn', slug: `${P}-autumn`, status: 'live', starts_at: new Date(), ends_at: new Date() } });
+      const item = await db.auctionItem.create({ data: { auction_id: auction.id, art_lot_id: BigInt(seen), lot_number: 1, status: 'open' } });
+      await expect(lots.transition(seen, 'withdraw', owner)).rejects.toThrow('The lot is in an auction.');
+      await db.auctionItem.update({ where: { id: item.id }, data: { status: 'reserve_not_met' } });
+      const reserve = await db.reserves.create({ data: { auction_item_id: item.id, reserve_price_cents: 3000n, highest_bid_cents: 2000n, status: 'not_reached' } });
+      await expect(lots.transition(seen, 'withdraw', admin)).rejects.toThrow('Please decide about the highest bid first.');
+      await db.reserves.update({ where: { id: reserve.id }, data: { status: 'declined' } });
+      const offers = [];
+      for (const status of ['submitted', 'countered', 'expired'] as const) offers.push(await db.sell_now_offers.create({ data: { art_lot_id: BigInt(seen), buyer_id: BigInt(other.id), offered_price_cents: 500n, status } }));
+      expect((await lots.transition(seen, 'withdraw', owner)).status).toBe('archived');
+      expect((await db.sell_now_offers.findMany({ where: { art_lot_id: BigInt(seen) }, orderBy: { id: 'asc' } })).map(({ status }) => status)).toEqual(['rejected', 'rejected', 'expired']);
+    });
+
+    it('the seller sees what they sell, with the secret price and what waits for them', async () => {
+      const profile = new ProfileService(db);
+      const mine = async (id: string) => (await profile.getMyLots(owner.id, { per_page: '100' })).data.find((lot) => String(lot.id) === id)!;
+      const id = await draftLot({ starting_bid_cents: 1000, reserve_price_cents: 3000 });
+      expect(await mine(id)).toMatchObject({ status: 'draft', sale_mode: 'auction', starting_bid_cents: 1000n, reserve_price_cents: 3000n, artwork: { title: 'Work' }, open_offers: 0, auction: null, waiting_bid: null });
+      expect((await profile.getMyLots(other.id)).data.map((lot) => String(lot.id))).not.toContain(id);
+
+      await db.art_lots.update({ where: { id: BigInt(id) }, data: { status: 'active' } });
+      for (const status of ['submitted', 'rejected'] as const)
+        await db.sell_now_offers.create({ data: { art_lot_id: BigInt(id), buyer_id: BigInt(other.id), offered_price_cents: 500n, status } });
+      const auction = await db.auction.create({ data: { title: 'Winter', slug: `${P}-winter`, status: 'draft', starts_at: new Date(), ends_at: new Date() } });
+      const item = await db.auctionItem.create({ data: { auction_id: auction.id, art_lot_id: BigInt(id), lot_number: 1, status: 'reserve_not_met' } });
+      const reserve = await db.reserves.create({ data: { auction_item_id: item.id, reserve_price_cents: 3000n, highest_bid_cents: 2000n, status: 'not_reached' } });
+      expect(await mine(id)).toMatchObject({ open_offers: 1, auction: null, waiting_bid: null }); // the auction is not announced yet
+      await db.auction.update({ where: { id: auction.id }, data: { status: 'closed' } });
+      expect(await mine(id)).toMatchObject({ auction: { id: auction.id, title: 'Winter', item_status: 'reserve_not_met' }, waiting_bid: { reserve_id: reserve.id, amount_cents: 2000n, counter_offer_cents: null } });
+      await db.reserves.update({ where: { id: reserve.id }, data: { status: 'counter_offered', counter_offer_cents: 2500n } });
+      expect((await mine(id)).waiting_bid).toEqual({ reserve_id: reserve.id, amount_cents: 2000n, counter_offer_cents: 2500n });
+      await db.reserves.update({ where: { id: reserve.id }, data: { status: 'declined' } });
+      expect((await mine(id)).waiting_bid).toBeNull();
+      await db.art_lots.update({ where: { id: BigInt(id) }, data: { status: 'sold' } });
+      expect((await mine(id)).open_offers).toBe(0); // nothing waits for the seller any more
     });
 
     it('refuses invalid prices and modes', async () => {
@@ -135,11 +278,12 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
 
     it('the seller sees all offers on the lot', async () => {
       const id = await draftLot();
+      const before = (await new ProfileService(db).getGalleryOffers(owner.id)).meta.total;
       for (const buyer of [other, sales])
         await db.sell_now_offers.create({ data: { art_lot_id: BigInt(id), buyer_id: BigInt(buyer.id), offered_price_cents: 100n } });
       expect((await lots.listSellNowOffers(id, owner.id, owner.role)).data).toHaveLength(2);
       expect((await lots.listSellNowOffers(id, other.id, other.role)).data).toHaveLength(1);
-      expect((await new ProfileService(db).getGalleryOffers(owner.id)).meta.total).toBe(2);
+      expect((await new ProfileService(db).getGalleryOffers(owner.id)).meta.total).toBe(before + 2);
       expect((await new ProfileService(db).getGalleryOffers(other.id)).meta.total).toBe(0);
     });
   });

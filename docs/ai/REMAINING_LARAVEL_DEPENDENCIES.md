@@ -351,9 +351,30 @@ Every Filament resource has a page under `/admin` in `resources/frontend`. The t
 - An auction starts only when every lot can still be sold and its end is still to come.
 - New: `GET /admin/auctions/{id}`, `GET /admin/auctions/{id}/available-lots`, `GET /admin/lots`.
 
-Without a ruleset, or with one where `reserve_enabled` is off, reserve prices do not count. The page of the auction says it before the start.
+Without a ruleset, or with one where `reserve_enabled` is off, reserve prices do not count. Such an auction is not published or started with a lot that has a reserve price, because its seller was promised to decide about a lower bid.
 
 Stored but without effect in NestJS: `anti_sniping_seconds`, `extension_seconds`, `counter_offer_enabled`, `seller_approval_required`. The page with the rules leaves them out.
+
+### What a seller can do
+
+On the website: `/dashboard/sales` and "Sell" at every listed work. Tested on MariaDB in `art-lot/lots-consignments-disputes-db.spec.ts`, `scheduler/lots-and-transfers-db.spec.ts` and `sell-now/sell-now-db.spec.ts`. Routes for it:
+
+- `GET /my/lots`: what the signed-in person sells, with the reserve price, the auction, the number of open offers and a bid that waits for their decision.
+- `POST /reserves/{id}/decline`: the seller keeps the work. The bid ends, and the reserved money of the bidder is freed.
+- `POST /art-lots/{id}/transitions/withdraw`: the seller takes a lot back, or the staff does it. It becomes `archived`, and its open offers are refused. Not while it is in an auction or a bid waits for a decision.
+- `POST /art-lots/{id}/end-unpaid-sale`: staff only. The lot becomes `unsold`, the offer `expired` or the won lot `payment_failed`.
+
+Rules:
+
+- One work is in one unfinished lot at a time, also through a gallery.
+- A sold work cannot be sold again before the buyer has it, unless the whole payment was given back, or the staff has ended a sale that nobody paid. Of older sales it does not matter how they ended.
+- The staff ends an unpaid sale only after Stripe has closed the way to pay (the payment page, or the payment of a winning bid). When Stripe refuses or does not answer, nothing changes. A winner keeps their time to pay (`payment_deadline`), and a win does not end while money is reserved on the card, because it can still be taken.
+- `is_original`, `edition_number` and `edition_total` cannot change while the work is for sale or after a sale, because the owner and the number of copies depend on them.
+- A `sold` work that is for sale again becomes `listed`.
+- An edition without a number stands for all its copies. It can have as many lots as copies (`edition_total`), stays with the artist, and is `sold` after the last copy.
+- A gallery cannot sell a work that has a new owner since the consignment began.
+- Nobody bids on, buys or makes an offer for their own lot. That includes a work that somebody else sells for them.
+- When a lot is sold, the other open offers for it are refused.
 
 ### Scheduled work
 

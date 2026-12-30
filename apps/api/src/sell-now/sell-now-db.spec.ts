@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 import { ReserveService } from '../reserve/reserve.service';
 import { SellNowService } from './sell-now.service';
+import { UnpaidSaleService, unpaidSales } from './unpaid-sale.service';
 
 const describeWithDb = process.env.DATABASE_URL ? describe : describe.skip;
 const P = 'selldb'; // prefix of every row this suite creates
@@ -19,7 +20,7 @@ describeWithDb('Sell-now on MariaDB', () => {
   let svc: SellNowService;
   let seller: AuthenticatedUser; let buyer: AuthenticatedUser; let other: AuthenticatedUser; let admin: AuthenticatedUser;
   let n = 0;
-  const stripe = { enabled: true, cancelPaymentIntent: jest.fn() as any };
+  const stripe = { enabled: true, cancelPaymentIntent: jest.fn() as any, retrievePaymentIntent: jest.fn() as any, expireCheckoutSession: jest.fn() as any };
 
   beforeAll(async () => {
     db = new PrismaService();
@@ -53,6 +54,7 @@ describeWithDb('Sell-now on MariaDB', () => {
         `DELETE FROM auction_rulesets WHERE name LIKE '${P}-%'`,
         `DELETE l FROM art_lots l JOIN artworks a ON a.id = l.artwork_id WHERE a.slug LIKE '${P}-%'`,
         `DELETE FROM artworks WHERE slug LIKE '${P}-%'`,
+        `DELETE FROM admin_audit_log WHERE actor_id IN (SELECT id FROM users WHERE email LIKE '${P}\\_%')`,
         `DELETE FROM users WHERE email LIKE '${P}\\_%'`,
       ]) await tx.$executeRawUnsafe(sql);
       await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 1');
@@ -176,12 +178,35 @@ describeWithDb('Sell-now on MariaDB', () => {
     expect(stripe.cancelPaymentIntent.mock.calls).toEqual([[`pi_${P}_${n}`]]);
     expect(await db.reserves.findUniqueOrThrow({ where: { id: reserve.id } })).toMatchObject({ status: 'declined', decided_by: null });
     expect(await db.bid.findUniqueOrThrow({ where: { id: bid.id } })).toMatchObject({ status: 'outbid' });
-    const later = new ReserveService(db, new CloseAuctionItemService(db, stripe as any));
+    const later = new ReserveService(db, new CloseAuctionItemService(db, stripe as any), stripe as any);
     await expect(later.waive(Number(reserve.id), seller)).rejects.toThrow('already resolved');
     // Also when the lot went away in another way.
     await db.reserves.update({ where: { id: reserve.id }, data: { status: 'not_reached' } });
     await expect(later.waive(Number(reserve.id), seller)).rejects.toThrow('The lot can no longer be sold (status: sold).');
     await expect(later.counterOffer(Number(reserve.id), seller, { counter_offer_cents: 5500 })).rejects.toThrow('The lot can no longer be sold');
+  });
+
+  it('nobody buys their own lot', async () => {
+    const lot = await newLot({ buy_now_price_cents: 7000n });
+    await expect(offerOn(lot, seller)).rejects.toThrow('You cannot make an offer for your own lot.');
+    await expect(svc.purchaseAtFixedPrice(Number(lot.id), seller.id)).rejects.toThrow('You cannot buy your own lot.');
+    expect(await lotRow(lot.id)).toMatchObject({ status: 'active' });
+    // Nor the work that somebody else sells for them.
+    const { artwork_id } = await lotRow(lot.id);
+    const consignment = await db.consignments.create({ data: { artwork_id, owner_id: BigInt(buyer.id), consignor_id: BigInt(seller.id), status: 'active' } as any });
+    await db.art_lots.update({ where: { id: lot.id }, data: { consignment_id: consignment.id } });
+    await expect(offerOn(lot, buyer)).rejects.toThrow('You cannot make an offer for your own lot.');
+    await expect(svc.purchaseAtFixedPrice(Number(lot.id), buyer.id)).rejects.toThrow('You cannot buy your own lot.');
+    expect(await db.sell_now_offers.count({ where: { art_lot_id: lot.id } })).toBe(0);
+    await db.art_lots.update({ where: { id: lot.id }, data: { consignment_id: null } });
+    await db.consignments.delete({ where: { id: consignment.id } });
+  });
+
+  it('a sale ends the other offers for the lot', async () => {
+    const lot = await newLot();
+    const [won, lost] = [await offerOn(lot), await offerOn(lot, other)];
+    await svc.acceptOffer(won, seller);
+    expect([(await offerRow(won)).status, (await offerRow(lost)).status]).toEqual(['accepted', 'rejected']);
   });
 
   it('paid → delivered → closed, and closing records the new owner once', async () => {
@@ -208,5 +233,83 @@ describeWithDb('Sell-now on MariaDB', () => {
       from_user_id: BigInt(seller.id), to_user_id: BigInt(buyer.id), transfer_price_cents: 5000n, channel: 'sell_now',
     }]);
     expect((await offerRow(id)).status).toBe('closed');
+  });
+
+  describe('a sale that nobody paid', () => {
+    const end = (lot: { id: bigint }) => new UnpaidSaleService(db, stripe as any).end(Number(lot.id), admin.id);
+    beforeEach(() => { stripe.expireCheckoutSession.mockReset(); stripe.cancelPaymentIntent.mockReset(); });
+
+    it('ends only when Stripe has closed the payment page, and the work is for sale again', async () => {
+      const lot = await newLot();
+      await expect(end(lot)).rejects.toThrow('not sold');
+      const id = await offerOn(lot);
+      await svc.acceptOffer(id, seller);
+      await db.sell_now_offers.update({ where: { id: BigInt(id) }, data: { stripe_checkout_session_id: `cs_${id}` } });
+
+      stripe.expireCheckoutSession.mockRejectedValueOnce(new Error('complete'));
+      await expect(end(lot)).rejects.toThrow('not certain');
+      expect([(await offerRow(id)).status, (await lotRow(lot.id)).status]).toEqual(['accepted', 'sold']);
+
+      await end(lot);
+      expect(stripe.expireCheckoutSession).toHaveBeenLastCalledWith(`cs_${id}`);
+      expect((await offerRow(id)).status).toBe('expired');
+      expect(await lotRow(lot.id)).toMatchObject({ status: 'unsold', artworks: { status: 'listed' } });
+      expect(await events(lot.id)).toContain('art_lot.unpaid_sale_ended');
+      await expect(svc.checkoutSession(id, buyer.id)).rejects.toThrow(NotFoundException);
+      await expect(end(lot)).rejects.toThrow('not sold');
+    });
+
+    it('a paid sale does not end', async () => {
+      const lot = await newLot();
+      const id = await offerOn(lot);
+      await svc.acceptOffer(id, seller);
+      await db.sell_now_offers.update({ where: { id: BigInt(id) }, data: { status: 'paid' } });
+      await expect(end(lot)).rejects.toThrow('was paid');
+      expect((await lotRow(lot.id)).status).toBe('sold');
+    });
+
+    it('a payment page that opens while the sale ends is closed', async () => {
+      const lot = await newLot();
+      const id = await offerOn(lot);
+      await svc.acceptOffer(id, seller);
+      const late = { ...stripe, createCheckoutSession: async () => { await end(lot); return { session_id: 'cs_late', checkout_url: 'x' }; } };
+      await expect(new SellNowService(db, late as any).checkoutSession(id, buyer.id)).rejects.toThrow('has ended');
+      expect(stripe.expireCheckoutSession).toHaveBeenCalledWith('cs_late');
+    });
+
+    it('a win ends after the time to pay, but not while money is reserved', async () => {
+      const lot = await newLot({ sale_mode: 'auction', status: 'sold' });
+      const auction = await db.auction.create({ data: { title: 'A', slug: `${P}-unpaid`, status: 'closed', starts_at: new Date(Date.now() - 2 * 864e5), ends_at: new Date(Date.now() - 864e5) } });
+      const item = await db.auctionItem.create({ data: { auction_id: auction.id, art_lot_id: lot.id, lot_number: 1, status: 'sold', fulfillment_status: 'awaiting_payment', payment_deadline: new Date(Date.now() + 864e5) } as any });
+      const bid = await db.bid.create({ data: { auction_item_id: item.id, user_id: BigInt(buyer.id), amount_cents: 5000n, status: 'won', payment_status: 'authorized', stripe_payment_intent_id: `pi_${P}_unpaid` } as any });
+      await db.auctionItem.update({ where: { id: item.id }, data: { winning_bid_id: bid.id } });
+
+      const offered = async () => (await db.art_lots.count({ where: { id: lot.id, ...unpaidSales(new Date()) } })) === 1;
+      await expect(end(lot)).rejects.toThrow('still has time');
+      expect(await offered()).toBe(false);
+      await db.auctionItem.update({ where: { id: item.id }, data: { payment_deadline: new Date(Date.now() - 864e5) } });
+      expect(await offered()).toBe(true);
+      await db.bid.update({ where: { id: bid.id }, data: { authorization_expires_at: new Date(Date.now() + 864e5) } });
+      expect(await offered()).toBe(false);
+      stripe.retrievePaymentIntent.mockResolvedValueOnce({ status: 'requires_capture' });
+      await expect(end(lot)).rejects.toThrow('is reserved');
+      expect(stripe.cancelPaymentIntent).not.toHaveBeenCalled();
+      stripe.retrievePaymentIntent.mockRejectedValueOnce(new Error('no answer'));
+      await expect(end(lot)).rejects.toThrow('not certain');
+
+      stripe.retrievePaymentIntent.mockResolvedValue({ status: 'canceled' });
+      stripe.cancelPaymentIntent.mockRejectedValueOnce(new Error('already captured'));
+      await expect(end(lot)).rejects.toThrow('not certain');
+      // The winner gives another card while Stripe answers.
+      stripe.cancelPaymentIntent.mockImplementationOnce(async () => { await db.bid.update({ where: { id: bid.id }, data: { stripe_payment_intent_id: `pi_${P}_new` } }); });
+      await expect(end(lot)).rejects.toThrow('another card');
+      expect((await lotRow(lot.id)).status).toBe('sold');
+
+      await end(lot);
+      expect(stripe.cancelPaymentIntent).toHaveBeenLastCalledWith(`pi_${P}_new`);
+      expect(await db.auctionItem.findUniqueOrThrow({ where: { id: item.id } })).toMatchObject({ fulfillment_status: 'payment_failed', payment_deadline: null });
+      expect((await db.bid.findUniqueOrThrow({ where: { id: bid.id } })).payment_status).toBe('canceled');
+      expect((await lotRow(lot.id)).status).toBe('unsold');
+    });
   });
 });

@@ -4,6 +4,7 @@ import {
 import type { Prisma, sell_now_offers } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { appUrl } from '../common/public-urls';
+import { sellsLot } from '../art-lot/lot-rules';
 import { markLotSold } from '../art-lot/mark-lot-sold';
 import { declineUndecided, releaseOutbid } from '../auction/undecided-bids';
 import { appendDomainEvent } from '../settlement/append-domain-event';
@@ -18,7 +19,7 @@ export interface CreateSellNowOfferDto {
 }
 
 interface LockedLot {
-  id: bigint; status: string; consignor_id: bigint | null; gallery_id: bigint | null;
+  id: bigint; status: string; consignor_id: bigint | null; consignment_id: bigint | null; gallery_id: bigint | null;
   buy_now_price_cents: bigint | null; buy_now_expires_at: Date | null; currency: string;
 }
 
@@ -38,6 +39,7 @@ export class SellNowService {
 
     return this.withLockedLot(BigInt(artLotId), async (tx, lot, now) => {
       if (lot.status !== 'active') throw new UnprocessableEntityException(`The lot is not available for offers (status: ${lot.status}).`);
+      if (await sellsLot(tx, lot, buyerId)) throw new UnprocessableEntityException('You cannot make an offer for your own lot.');
       const active = await tx.sell_now_offers.findFirst({
         where: { art_lot_id: lot.id, buyer_id: BigInt(buyerId), status: { notIn: ['rejected', 'expired', 'closed'] } },
         select: { id: true },
@@ -60,6 +62,7 @@ export class SellNowService {
     const freed: bigint[] = [];
     const bought = await this.withLockedLot(BigInt(artLotId), async (tx, lot, now) => {
       if (lot.status !== 'active') throw new UnprocessableEntityException(`The lot is not available (status: ${lot.status}).`);
+      if (await sellsLot(tx, lot, buyerId)) throw new UnprocessableEntityException('You cannot buy your own lot.');
       if (lot.buy_now_price_cents === null) throw new UnprocessableEntityException('The lot has no fixed price.');
       if (lot.buy_now_expires_at !== null && lot.buy_now_expires_at < now)
         throw new UnprocessableEntityException('The Buy Now window for this lot has expired.');
@@ -217,7 +220,7 @@ export class SellNowService {
     if (offer.stripe_checkout_session_id) {
       const open = await this.stripe.retrieveSession(offer.stripe_checkout_session_id);
       if (open?.status === 'open') return { url: open.url };
-      if (open?.status === 'complete') throw new ConflictException('This offer is already being paid');
+      if (open?.status === 'complete' && !(await this.stripe.paymentFailed(open))) throw new ConflictException('This offer is already being paid');
     }
 
     // The webhook finds the offer by this metadata key and by the stored session id.
@@ -238,10 +241,14 @@ export class SellNowService {
       idempotencyKey: `sell_now_offer_${offerId}_after_${offer.stripe_checkout_session_id ?? 'none'}`,
     });
     if (!session.session_id) throw new ServiceUnavailableException('Payments are not set up.');
-    await this.prisma.sell_now_offers.update({
-      where: { id: offer.id },
+    const { count } = await this.prisma.sell_now_offers.updateMany({
+      where: { id: offer.id, status: 'accepted' },
       data:  { stripe_checkout_session_id: session.session_id, updated_at: new Date() },
     });
+    if (count === 0) { // the staff has just ended this sale
+      await this.stripe.expireCheckoutSession(session.session_id);
+      throw new ConflictException('This sale has ended.');
+    }
     return { url: session.checkout_url };
   }
 
@@ -302,7 +309,7 @@ export class SellNowService {
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM auction_items WHERE art_lot_id = ${lotId} ORDER BY id FOR UPDATE`;
       const [lot] = await tx.$queryRaw<LockedLot[]>`
-        SELECT id, status, consignor_id, gallery_id, buy_now_price_cents, buy_now_expires_at, currency
+        SELECT id, status, consignor_id, consignment_id, gallery_id, buy_now_price_cents, buy_now_expires_at, currency
         FROM art_lots WHERE id = ${lotId} FOR UPDATE
       `;
       if (!lot) throw new NotFoundException(`Art lot ${lotId} not found`);
