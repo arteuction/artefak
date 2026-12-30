@@ -339,4 +339,4 @@ Differences from Laravel:
 - The copies are made in the same request and not in a queue. One picture is processed at a time.
 - A small picture is not enlarged, and a photo that was taken sideways stands upright.
 - The staff route that accepted any key as an approved image is gone. So is the event that a scheduled job marked as done without making copies.
-- `GET /artworks/{artwork}/images/url` gives the original only to the artist and the staff. It was public.
+- `GET /artworks/{artwork}/images/url` gives the original to the artist and the staff.
