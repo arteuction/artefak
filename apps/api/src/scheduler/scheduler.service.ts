@@ -3,9 +3,12 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma.service';
 import { StripeService } from '../stripe/stripe.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
+import { moneyText } from '../common/money-text';
+import { OperationalAlertsService } from './operational-alerts.service';
 
 /**
- * Scheduled task runner — mirrors Laravel Kernel scheduler exactly.
+ * Scheduled work of the auctions and of the transfers. The rest of the Laravel schedule is in
+ * domain-events, operational-alerts and nightly-reconciliation.
  *
  * auction:close-expired-lots    → every minute (matches Laravel schedule)
  * auction:expire-bid-authorizations → every hour
@@ -21,6 +24,7 @@ export class SchedulerService {
     private readonly prisma: PrismaService,
     private readonly stripe: StripeService,
     private readonly closeItem: CloseAuctionItemService,
+    private readonly alerts: OperationalAlertsService,
   ) {}
 
   /**
@@ -95,9 +99,10 @@ export class SchedulerService {
         });
 
         if (bid.status === 'won') {
-          this.logger.warn(
-            `Winning bid ${bid.id} (item ${bid.auction_item_id}) authorization expired — ` +
-            `winner ${bid.user_id} must re-authorize EUR ${Number(bid.amount_cents) / 100}`
+          this.alerts.alert(
+            'winner_authorization_expired',
+            `The card reservation of winning bid ${bid.id} (item ${bid.auction_item_id}) expired. The winner has to authorize the payment again.`,
+            { bid_id: Number(bid.id), auction_item_id: Number(bid.auction_item_id), user_id: Number(bid.user_id), amount_cents: Number(bid.amount_cents) },
           );
         }
 
@@ -108,82 +113,6 @@ export class SchedulerService {
     }
 
     if (processed > 0) this.logger.log(`Expired ${processed} bid authorization(s)`);
-  }
-
-  /**
-   * Every 30 seconds: dispatch pending domain_events to event listeners.
-   *
-   * Multi-instance safety: each event is claimed atomically with an UPDATE WHERE
-   * status='pending'. Only one instance can transition a row from pending→processing.
-   * An instance that crashes leaves the row in 'processing'; a lease expiry scan
-   * (see recoverStaleClaims) resets it to 'pending' after LEASE_TIMEOUT_MS.
-   */
-  private static readonly DOMAIN_EVENT_LEASE_MS = 5 * 60 * 1000; // 5 min
-
-  @Cron('*/30 * * * * *', { name: 'dispatch-domain-events' })
-  async dispatchDomainEvents(): Promise<void> {
-    const now = new Date();
-
-    const events = await this.prisma.domain_events.findMany({
-      where: { status: 'pending' as any, next_attempt_at: { lte: now } },
-      orderBy: [{ next_attempt_at: 'asc' }],
-      take: 50,
-    });
-
-    if (events.length === 0) return;
-
-    let dispatched = 0;
-    for (const event of events) {
-      // Atomic claim: UPDATE ... WHERE status = 'pending' AND id = ?
-      // If another instance already claimed it, rowsAffected = 0 and we skip.
-      const claimed = await this.prisma.$executeRaw`
-        UPDATE domain_events
-        SET    status = 'processing',
-               attempt = attempt + 1,
-               lease_expires_at = ${new Date(Date.now() + SchedulerService.DOMAIN_EVENT_LEASE_MS)},
-               updated_at = ${new Date()}
-        WHERE  id = ${event.id}
-          AND  status = 'pending'
-      `;
-      if (claimed === 0) continue; // another instance claimed it
-
-      try {
-        await this.handleDomainEvent(event.event_type, JSON.parse(event.payload));
-
-        await this.prisma.$executeRaw`
-          UPDATE domain_events
-          SET status = 'dispatched', lease_expires_at = NULL, updated_at = ${new Date()}
-          WHERE id = ${event.id}
-        `;
-        dispatched++;
-      } catch (err: any) {
-        const backoffSecs = Math.min(300, 30 * Math.pow(2, event.attempt));
-        const nextAttempt = new Date(Date.now() + backoffSecs * 1000);
-        await this.prisma.$executeRaw`
-          UPDATE domain_events
-          SET status = 'pending', lease_expires_at = NULL,
-              last_error = ${(err as any)?.message?.slice(0, 500)},
-              next_attempt_at = ${nextAttempt}, updated_at = ${new Date()}
-          WHERE id = ${event.id}
-        `;
-        this.logger.error(`domain_event ${event.id} (${event.event_type}) failed: ${err?.message}`);
-      }
-    }
-
-    if (dispatched > 0) this.logger.log(`Dispatched ${dispatched} domain event(s)`);
-  }
-
-  private async handleDomainEvent(eventType: string, payload: unknown): Promise<void> {
-    switch (eventType) {
-      case 'artwork.published':
-      case 'auction.closed':
-      case 'bid.won':
-      case 'settlement.completed':
-        this.logger.debug(`domain_event '${eventType}' received — no handler yet`);
-        break;
-      default:
-        this.logger.debug(`domain_event '${eventType}' has no registered handler`);
-    }
   }
 
   /**
@@ -251,13 +180,12 @@ export class SchedulerService {
           // 3. Neither present → create new transfer (first attempt).
           const existingTransferId = entry.stripe_transfer_id;
           if (existingTransferId) {
-            const reconciled = await this.stripe.retrieveTransfer(existingTransferId);
-            if (reconciled) {
-              this.logger.log(`transfer_outbox ${entry.id}: reconciled existing Stripe transfer ${existingTransferId}`);
-              await this.markTransferDispatched(entry.id, entry.settlement_line_id, existingTransferId);
-              dispatched++;
-              continue;
-            }
+            // Throws when Stripe does not know the transfer or does not answer: never pay again then.
+            await this.stripe.retrieveTransfer(existingTransferId);
+            this.logger.log(`transfer_outbox ${entry.id}: reconciled existing Stripe transfer ${existingTransferId}`);
+            await this.markTransferDispatched(entry.id, entry.settlement_line_id, existingTransferId);
+            dispatched++;
+            continue;
           }
 
           // Ensure a stable external_ref exists before calling Stripe.
@@ -272,24 +200,22 @@ export class SchedulerService {
 
           const transferGroup = `outbox:${externalRef}`;
 
-          // If no stripe_transfer_id yet, try to find an existing transfer via
+          // Try to find an existing transfer via
           // transfer_group (covers crash after Stripe accepted but before DB write).
           // Verifies exact external_ref, amount, currency and destination to avoid
           // blindly accepting any transfer in the group.
-          if (!existingTransferId) {
-            const found = await this.stripe.findTransferByGroup({
-              transferGroup,
-              externalRef,
-              amountCents: Number(entry.amount_cents),
-              currency: entry.currency,
-              destination: stripeAccount,
-            });
-            if (found) {
-              this.logger.log(`transfer_outbox ${entry.id}: found orphaned Stripe transfer ${found.transfer_id} via transfer_group`);
-              await this.markTransferDispatched(entry.id, entry.settlement_line_id, found.transfer_id);
-              dispatched++;
-              continue;
-            }
+          const found = await this.stripe.findTransferByGroup({
+            transferGroup,
+            externalRef,
+            amountCents: Number(entry.amount_cents),
+            currency: entry.currency,
+            destination: stripeAccount,
+          });
+          if (found) {
+            this.logger.log(`transfer_outbox ${entry.id}: found orphaned Stripe transfer ${found.transfer_id} via transfer_group`);
+            await this.markTransferDispatched(entry.id, entry.settlement_line_id, found.transfer_id);
+            dispatched++;
+            continue;
           }
 
           // The sale was refunded while this row waited for a retry. Sending the money now would pay
@@ -324,7 +250,7 @@ export class SchedulerService {
             WHERE id = ${entry.id}
           `;
 
-          this.logger.log(`transfer_outbox ${entry.id}: EUR ${Number(entry.amount_cents) / 100} dispatched to ${stripeAccount} (${result?.transfer_id ?? 'no-id'})`);
+          this.logger.log(`transfer_outbox ${entry.id}: ${moneyText(entry.amount_cents, entry.currency)} dispatched to ${stripeAccount} (${result?.transfer_id ?? 'no-id'})`);
           if (result?.transfer_id) {
             await this.markTransferDispatched(entry.id, entry.settlement_line_id, result.transfer_id);
             dispatched++;
@@ -478,14 +404,7 @@ export class SchedulerService {
   async recoverStaleClaims(): Promise<void> {
     const now = new Date();
 
-    const [domainRecovered, transferRecovered, reversalRecovered] = await Promise.all([
-      this.prisma.$executeRaw`
-        UPDATE domain_events
-        SET    status = 'pending', lease_expires_at = NULL, updated_at = ${now}
-        WHERE  status = 'processing'
-          AND  lease_expires_at IS NOT NULL
-          AND  lease_expires_at < ${now}
-      `,
+    const [transferRecovered, reversalRecovered] = await Promise.all([
       this.prisma.$executeRaw`
         UPDATE transfer_outbox
         SET    status = 'pending', lease_expires_at = NULL, updated_at = ${now}
@@ -502,8 +421,6 @@ export class SchedulerService {
       `,
     ]);
 
-    if (Number(domainRecovered) > 0)
-      this.logger.warn(`Recovered ${Number(domainRecovered)} stale domain_event claim(s)`);
     if (Number(transferRecovered) > 0)
       this.logger.warn(`Recovered ${Number(transferRecovered)} stale transfer_outbox claim(s)`);
     if (Number(reversalRecovered) > 0)

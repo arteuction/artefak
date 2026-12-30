@@ -52,7 +52,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
 
     bids      = new BidConcurrencyService(db, gateway as any);
     closer    = new CloseAuctionItemService(db, stripe as any, gateway as any);
-    scheduler = new SchedulerService(db, stripe as any, closer);
+    scheduler = new SchedulerService(db, stripe as any, closer, { alert: fn() } as any);
     admin     = new AdminService(db, closer);
     refunds   = new RefundService(db);
     reserves  = new ReserveService(db, closer);

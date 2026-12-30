@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import nodemailer, { Transporter } from 'nodemailer';
+import { moneyText } from '../common/money-text';
 import { appUrl } from '../common/public-urls';
 
 export interface SendEmailParams {
@@ -8,6 +9,8 @@ export interface SendEmailParams {
   html: string;
   text?: string;
 }
+
+export interface Recipient { name: string; email: string }
 
 /** Names and titles are typed by users. In a message they must stay text. */
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -35,6 +38,9 @@ export class EmailService {
         port,
         secure: port === 465,
         auth: { user, pass },
+        connectionTimeout: 15_000,
+        greetingTimeout: 15_000,
+        socketTimeout: 60_000,
       });
     } else {
       this.transport = null;
@@ -43,7 +49,7 @@ export class EmailService {
 
   async send(params: SendEmailParams): Promise<void> {
     if (!this.transport) {
-      this.logger.warn(`Email not configured — suppressing "${params.subject}" to ${params.to}`);
+      this.logger.warn(`Email not configured — suppressing "${params.subject}"`);
       return;
     }
 
@@ -56,23 +62,47 @@ export class EmailService {
     });
   }
 
-  async sendOutbidNotification(to: string, artworkTitle: string, newBidCents: number, currency: string): Promise<void> {
-    const amount = (newBidCents / 100).toFixed(2);
-    await this.send({
-      to,
-      subject: `You've been outbid on "${artworkTitle}"`,
-      html: `<p>Someone placed a higher bid of <strong>${currency} ${amount}</strong> on <em>${escapeHtml(artworkTitle)}</em>.</p><p>Visit ARTeuCtion to place a new bid.</p>`,
-      text: `You've been outbid on "${artworkTitle}". New highest bid: ${currency} ${amount}.`,
+  /** `lines` and the label are plain text. */
+  private letter(to: Recipient, subject: string, lines: string[], link: { label: string; path: string }): Promise<void> {
+    const all = [`Hello ${to.name},`, ...lines];
+    const url = `${appUrl()}${link.path}`;
+    return this.send({
+      to: to.email,
+      subject,
+      html: `${all.map((line) => `<p>${escapeHtml(line)}</p>`).join('')}<p><a href="${escapeHtml(url)}">${escapeHtml(link.label)}</a></p>`,
+      text: `${all.join('\n\n')}\n\n${link.label}: ${url}`,
     });
   }
 
+  sendOutbidNotification(to: Recipient, lot: { title: string; auctionId: bigint; bestCents: bigint; nextCents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `You have been outbid: ${lot.title}`, [
+      `Somebody placed a higher bid on "${lot.title}".`,
+      `Highest bid now: ${moneyText(lot.bestCents, lot.currency)}. Your next bid must be at least ${moneyText(lot.nextCents, lot.currency)}.`,
+    ], { label: 'Bid again', path: `/auctions/${lot.auctionId}/live` });
+  }
+
+  sendOfferAccepted(to: Recipient, offer: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `Offer accepted: ${offer.title}`, [
+      `The offer for "${offer.title}" was accepted.`,
+      `Agreed price: ${moneyText(offer.cents, offer.currency)}.`,
+      'The gallery will contact you about payment and delivery.',
+    ], { label: 'See your offers', path: '/offers' });
+  }
+
+  sendConsignmentChanges(to: Recipient, consignment: { title: string; gallery: string | null; reason: string }): Promise<void> {
+    return this.letter(to, `Changes requested: ${consignment.title}`, [
+      `${consignment.gallery ?? 'The gallery'} looked at your consignment of "${consignment.title}" and asks for changes.`,
+      `Reason: ${consignment.reason}`,
+    ], { label: 'See your consignments', path: '/gallery/consignments' });
+  }
+
   async sendPaymentConfirmation(to: string, artworkTitle: string, amountCents: number, currency: string): Promise<void> {
-    const amount = (amountCents / 100).toFixed(2);
+    const amount = moneyText(amountCents, currency);
     await this.send({
       to,
       subject: `Payment confirmed for "${artworkTitle}"`,
-      html: `<p>Your payment of <strong>${currency} ${amount}</strong> for <em>${escapeHtml(artworkTitle)}</em> has been confirmed.</p>`,
-      text: `Payment of ${currency} ${amount} confirmed for "${artworkTitle}".`,
+      html: `<p>Your payment of <strong>${amount}</strong> for <em>${escapeHtml(artworkTitle)}</em> has been confirmed.</p>`,
+      text: `Payment of ${amount} confirmed for "${artworkTitle}".`,
     });
   }
 

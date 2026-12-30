@@ -71,12 +71,8 @@ export class StripeService {
 
   async retrieveTransfer(transferId: string): Promise<{ transfer_id: string; amount: number } | null> {
     if (!this.stripe) return null;
-    try {
-      const transfer = await this.stripe.transfers.retrieve(transferId);
-      return { transfer_id: transfer.id, amount: transfer.amount };
-    } catch {
-      return null; // Not found or API error — treat as "does not exist"
-    }
+    const transfer = await this.stripe.transfers.retrieve(transferId);
+    return { transfer_id: transfer.id, amount: transfer.amount };
   }
 
   /**
@@ -84,9 +80,9 @@ export class StripeService {
    *
    * transfer_group is a grouping hint, not a unique constraint at Stripe. We verify
    * that the match has the correct external_ref in metadata, plus matching destination,
-   * currency and amount. If multiple transfers match or none match verification,
-   * returns null and the caller must raise a reconciliation incident rather than
-   * creating a new transfer.
+   * currency and amount. Returns null only when Stripe has no transfer in the group, so
+   * that a new one is safe. Throws when it is not clear: several match, those in the group
+   * do not match, or Stripe does not answer.
    */
   async findTransferByGroup(params: {
     transferGroup: string;
@@ -96,47 +92,21 @@ export class StripeService {
     destination: string;
   }): Promise<{ transfer_id: string; amount: number } | null> {
     if (!this.stripe) return null;
-    try {
-      const list = await this.stripe.transfers.list({
-        transfer_group: params.transferGroup,
-        limit: 10, // fetch more than 1 so we can detect unexpected duplicates
-      });
-      const { data } = list;
-      if (data.length === 0) return null;
+    // More than one, so that unexpected duplicates are seen.
+    const { data } = await this.stripe.transfers.list({ transfer_group: params.transferGroup, limit: 10 });
+    if (data.length === 0) return null;
 
-      const verified = data.filter(t =>
-        t.metadata?.['external_ref'] === params.externalRef &&
-        t.destination === params.destination &&
-        t.currency === params.currency.toLowerCase() &&
-        t.amount === params.amountCents,
-      );
+    const verified = data.filter(t =>
+      t.metadata?.['external_ref'] === params.externalRef &&
+      t.destination === params.destination &&
+      t.currency === params.currency.toLowerCase() &&
+      t.amount === params.amountCents,
+    );
+    if (verified.length === 1) return { transfer_id: verified[0].id, amount: verified[0].amount };
 
-      if (verified.length === 1) {
-        return { transfer_id: verified[0].id, amount: verified[0].amount };
-      }
-
-      if (verified.length > 1) {
-        // Multiple verified matches: ambiguous state — do not proceed automatically
-        this.logger.error(
-          `[reconciliation] transfer_group=${params.transferGroup} external_ref=${params.externalRef} ` +
-          `matched ${verified.length} transfers: ${verified.map(t => t.id).join(', ')} — ` +
-          `MANUAL RECONCILIATION REQUIRED`
-        );
-        return null; // caller must not create a new transfer
-      }
-
-      // Transfers exist in this group but none match verification criteria —
-      // log for investigation and do not proceed
-      this.logger.error(
-        `[reconciliation] transfer_group=${params.transferGroup} has ${data.length} transfer(s) ` +
-        `but none match external_ref/amount/currency/destination — ` +
-        `found: ${data.map(t => `${t.id}(${t.amount}${t.currency})`).join(', ')} — ` +
-        `MANUAL RECONCILIATION REQUIRED`
-      );
-      return null;
-    } catch {
-      return null;
-    }
+    throw new Error(
+      `Check Stripe by hand: ${verified.length} of the ${data.length} transfer(s) in ${params.transferGroup} match (${data.map(t => t.id).join(', ')})`,
+    );
   }
 
   /** Reverses (part of) a prior transfer to a connected account. Idempotent on the supplied key. */
@@ -172,6 +142,21 @@ export class StripeService {
       metadata: params.metadata,
     });
     return { id: intent.id, status: intent.status };
+  }
+
+  /**
+   * What Stripe received and sent to connected accounts in a period, in cents. The end is exclusive.
+   * Card payments are of type `charge`, other methods of type `payment`. Transfers are negative there.
+   */
+  async balanceTotals(from: Date, until: Date): Promise<{ received: bigint; transferred: bigint }> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read the balance');
+    const created = { gte: Math.floor(from.getTime() / 1000), lt: Math.floor(until.getTime() / 1000) };
+    const sum = async (type: string): Promise<bigint> => {
+      let total = 0n;
+      for await (const entry of this.stripe!.balanceTransactions.list({ type, created, limit: 100 })) total += BigInt(entry.amount);
+      return total;
+    };
+    return { received: (await sum('charge')) + (await sum('payment')), transferred: -(await sum('transfer')) };
   }
 
   /** Releases an authorized, not captured PaymentIntent. */

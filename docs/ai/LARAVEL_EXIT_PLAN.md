@@ -117,8 +117,8 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 | Image Processing | intervention/image + GenerateArtworkDerivativesJob | `sharp`, in the request that confirms an upload | IMPLEMENTED, real-bucket run pending |
 | Full-text Search | laravel/scout + Meilisearch | `MeilisearchService` | IMPLEMENTED, relevance parity unverified |
 | Queue Workers | Laravel Horizon / artisan queue:listen | DB outbox + lease claims + cron (no BullMQ) | PARTIAL — design decision pending |
-| Scheduled Tasks | app/Console/Kernel.php | 5 `@nestjs/schedule` crons | PARTIAL |
-| Email/Notifications | Postmark/Resend via Laravel Mail | `EmailService` (nodemailer, 5 templates) | IMPLEMENTED, triggers unverified |
+| Scheduled Tasks | routes/console.php | `@nestjs/schedule` crons in `apps/api/src/scheduler` | IMPLEMENTED, parallel run pending |
+| Email/Notifications | Postmark/Resend via Laravel Mail | `EmailService` and `EventMailsService` (nodemailer) | IMPLEMENTED, real mail provider not tried |
 | Admin Panel | Filament 4.0 (5 resources) | Not implemented | MISSING |
 | Activity Log | spatie/laravel-activitylog | Not implemented | MISSING |
 | PDF Generation | barryvdh/laravel-dompdf | Not implemented | MISSING |
@@ -131,11 +131,11 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 
 | Job | Purpose | NestJS Equivalent |
 |-----|---------|-------------------|
-| CloseAuctionItemJob | Closes auction items at scheduled end time | MISSING |
-| DispatchStripeTransfer | Sends payout to Stripe connected accounts | MISSING |
-| DispatchStripeReversal | Processes refund via Stripe | MISSING |
+| CloseAuctionItemJob | Closes auction items at scheduled end time | IMPLEMENTED (`CloseAuctionItemService`, cron) |
+| DispatchStripeTransfer | Sends payout to Stripe connected accounts | IMPLEMENTED (cron), Stripe test mode not run |
+| DispatchStripeReversal | Processes refund via Stripe | IMPLEMENTED (cron), Stripe test mode not run |
 | GenerateArtworkDerivativesJob | Generates image thumbnails/derivatives via S3 | IMPLEMENTED (`ArtworkImageService`) |
-| HandleStripeWebhook | Routes incoming Stripe events | MISSING |
+| HandleStripeWebhook | Routes incoming Stripe events | IMPLEMENTED (`WebhookHandlerService`), shadow comparison not started |
 
 ### CLI Commands
 
@@ -184,7 +184,7 @@ In priority order:
 5. **Search** — NestJS uses SQL LIKE. Laravel uses Meilisearch. Full-text relevance, faceting, and performance will diverge unless Meilisearch is connected.
 6. **WebSocket/Realtime** — No Reverb equivalent. Live bidding UI depends on realtime events.
 7. **Admin panel** — Seven Filament resources have no replacement. Operations cannot manage the platform without this.
-8. **Scheduled tasks** — Seven critical commands (reconciliation, lot closing, bid expiry, alerts) have no NestJS scheduler equivalent.
+8. **Scheduled tasks** — ported, but the 14-day parallel run has not started.
 9. **Email/notifications** — Zero implementation. Registration confirmation, bid outbid notifications, payment receipts are all absent.
 10. **Reconciliation and ledger views** — Admin financial oversight routes are all stubs.
 

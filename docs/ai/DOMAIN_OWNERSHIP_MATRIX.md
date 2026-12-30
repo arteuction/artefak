@@ -65,7 +65,7 @@ _Generated: 2026-11-03. **Statuses rebased 2026-11-11** against `apps/api/src` (
 | **ArtMetro (artifacts, routes, QR)** | Laravel (primary) | NestJS | NOT STARTED | ArtMetro product decisions | Stubs only |
 | **Admin Panel** | Laravel (Filament) | TBD | MISSING | Product decision: React admin, keep Filament, or new tool | 7 Filament resources; no replacement built |
 | **Queue Workers** | Laravel | NestJS | IN PROGRESS | Retry/dead-letter/monitoring design (DB outbox + cron vs BullMQ — needs ADR); no double-processing guard vs Laravel workers | No BullMQ. Outbox + `@nestjs/schedule` crons with lease claims cover transfers and domain events; derivatives and reversal jobs absent |
-| **Scheduled Tasks** | Laravel | NestJS | IN PROGRESS | Remaining commands ported; 14-day parallel run | 5 crons exist (close lots, expire bid auth, domain events, transfer outbox, stale-claim recovery). Reconciliation, governance health, ops alerts, settlement-create absent |
+| **Scheduled Tasks** | Laravel | NestJS | IN PROGRESS | 14-day parallel run | All scheduled commands ported 2026-12-30: lot closing, bid authorizations, domain events with e-mails, transfers and reversals, alerts, nightly reconciliation. Commands that a person runs are not |
 | **File Storage (S3)** | Laravel | NestJS | IN PROGRESS | Run against a real bucket | Signed uploads and downloads for images and book files |
 | **Image Processing** | Laravel | NestJS | IN PROGRESS | Run against a real bucket | `sharp`: checks the file, makes the three WebP copies |
 | **Realtime / WebSocket** | Laravel (Reverb) | NestJS | IN PROGRESS | Reconnect + API reconciliation (INVARIANT 14); frontend protocol compatibility with Reverb | Socket.io `BidGateway` exists |

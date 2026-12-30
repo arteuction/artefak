@@ -15,8 +15,8 @@ _The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, rea
 | PDF generation | `barryvdh/laravel-dompdf` | Tax receipts, settlement statements |
 | Activity log | `spatie/laravel-activitylog` | No audit trail on model mutations |
 | Admin UI | Filament 4.0 (7 resources) | **No decision made** — hard blocker for retirement |
-| Scheduled commands | 10 of 15 commands | Nightly reconciliation, governance health, operational alerts, settlement-create, others |
-| Slack / ops alerting | `CheckOperationalAlerts`, Slack token | Silent production failures |
+| Commands that a person runs | 9 of 15 commands | CSV import of artworks, settlement by hand, governance and conformance reports, release and security checks. All scheduled commands are ported (Section K, Scheduled work) |
+| Screen for operational alerts | none | Both applications send alerts to a private live channel that no page shows. NestJS also writes them to the log |
 
 ## Section B: NestJS stubs (route exists, returns placeholder)
 
@@ -65,10 +65,10 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | S3 book upload/complete vs real bucket | 1–2 | Exists |
 | Retry/DLQ/monitoring design for cron + outbox (or adopt BullMQ) | 3–8 | Decision needed |
 | Lot-closing / bid-expiry load verification | 2–3 | Exists |
-| Remaining scheduled commands (governance health, alerts, settlement-create) | 3–5 | Absent |
+| Commands that a person runs (CSV import, settlement by hand, reports) | 3–5 | Absent; the scheduled ones are ported |
 | Meilisearch index sync + relevance parity | 2–3 | Exists |
 | Realtime reconnect + frontend parity | 3–5 | Exists |
-| Email trigger wiring + parity | 2–3 | Exists |
+| Email trigger wiring + parity | 0–1 | Ported and tested on MariaDB; real mail provider not tried |
 | **Admin panel (decision + build)** | 21–34 | Absent, no decision |
 | Reconciliation engine + ledger views | 8–13 | Stub |
 | Payout parity | 2–3 | Exists |
@@ -200,7 +200,7 @@ The first run against MariaDB showed that no NestJS payment path could have work
 |---|---|
 | G8 | Buying a paid book answers 503 until L2 is decided. The code is ready and tested with `library_80_10_10`: set `bookProfile` in `library.service.ts`, and add the profile to `split-profile.ts` if it is a new one. Free books work |
 | G9 | Auction checkout sessions require item status `won`, which does not exist, so the endpoint always refuses. Winning bids are paid by capture. Decide whether to remove it |
-| G12 | The domain event cron marks events `dispatched` without running Laravel's consumers. Keep `SCHEDULER_ENABLED=false` on a shared database |
+| G12 | Laravel and NestJS both take events from `domain_events`, and an event goes to the first one. Laravel marks events it has no handler for as done, among them `bid.placed`. Run one of them: `SCHEDULER_ENABLED=false` here, or stop `outbox:dispatch` there |
 
 ## Section H: Lot closing, transfers and payouts (2026-12-30)
 
@@ -340,3 +340,23 @@ Differences from Laravel:
 - A small picture is not enlarged, and a photo that was taken sideways stands upright.
 - The staff route that accepted any key as an approved image is gone. So is the event that a scheduled job marked as done without making copies.
 - `GET /artworks/{artwork}/images/url` gives the original only to the artist and the staff. It was public.
+
+### Scheduled work
+
+Everything on the schedule of Laravel now has a counterpart, tested on MariaDB in `scheduler/scheduled-work-db.spec.ts`. Stripe, the mail server and the live connection are faked there.
+
+| Laravel | NestJS |
+|---|---|
+| `outbox:dispatch` | `DomainEventsService`, every 30 seconds. New events were never picked up before, because they have no `next_attempt_at` |
+| Listeners for accepted offers, requested changes and outbid bidders | `EventMailsService`. An event sends at most one e-mail, recorded in `notification_records` |
+| `arteuction:check-operational-alerts` | `OperationalAlertsService`, every 5 minutes: log and the private live room `admin` (`subscribe-admin`, `admin:alert`) |
+| `reconciliation:nightly` | `NightlyReconciliationService`, 02:00 UTC. It also catches up on the two days before |
+
+Differences from Laravel:
+
+- "You have been outbid" goes to the bidder who has just lost the lead, unless they have bid again or the lot has closed. Laravel writes to everybody who was ever outbid on the lot, after every bid.
+- Transfers count as a positive amount in the comparison with Stripe, which reports them as negative. Payments that are not by card count too.
+- The two checks of Laravel's queue tables are left out. NestJS has no such queue.
+- A failed transfer reversal and a failed or different nightly comparison are alerts too.
+
+A transfer to an artist is no longer sent when Stripe's answer about an earlier attempt is unclear or missing. The row waits, and after five attempts an operator decides.

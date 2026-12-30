@@ -1,0 +1,284 @@
+/**
+ * Domain events, their e-mails, operational alerts and the nightly comparison on a real MariaDB.
+ * Only the mail server, Stripe and the live connection are faked.
+ *
+ * Requires DATABASE_URL pointing to a migrated database named exactly arteuction_test.
+ */
+import { jest } from '@jest/globals';
+import { BidConcurrencyService } from '../auction/bid-concurrency.service';
+import { EmailService } from '../email/email.service';
+import { PrismaService } from '../prisma.service';
+import { appendDomainEvent } from '../settlement/append-domain-event';
+import { DomainEventsService } from './domain-events.service';
+import { EventMailsService } from './event-mails.service';
+import { NightlyReconciliationService } from './nightly-reconciliation.service';
+import { OperationalAlertsService } from './operational-alerts.service';
+
+const describeWithDb = process.env.DATABASE_URL ? describe : describe.skip;
+const P = 'schedb'; // prefix of every row this suite creates
+const DAY = new Date('2033-05-04T00:00:00Z');
+const fn = () => jest.fn() as any;
+
+describeWithDb('Scheduled work on MariaDB', () => {
+  let db: PrismaService;
+  let bids: BidConcurrencyService;
+  let events: DomainEventsService;
+  let alerts: OperationalAlertsService;
+  let nightly: NightlyReconciliationService;
+  let email: EmailService;
+  let ana: bigint; let bob: bigint; let eve: bigint; let gone: bigint; let artworkId: bigint;
+  let n = 0;
+  const sendMail = fn();
+  const gateway = { emitAdminAlert: fn() };
+  const stripe = { enabled: true, balanceTotals: fn() };
+
+  beforeAll(async () => {
+    db = new PrismaService();
+    await db.$connect();
+    const [{ name }] = await db.$queryRaw<[{ name: string }]>`SELECT DATABASE() AS name`;
+    if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
+    await cleanup();
+
+    email = new EmailService();
+    Object.assign(email, { enabled: true, transport: { sendMail } });
+    bids    = new BidConcurrencyService(db);
+    events  = new DomainEventsService(db, new EventMailsService(db, email));
+    alerts  = new OperationalAlertsService(db, gateway as any);
+    nightly = new NightlyReconciliationService(db, stripe as any, alerts);
+    for (const service of [events, alerts, nightly]) (service as any).logger = { log: fn(), warn: fn(), error: fn() };
+
+    const user = async (name: string, address = `${P}_${name}@test.invalid`) =>
+      (await db.user.create({ data: { name, email: address, password: 'x' } as any })).id;
+    [ana, bob, eve, gone] = [await user('ana'), await user('bob'), await user('eve'), await user('gone', `${P}_gone@erased.invalid`)];
+    artworkId = (await db.artworks.create({
+      data: { user_id: ana, title: 'Sea & <Sky>', slug: `${P}-artwork`, medium: 'painting', status: 'in_auction' } as any,
+    })).id;
+    await db.domain_events.updateMany({ where: { status: 'pending' }, data: { status: 'dispatched' } }); // left by other suites
+  }, 60_000);
+
+  beforeEach(() => { sendMail.mockReset(); gateway.emitAdminAlert.mockReset(); stripe.balanceTotals.mockReset(); });
+  afterAll(async () => { await cleanup(); await db.$disconnect(); }, 60_000);
+
+  async function cleanup() {
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 0');
+      const items = `SELECT i.id FROM auction_items i JOIN auctions a ON a.id = i.auction_id WHERE a.slug LIKE '${P}-%'`;
+      const users = `SELECT id FROM users WHERE email LIKE '${P}_%'`;
+      for (const sql of [
+        `DELETE FROM notification_records WHERE user_id IN (${users})`,
+        `DELETE FROM domain_events WHERE aggregate_type = 'AuctionItem' AND aggregate_id IN (${items})`,
+        `DELETE FROM domain_events WHERE idempotency_key LIKE '${P}%'`,
+        `DELETE FROM reconciliation_runs WHERE period_start BETWEEN '2033-05-01' AND '2033-05-31'`,
+        `DELETE FROM settlements WHERE stripe_payment_intent_id LIKE 'pi_${P}%'`,
+        `DELETE FROM transfer_outbox WHERE stripe_idempotency_key LIKE '${P}%'`,
+        `DELETE FROM sell_now_offers WHERE buyer_id IN (${users})`,
+        `DELETE FROM consignments WHERE owner_id IN (${users})`,
+        `DELETE FROM galleries WHERE slug LIKE '${P}-%'`,
+        `DELETE FROM bids WHERE auction_item_id IN (${items})`,
+        `DELETE i FROM auction_items i JOIN auctions a ON a.id = i.auction_id WHERE a.slug LIKE '${P}-%'`,
+        `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
+        `DELETE l FROM art_lots l JOIN artworks a ON a.id = l.artwork_id WHERE a.slug LIKE '${P}-%'`,
+        `DELETE FROM artworks WHERE slug LIKE '${P}-%'`,
+        `DELETE FROM users WHERE email LIKE '${P}_%'`,
+      ]) await tx.$executeRawUnsafe(sql);
+      await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 1');
+    }, { timeout: 30_000 });
+  }
+
+  const lotOf = (extra: object) => db.art_lots.create({ data: { artwork_id: artworkId, sale_mode: 'auction', status: 'active', ...extra } as any });
+  async function openLot() {
+    const auction = await db.auction.create({ data: {
+      title: 'A', slug: `${P}-${++n}`, status: 'live', starts_at: new Date(Date.now() - 864e5), ends_at: new Date(Date.now() + 864e5) } });
+    const lot = await lotOf({ starting_bid_cents: 1000n });
+    return db.auctionItem.create({ data: { auction_id: auction.id, art_lot_id: lot.id, lot_number: 1, status: 'open', bid_increment_cents: 105n } });
+  }
+  const bid = (item: { id: bigint }, user: bigint, cents: number) =>
+    bids.placeBid({ auctionItemId: Number(item.id), bidderId: Number(user), amountCents: BigInt(cents) });
+  const append = (eventType: string, aggregateId: bigint, payload: Record<string, unknown>) =>
+    appendDomainEvent(db as any, { aggregateType: 'Test', aggregateId, eventType, payload, idempotencyKey: `${P}:${++n}` });
+  const last = () => db.domain_events.findFirstOrThrow({ orderBy: { id: 'desc' } });
+  const due = (id: bigint) => db.domain_events.update({ where: { id }, data: { next_attempt_at: new Date(Date.now() - 1000) } });
+  const mails = () => (sendMail.mock.calls as any[]).map(([m]) => ({ to: m.to.split('@')[0], text: m.text as string }));
+
+  it('a new event is handled at once, also one without an e-mail', async () => {
+    await append('art_lot.published', 1n, {});
+    await events.dispatch();
+    expect(await last()).toMatchObject({ status: 'dispatched', attempt: 1, dispatched_at: expect.any(Date), lease_expires_at: null, last_error: null });
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it('who loses the lead gets one e-mail with the price of now', async () => {
+    const item = await openLot();
+    await bid(item, ana, 1000);
+    await bid(item, ana, 2000); // raises their own bid
+    await events.dispatch();
+    expect(sendMail).not.toHaveBeenCalled();
+
+    await bid(item, bob, 3000);
+    await bid(item, eve, 4005);
+    await events.dispatch();
+    expect(mails().map((m) => m.to)).toEqual([`${P}_ana`, `${P}_bob`]);
+    for (const { text } of mails()) expect(text).toContain('EUR 40.05. Your next bid must be at least EUR 41.10.');
+    expect(sendMail.mock.calls[0][0].html).toContain('Sea &#38; &#60;Sky&#62;');
+    await events.dispatch();
+    expect(sendMail).toHaveBeenCalledTimes(2);
+  });
+
+  it('no e-mail to a bidder who has bid again, nor about a closed lot, nor to an erased account', async () => {
+    const item = await openLot();
+    await bid(item, ana, 1000);
+    await bid(item, bob, 2000);
+    await bid(item, ana, 3000);
+    await events.dispatch();
+    expect(mails().map((m) => m.to)).toEqual([`${P}_bob`]); // ana leads again
+
+    await bid(item, gone, 4000);
+    await bid(item, eve, 5000);
+    await bid(item, bob, 6000);
+    await db.auctionItem.update({ where: { id: item.id }, data: { status: 'sold' } });
+    await events.dispatch();
+    expect(sendMail).toHaveBeenCalledTimes(1);
+
+    const other = await openLot();
+    await bid(other, gone, 1000);
+    await bid(other, eve, 2000);
+    await events.dispatch();
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it('the buyer hears that the offer was accepted, the owner which changes the gallery wants', async () => {
+    const lot = await lotOf({ sale_mode: 'sell_now' });
+    const offer = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: bob, offered_price_cents: 90_000n, agreed_price_cents: 95_005n, status: 'accepted' } });
+    await append('offer.accepted', lot.id, { offer_id: Number(offer.id) });
+    const gallery = await db.galleries.create({ data: { name: 'Gallery "One"', slug: `${P}-g` } });
+    const consignment = await db.consignments.create({ data: { artwork_id: artworkId, owner_id: ana, consignor_id: eve, gallery_id: gallery.id } });
+    await append('consignment.changes_requested', consignment.id, { requested_by: Number(eve), reason: 'Add a photo of the back' });
+    await events.dispatch();
+
+    const [accepted, changes] = mails();
+    expect(accepted).toMatchObject({ to: `${P}_bob`, text: expect.stringContaining('Agreed price: EUR 950.05.') });
+    expect(changes).toMatchObject({ to: `${P}_ana`, text: expect.stringContaining('Reason: Add a photo of the back') });
+    expect(changes.text).toContain('Gallery "One" looked at');
+  });
+
+  it('a refused e-mail is tried 5 times, later each time, without the address in the error', async () => {
+    const lot = await lotOf({ sale_mode: 'sell_now' });
+    const offer = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: bob, offered_price_cents: 1n, agreed_price_cents: 1n, status: 'accepted' } });
+    await append('offer.accepted', lot.id, { offer_id: Number(offer.id) });
+    const { id } = await last();
+    sendMail.mockRejectedValue(Object.assign(new Error(`550 <${P}_bob@test.invalid> unknown`), { code: 'EENVELOPE', responseCode: 550 }));
+
+    for (const wait of [15, 30, 60, 120]) {
+      const before = Date.now();
+      await events.dispatch();
+      const row = await last();
+      expect(row).toMatchObject({ status: 'pending', last_error: 'The e-mail was not sent (EENVELOPE 550).' });
+      expect(Math.abs((row.next_attempt_at!.getTime() - before) / 1000 - wait)).toBeLessThan(4);
+      await events.dispatch(); // not due yet
+      expect((await last()).attempt).toBe(row.attempt);
+      await due(id);
+    }
+    await events.dispatch();
+    expect(await last()).toMatchObject({ status: 'failed', attempt: 5, next_attempt_at: null });
+    const record = () => db.notification_records.findUniqueOrThrow({ where: { idempotency_key: `domain_event:${id}` } });
+    expect(await record()).toMatchObject({ status: 'failed', type: 'offer.accepted', user_id: bob });
+
+    // An operator starts it again, twice: one e-mail.
+    sendMail.mockReset();
+    for (let i = 0; i < 2; i++) {
+      await db.domain_events.update({ where: { id }, data: { status: 'pending', attempt: 0 } });
+      await events.dispatch();
+      expect((await last()).status).toBe('dispatched');
+    }
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    expect((await record()).status).toBe('sent');
+  });
+
+  it('two instances handle an event once', async () => {
+    const item = await openLot();
+    await bid(item, ana, 1000);
+    await bid(item, bob, 2000);
+    sendMail.mockImplementation(() => new Promise((done) => setTimeout(done, 50)));
+    await Promise.all([events.dispatch(), events.dispatch()]);
+    expect(sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it('events of a stopped process come back, whichever application claimed them', async () => {
+    const old = new Date(Date.now() - 6 * 60_000);
+    const ids: bigint[] = [];
+    for (const data of [
+      { lease_expires_at: old },                                              // ours
+      { processing_started_at: old },                                         // Laravel's
+      { processing_started_at: old, lease_expires_at: old, attempt: 5 },      // stopped each time
+      { processing_started_at: new Date() },                                  // still working
+      { processing_started_at: old, lease_expires_at: new Date(Date.now() + 6e4) },
+    ]) {
+      await append('art_lot.published', 1n, {});
+      ids.push((await last()).id);
+      await db.domain_events.update({ where: { id: ids.at(-1)! }, data: { status: 'processing', attempt: 1, ...data } });
+    }
+    await events.recover();
+    const rows = await db.domain_events.findMany({ where: { id: { in: ids } }, orderBy: { id: 'asc' } });
+    expect(rows.map((r) => r.status)).toEqual(['pending', 'pending', 'failed', 'processing', 'processing']);
+    await db.domain_events.deleteMany({ where: { id: { in: ids } } });
+  });
+
+  it('operators hear about work that needs them: every time in the room, once in the log', async () => {
+    const counts = async () => {
+      gateway.emitAdminAlert.mockReset();
+      await alerts.check();
+      return Object.fromEntries((gateway.emitAdminAlert.mock.calls as any[]).map(([a]) => [a.alert_type, a.context.count])) as Record<string, number>;
+    };
+    const before = await counts();
+    const old = new Date(Date.now() - 11 * 60_000);
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 0');
+      const row = (key: string, data: object) => tx.transfer_outbox.create({ data: {
+        settlement_line_id: 999_999_000n + BigInt(++n), stripe_account_id: 'acct_x', amount_cents: 1, stripe_idempotency_key: `${P}-${key}`, ...data } });
+      await row('failed', { status: 'failed' });
+      await row('laravel', { status: 'processing', processing_started_at: old });
+      await row('ours', { status: 'processing', lease_expires_at: old });
+      await row('working', { status: 'processing', processing_started_at: old, lease_expires_at: new Date() });
+      await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 1');
+    });
+    await append('x', 1n, {});
+    await db.domain_events.update({ where: { id: (await last()).id }, data: { created_at: old } });
+
+    const logger = (alerts as any).logger;
+    logger.error.mockReset();
+    const after = await counts();
+    const more = (type: string) => (after[type] ?? 0) - (before[type] ?? 0);
+    expect([more('transfer_failed'), more('outbox_lease_abandoned'), more('domain_event_stuck'), more('domain_event_failed')]).toEqual([1, 2, 1, 0]);
+    expect(logger.error).toHaveBeenCalledTimes(3);
+    expect(await counts()).toEqual(after);
+    expect(logger.error).toHaveBeenCalledTimes(3);
+    await events.dispatch();
+  });
+
+  it('every night yesterday is compared with Stripe once, to the cent', async () => {
+    await db.settlements.create({ data: {
+      stripe_payment_intent_id: `pi_${P}_1`, stripe_event_id: 'e', profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000,
+      artist_cents: 0, fund_cents: 0, ops_cents: 0, gross_cents: 1005, created_at: new Date('2033-05-04T23:59:59Z') } });
+    const run = () => db.reconciliation_runs.findFirstOrThrow({ where: { period_start: DAY }, orderBy: { id: 'desc' } });
+
+    stripe.balanceTotals.mockRejectedValueOnce(new Error('timeout'));
+    await nightly.day(DAY);
+    expect(await run()).toMatchObject({ status: 'error', run_by: null, stripe_received_cents: null });
+    expect(gateway.emitAdminAlert).toHaveBeenCalledWith(expect.objectContaining({ alert_type: 'reconciliation_error' }));
+
+    stripe.balanceTotals.mockResolvedValue({ received: 1005n, transferred: 0n });
+    await nightly.day(DAY);
+    expect(stripe.balanceTotals).toHaveBeenLastCalledWith(DAY, new Date('2033-05-05T00:00:00Z'));
+    expect(await run()).toMatchObject({ status: 'matched', delta_received_cents: 0n, internal_settlement_count: 1 });
+    await nightly.day(DAY);
+    expect(await db.reconciliation_runs.count({ where: { period_start: DAY } })).toBe(2);
+
+    gateway.emitAdminAlert.mockReset();
+    const next = new Date('2033-05-05T00:00:00Z');
+    stripe.balanceTotals.mockResolvedValue({ received: 1n, transferred: 20n });
+    await nightly.day(next);
+    expect(gateway.emitAdminAlert.mock.calls).toEqual([[expect.objectContaining({
+      alert_type: 'reconciliation_mismatch', context: expect.objectContaining({ delta_received_cents: -1, delta_transferred_cents: -20 }),
+    })]]);
+  });
+});

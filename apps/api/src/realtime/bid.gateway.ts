@@ -9,6 +9,8 @@ import {
   OnGatewayDisconnect,
 } from '@nestjs/websockets';
 import { Logger } from '@nestjs/common';
+import { isErased } from '../auth/erased-user';
+import { PrismaService } from '../prisma.service';
 import jwt from 'jsonwebtoken';
 import type { Server, Socket } from 'socket.io';
 
@@ -38,6 +40,14 @@ export interface LotClosedEvent {
   currency: string;
 }
 
+/** Sent only to admins and operators. */
+export interface AdminAlertEvent {
+  alert_type: string;
+  message: string;
+  context: Record<string, unknown>;
+  fired_at: string;
+}
+
 /** Publicly broadcast shape — bidder_id deliberately omitted */
 interface BidPlacedPublic {
   lotId: number;
@@ -46,6 +56,9 @@ interface BidPlacedPublic {
   currency: string;
   placed_at: string;
 }
+
+const tokenOf = (client: Socket): string =>
+  (client.handshake.auth as Record<string, string>)?.token ?? (client.handshake.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
 
 /**
  * Real-time bid gateway — emits public auction events to lot-specific rooms.
@@ -73,6 +86,8 @@ export class BidGateway implements OnGatewayInit, OnGatewayConnection, OnGateway
 
   private readonly logger = new Logger(BidGateway.name);
 
+  constructor(private readonly prisma: PrismaService) {}
+
   afterInit() {
     this.logger.log('BidGateway initialized');
   }
@@ -82,9 +97,7 @@ export class BidGateway implements OnGatewayInit, OnGatewayConnection, OnGateway
     // Unauthenticated connections are allowed for public lot subscriptions.
     const jwtSecret = process.env.JWT_SECRET;
     if (jwtSecret) {
-      const token =
-        (client.handshake.auth as Record<string, string>)?.token ??
-        (client.handshake.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
+      const token = tokenOf(client);
 
       if (token) {
         try {
@@ -130,38 +143,53 @@ export class BidGateway implements OnGatewayInit, OnGatewayConnection, OnGateway
 
   /** Subscribe to private user-specific events. Requires authentication. */
   @SubscribeMessage('subscribe-user')
-  handleSubscribeUser(@ConnectedSocket() client: Socket) {
-    if (!client.data.authenticated || !client.data.userId) {
-      client.emit('error', { code: 'UNAUTHORIZED', message: 'Authentication required for private subscriptions' });
+  async handleSubscribeUser(@ConnectedSocket() client: Socket): Promise<void> {
+    const user = await this.currentUser(client);
+    if (!user) return;
+    // Room is derived from the server-side JWT payload, never from a client-supplied body
+    // parameter — cross-user subscription is structurally impossible.
+    void client.join(`user:${user.id}`);
+    client.emit('subscribed-user', { userId: user.id });
+    this.logger.debug(`Client ${client.id} subscribed to private user:${user.id}`);
+  }
+
+  /** Operational alerts, for admins and operators (channel `admin` in Laravel). */
+  @SubscribeMessage('subscribe-admin')
+  async handleSubscribeAdmin(@ConnectedSocket() client: Socket): Promise<void> {
+    const user = await this.currentUser(client);
+    if (!user) return;
+    if (user.role !== 'admin' && user.role !== 'operator') {
+      client.emit('error', { code: 'FORBIDDEN', message: 'Only for admins and operators' });
       return;
     }
+    void client.join('admin');
+    client.emit('subscribed-admin', {});
+  }
 
-    // Re-verify the JWT at subscribe time, not just at connect time.
-    // A long-lived connection may hold a token that has since expired.
-    const jwtSecret = process.env.JWT_SECRET;
-    if (jwtSecret) {
-      const token =
-        (client.handshake.auth as Record<string, string>)?.token ??
-        (client.handshake.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
-      if (token) {
-        try {
-          jwt.verify(token, jwtSecret);
-        } catch {
-          // Token expired or revoked since connect time — degrade to anonymous
-          client.data.authenticated = false;
-          client.emit('error', { code: 'TOKEN_EXPIRED', message: 'Token has expired — re-authenticate to access private subscriptions' });
-          return;
-        }
-      }
+  /**
+   * The account behind a connection. Checked at subscribe time, not only at connect time: a
+   * long-lived connection may hold a token that has expired, or belong to an erased account.
+   */
+  private async currentUser(client: Socket): Promise<{ id: number; role: string } | null> {
+    const refuse = (code: string, message: string) => {
+      client.data.authenticated = false;
+      client.emit('error', { code, message });
+      return null;
+    };
+    const id = client.data.userId as number | null | undefined;
+    if (!client.data.authenticated || !id) return refuse('UNAUTHORIZED', 'Authentication required for private subscriptions');
+    try {
+      jwt.verify(tokenOf(client), process.env.JWT_SECRET ?? '');
+    } catch {
+      return refuse('TOKEN_EXPIRED', 'Token has expired — re-authenticate to access private subscriptions');
     }
+    const user = await this.prisma.user.findUnique({ where: { id: BigInt(id) }, select: { email: true, role: true } });
+    if (!user || isErased(user.email)) return refuse('UNAUTHORIZED', 'Authentication required for private subscriptions');
+    return { id, role: String(user.role) };
+  }
 
-    // Room is derived from the server-side JWT payload (client.data.userId),
-    // never from a client-supplied body parameter — cross-user subscription
-    // is structurally impossible.
-    const room = `user:${client.data.userId as number}`;
-    void client.join(room);
-    client.emit('subscribed-user', { userId: client.data.userId });
-    this.logger.debug(`Client ${client.id} subscribed to private ${room}`);
+  emitAdminAlert(event: AdminAlertEvent): void {
+    this.server?.to('admin').emit('admin:alert', event);
   }
 
   /** Called by BidConcurrencyService when a bid is accepted. */
