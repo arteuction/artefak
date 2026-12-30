@@ -1,6 +1,7 @@
 import { Link, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import NotFoundPage from '@/pages/NotFoundPage';
+import ApplicationsPage from './ApplicationsPage';
 import { ArtworksPage, AuctionsPage, ConsignmentsPage, DisputesPage, EvidencePage, LotsPage } from './ArtPages';
 import { AuctionPage, NewAuctionPage } from './AuctionPages';
 import { MismatchesPage, TransfersPage } from './MoneyPages';
@@ -12,6 +13,7 @@ import UsersPage from './UsersPage';
 const PAGES = [
     ['operations', 'Operations', OperationsPage],
     ['users', 'Users', UsersPage],
+    ['applications', 'Applications', ApplicationsPage, '?status=submitted'], // those that wait
     ['artworks', 'Artworks', ArtworksPage],
     ['evidence', 'Evidence', EvidencePage],
     ['lots', 'Lots', LotsPage],

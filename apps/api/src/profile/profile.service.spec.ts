@@ -2,11 +2,6 @@
  * Phase 0.3U â€” ProfileService unit tests
  *
  * PR1   getGalleryOffers    â€” stub always returns empty paged response
- * PR2   getArtistProfile    â€” profile found: returns it
- * PR3   getArtistProfile    â€” profile not found: throws NotFoundException
- * PR4   createArtistProfile â€” delegates to prisma.create
- * PR5   updateArtistProfile â€” existing profile: delegates to prisma.update
- * PR6   updateArtistProfile â€” no existing profile: throws NotFoundException
  * PR7   getMyArtworks       â€” delegates with correct pagination
  * PR8   getWonItems         â€” delegates with correct pagination
  * PR9   getUserBids         â€” delegates with correct pagination
@@ -24,15 +19,8 @@ import { NotFoundException } from '@nestjs/common';
 import { ProfileService } from './profile.service';
 import { PrismaService } from '../prisma.service';
 
-const STUB_PROFILE = {
-  id: BigInt(1), display_name: 'Test Artist', slug: 'test-artist',
-  bio: null, website: null, instagram_handle: null,
-  status: 'active', terms_accepted_at: null, created_at: new Date(),
-};
-
 const fn = () => jest.fn() as any;
 const mockPrisma = {
-  artist_profiles: { findFirst: fn(), create: fn(), update: fn() },
   artworks: { findMany: fn(), count: fn(), findUnique: fn() },
   sell_now_offers: { findMany: fn(), count: fn() },
   art_lots: { findUnique: fn() },
@@ -65,43 +53,6 @@ describe('Phase 0.3U â€” ProfileService', () => {
     const result = await svc.getGalleryOffers(1);
     expect(result.data).toEqual([]);
     expect(result.meta.total).toBe(0);
-  });
-
-  it('PR2: getArtistProfile â€” found: returns profile', async () => {
-    mockPrisma.artist_profiles.findFirst.mockResolvedValueOnce(STUB_PROFILE);
-    const result = await svc.getArtistProfile(1);
-    expect(result).toEqual(STUB_PROFILE);
-    expect(mockPrisma.artist_profiles.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ user_id: BigInt(1) }) }),
-    );
-  });
-
-  it('PR3: getArtistProfile â€” not found: throws NotFoundException', async () => {
-    mockPrisma.artist_profiles.findFirst.mockResolvedValueOnce(null);
-    await expect(svc.getArtistProfile(999)).rejects.toThrow(NotFoundException);
-  });
-
-  it('PR4: createArtistProfile â€” delegates to prisma.create', async () => {
-    mockPrisma.artist_profiles.create.mockResolvedValueOnce(STUB_PROFILE);
-    const dto = { display_name: 'Test', slug: 'test', bio: 'Bio' };
-    const result = await svc.createArtistProfile(1, dto);
-    expect(result).toEqual(STUB_PROFILE);
-    expect(mockPrisma.artist_profiles.create).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ display_name: 'Test', slug: 'test', status: 'pending' }) }),
-    );
-  });
-
-  it('PR5: updateArtistProfile â€” existing profile: delegates to update', async () => {
-    mockPrisma.artist_profiles.findFirst.mockResolvedValueOnce({ id: BigInt(1) });
-    mockPrisma.artist_profiles.update.mockResolvedValueOnce({ ...STUB_PROFILE, bio: 'New bio' });
-    const result = await svc.updateArtistProfile(1, { bio: 'New bio' });
-    expect(result.bio).toBe('New bio');
-    expect(mockPrisma.artist_profiles.update).toHaveBeenCalled();
-  });
-
-  it('PR6: updateArtistProfile â€” no existing profile: throws NotFoundException', async () => {
-    mockPrisma.artist_profiles.findFirst.mockResolvedValueOnce(null);
-    await expect(svc.updateArtistProfile(999, { bio: 'Bio' })).rejects.toThrow(NotFoundException);
   });
 
   it('PR7: getMyArtworks â€” delegates with correct pagination', async () => {

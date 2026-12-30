@@ -123,10 +123,7 @@ export class ProfileController {
   @ApiOperation({ summary: "Create authenticated user's artist profile" })
   createArtistProfile(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: {
-      display_name: string; slug: string; bio?: string;
-      website?: string; instagram_handle?: string; terms_accepted_at?: string;
-    },
+    @Body() body: Record<string, unknown>,
   ) {
     return this.profileService.createArtistProfile(user.id, body);
   }
@@ -135,7 +132,7 @@ export class ProfileController {
   @ApiOperation({ summary: "Update authenticated user's artist profile" })
   updateArtistProfile(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { display_name?: string; bio?: string; website?: string; instagram_handle?: string },
+    @Body() body: Record<string, unknown>,
   ) {
     return this.profileService.updateArtistProfile(user.id, body);
   }

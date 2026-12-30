@@ -61,12 +61,12 @@ export class MyController {
   getArtistProfile(@CurrentUser() user: AuthenticatedUser) { return this.profileService.getArtistProfile(user.id); }
 
   @Post('artist-profile') @HttpCode(201) @ApiOperation({ summary: "Create my artist profile" })
-  createArtistProfile(@CurrentUser() user: AuthenticatedUser, @Body() body: { display_name: string; slug: string; bio?: string; website?: string; instagram_handle?: string }) {
+  createArtistProfile(@CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.profileService.createArtistProfile(user.id, body);
   }
 
   @Patch('artist-profile') @HttpCode(200) @ApiOperation({ summary: "Update my artist profile" })
   updateArtistProfile(@CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
-    return this.profileService.updateArtistProfile(user.id, body as Parameters<typeof this.profileService.updateArtistProfile>[1]);
+    return this.profileService.updateArtistProfile(user.id, body);
   }
 }

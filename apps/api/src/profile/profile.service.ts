@@ -1,6 +1,8 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { optionalText, optionalUrl, text } from '../common/input';
 import { paged } from '../common/paged';
+import { slugify } from '../library/book-content.service';
 import { ARTWORK_FIELDS, artworkView, imageCopies } from '../artwork/artwork-view';
 import { refundedLots } from '../art-lot/lot-rules';
 import { PrismaService } from '../prisma.service';
@@ -15,6 +17,21 @@ function watchedClass(subjectType: string): string {
   if (!Object.hasOwn(SUBJECT_CLASSES, subjectType))
     throw new UnprocessableEntityException(`subject_type must be one of: ${Object.keys(SUBJECT_CLASSES).join(', ')}.`);
   return SUBJECT_CLASSES[subjectType];
+}
+
+/** What an artist says about themselves. Fields that are not sent stay as they are. */
+function artistProfileInput(dto: Record<string, unknown>) {
+  const instagram = (value: unknown) => {
+    const name = optionalText(value, 'instagram_handle', 60)?.replace(/^@/, '') ?? null;
+    if (name !== null && !/^[A-Za-z0-9._]{1,30}$/.test(name)) throw new UnprocessableEntityException('instagram_handle must be the name of an Instagram account, such as anna.art.');
+    return name;
+  };
+  return {
+    ...(dto.display_name !== undefined ? { display_name: text(dto.display_name, 'display_name', 200) } : {}),
+    ...(dto.bio !== undefined ? { bio: optionalText(dto.bio, 'bio', 5000) } : {}),
+    ...(dto.website !== undefined ? { website: optionalUrl(dto.website, 'website') } : {}),
+    ...(dto.instagram_handle !== undefined ? { instagram_handle: instagram(dto.instagram_handle) } : {}),
+  };
 }
 
 @Injectable()
@@ -233,66 +250,39 @@ export class ProfileService {
     };
   }
 
+  /** With the applications, the last one first. */
   async getArtistProfile(userId: number) {
-    const profile = await this.prisma.artist_profiles.findFirst({
+    const found = await this.prisma.artist_profiles.findFirst({
       where: { user_id: BigInt(userId), deleted_at: null },
       select: {
-        id: true, display_name: true, slug: true, bio: true,
-        website: true, instagram_handle: true, status: true,
-        terms_accepted_at: true, created_at: true,
+        id: true, display_name: true, slug: true, bio: true, website: true, instagram_handle: true, status: true, terms_accepted_at: true, created_at: true,
+        artist_applications: { orderBy: { version: 'desc' }, select: { id: true, status: true, portfolio_url: true, motivation: true, review_note: true, version: true, created_at: true } },
       },
     });
-    if (!profile) throw new NotFoundException('Artist profile not found');
-    return profile;
+    if (!found) throw new NotFoundException('Artist profile not found');
+    const { artist_applications: applications, ...profile } = found;
+    return { ...profile, applications };
   }
 
-  async createArtistProfile(userId: number, dto: {
-    display_name: string; slug: string; bio?: string;
-    website?: string; instagram_handle?: string;
-    terms_accepted_at?: string;
-  }) {
-    return this.prisma.artist_profiles.create({
-      data: {
-        user_id: BigInt(userId),
-        display_name: dto.display_name,
-        slug: dto.slug,
-        bio: dto.bio ?? null,
-        website: dto.website ?? null,
-        instagram_handle: dto.instagram_handle ?? null,
-        terms_accepted_at: dto.terms_accepted_at ? new Date(dto.terms_accepted_at) : null,
-        status: 'pending',
-      },
-      select: {
-        id: true, display_name: true, slug: true, bio: true,
-        website: true, instagram_handle: true, status: true,
-        terms_accepted_at: true, created_at: true,
-      },
-    });
+  /** Returns the profile that is there, if there is one. The address comes from the name and does not change with it. */
+  async createArtistProfile(userId: number, dto: Record<string, unknown> = {}) {
+    const user_id = BigInt(userId);
+    if (!(await this.prisma.artist_profiles.findUnique({ where: { user_id }, select: { id: true } }))) {
+      const display_name = text(dto?.display_name, 'display_name', 200);
+      const terms_version = optionalText(dto.terms_version, 'terms_version', 20);
+      const now = new Date();
+      await this.prisma.artist_profiles.create({ data: {
+        ...artistProfileInput(dto), display_name, user_id, slug: `${slugify(display_name) || 'artist'}-${userId}`, status: 'pending',
+        terms_version, terms_accepted_at: terms_version ? now : null, created_at: now, updated_at: now,
+      } }).catch((error: { code?: string }) => { if (error.code !== 'P2002') throw error; }); // two requests at once
+    }
+    return this.getArtistProfile(userId);
   }
 
-  async updateArtistProfile(userId: number, dto: {
-    display_name?: string; bio?: string;
-    website?: string; instagram_handle?: string;
-  }) {
-    const existing = await this.prisma.artist_profiles.findFirst({
-      where: { user_id: BigInt(userId), deleted_at: null },
-    });
-    if (!existing) throw new NotFoundException('Artist profile not found');
-
-    return this.prisma.artist_profiles.update({
-      where: { id: existing.id },
-      data: {
-        ...(dto.display_name !== undefined ? { display_name: dto.display_name } : {}),
-        ...(dto.bio !== undefined ? { bio: dto.bio } : {}),
-        ...(dto.website !== undefined ? { website: dto.website } : {}),
-        ...(dto.instagram_handle !== undefined ? { instagram_handle: dto.instagram_handle } : {}),
-      },
-      select: {
-        id: true, display_name: true, slug: true, bio: true,
-        website: true, instagram_handle: true, status: true,
-        terms_accepted_at: true, created_at: true,
-      },
-    });
+  async updateArtistProfile(userId: number, dto: Record<string, unknown> = {}) {
+    const { id } = await this.getArtistProfile(userId);
+    await this.prisma.artist_profiles.update({ where: { id }, data: { ...artistProfileInput(dto ?? {}), updated_at: new Date() } });
+    return this.getArtistProfile(userId);
   }
 
   async getUserBids(userId: number, page = 1, perPage = 20) {

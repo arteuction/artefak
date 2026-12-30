@@ -54,7 +54,7 @@ export default function DashboardPage() {
     }
 
     if (user.role !== 'artist') {
-        return <p className="text-[var(--color-text-muted)]">Dashboard is available for artists only.</p>;
+        return <p className="text-[var(--color-text-muted)]">Dashboard is available for artists only. <Link to="/dashboard/profile" className="underline">Sell your art</Link></p>;
     }
 
     // Of one page they would look like the numbers of all works.
@@ -85,12 +85,15 @@ export default function DashboardPage() {
                         </div>
                     )}
                 </div>
+                <div className="flex flex-wrap items-center gap-4">
+                <Link to="/dashboard/profile" className="text-sm underline underline-offset-2">Your public profile</Link>
                 <Link
                     to="/dashboard/artworks/new"
                     className="inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--color-accent)] text-[var(--color-accent-fg)] px-4 py-2 text-sm font-medium hover:bg-[var(--color-accent-hover)] transition-colors"
                 >
                     + Add artwork
                 </Link>
+                </div>
             </div>
 
             {isLoading && (

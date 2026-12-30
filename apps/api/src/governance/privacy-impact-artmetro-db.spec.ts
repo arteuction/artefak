@@ -128,7 +128,7 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
     await db.password_reset_tokens.create({ data: { email: `${P}-gone@test.invalid`, token: 'x' } });
     await db.sessions.create({ data: { id: `${P}-session`, user_id: user.id, payload: '', last_activity: 1 } });
     const profile = await db.artist_profiles.create({ data: { user_id: user.id, display_name: 'Real Name', slug: `${P}-real-name`, bio: 'b', website: 'w', instagram_handle: 'i', status: 'approved' } });
-    await db.artist_applications.create({ data: { artist_profile_id: profile.id, portfolio_url: 'https://real.test', motivation: 'm' } });
+    await db.artist_applications.create({ data: { artist_profile_id: profile.id, portfolio_url: 'https://real.test', motivation: 'm', status: 'submitted' } });
     await db.artmetro_artifact_scans.create({ data: { artifact_id: id.artifact, user_id: user.id, ip_address: '10.0.0.1', user_agent: 'ua', campaign: 'erased' } });
     await db.api_clients.create({ data: { name: P, key_hash: `${P}-key`, key_prefix: P, user_id: user.id } });
     for (const [name, owner] of [[`${P}-own-token`, user.id], [other, id.buyer]] as const)
@@ -139,8 +139,8 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
 
     const name = `erased_user_${user.id}`;
     expect(await db.user.findUniqueOrThrow({ where: { id: user.id } })).toMatchObject({ name, email: expect.stringMatching(new RegExp(`^${name}_[0-9a-f]{12}@erased\\.invalid$`)), password: '', remember_token: null });
-    expect(await db.artist_profiles.findUniqueOrThrow({ where: { id: profile.id } })).toMatchObject({ display_name: 'Erased artist', slug: `erased-artist-${profile.id}`, bio: null, website: null, instagram_handle: null, status: 'suspended' });
-    expect(await db.artist_applications.findFirstOrThrow({ where: { artist_profile_id: profile.id } })).toMatchObject({ portfolio_url: null, motivation: null });
+    expect(await db.artist_profiles.findUniqueOrThrow({ where: { id: profile.id } })).toMatchObject({ display_name: 'Erased artist', slug: `erased_artist_${profile.id}`, bio: null, website: null, instagram_handle: null, status: 'suspended' });
+    expect(await db.artist_applications.findFirstOrThrow({ where: { artist_profile_id: profile.id } })).toMatchObject({ portfolio_url: null, motivation: null, status: 'rejected' });
     expect(await db.artmetro_artifact_scans.findFirstOrThrow({ where: { user_id: user.id } })).toMatchObject({ ip_address: null, user_agent: null, campaign: 'erased' });
     await db.artmetro_artifact_scans.deleteMany({ where: { user_id: user.id } });
     expect(await db.refresh_tokens.count({ where: { user_id: user.id } })).toBe(0);

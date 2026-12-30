@@ -171,6 +171,11 @@ describe('Layout — logged in as buyer', () => {
         expect(screen.getByRole('link', { name: 'My offers' })).toBeInTheDocument();
     });
 
+    it('shows a buyer how to sell their art', () => {
+        renderLayout(makeUser('buyer'));
+        expect(screen.getByRole('link', { name: 'Sell your art' })).toHaveAttribute('href', '/dashboard/profile');
+    });
+
     it('does not show My works link for buyer role', () => {
         renderLayout(makeUser('buyer'));
         expect(screen.queryByRole('link', { name: 'My works' })).toBeNull();

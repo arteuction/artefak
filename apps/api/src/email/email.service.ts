@@ -94,6 +94,17 @@ export class EmailService {
     ], { label: 'See your consignments', path: '/gallery/consignments' });
   }
 
+  /** `sells`: the role can add works. The one of a curator, for example, cannot. */
+  sendApplicationReviewed(to: string, { approved, note, sells }: { approved: boolean; note: string | null; sells: boolean }): Promise<void> {
+    const remark = note ? [`A note from us: ${note}`] : [];
+    if (!approved) return this.letter(to, 'Your application as an artist', [
+      'We have looked at your application and cannot accept it as it is.', `Reason: ${note ?? 'none was given'}`, 'You can change it and send it again.',
+    ], { label: 'See your application', path: '/dashboard/profile' });
+    return sells
+      ? this.letter(to, 'You can now sell your art on ARTeuCtion', ['We have approved your application as an artist. Your profile is public now, and you can add your works.', ...remark], { label: 'Add a work', path: '/dashboard/artworks/new' })
+      : this.letter(to, 'Your profile as an artist is public', ['We have approved your application as an artist. Your profile is public now. Your account cannot add works yet. Please write to us if you want to sell here.', ...remark], { label: 'See your profile', path: '/dashboard/profile' });
+  }
+
   async sendPaymentConfirmation(to: string, artworkTitle: string, amountCents: number, currency: string): Promise<void> {
     const amount = moneyText(amountCents, currency);
     await this.send({
