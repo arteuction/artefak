@@ -12,6 +12,9 @@ export function serializeBigIntAsNumber(): void {
   };
 }
 
+/** The scan page and other clients call ArtMetro at its Laravel address. */
+export const laravelUrl = (url: string): string => url.replace(/^\/api\/(artifacts|routes)(?=[/?]|$)/, '/api/v1/artmetro/$1');
+
 /** Settings that every running instance needs, whoever starts it. */
 export async function configureApp(app: NestFastifyApplication): Promise<void> {
   serializeBigIntAsNumber();

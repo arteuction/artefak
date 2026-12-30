@@ -60,7 +60,8 @@ describe('Phase 0.3U â€” ProfileService', () => {
   beforeEach(() => { jest.clearAllMocks(); });
 
   it('PR1: getGalleryOffers â€” returns empty paged response', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
+    mockPrisma.sell_now_offers.findMany.mockResolvedValueOnce([]);
+    mockPrisma.sell_now_offers.count.mockResolvedValueOnce(0);
     const result = await svc.getGalleryOffers(1);
     expect(result.data).toEqual([]);
     expect(result.meta.total).toBe(0);

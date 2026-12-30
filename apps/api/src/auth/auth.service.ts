@@ -4,7 +4,7 @@
   ConflictException,
   ForbiddenException,
   BadRequestException,
-  NotFoundException,
+  NotFoundException, UnprocessableEntityException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
@@ -13,6 +13,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { EmailService } from '../email/email.service';
 import { AuthenticatedUser, JwtPayload, TokenPair, UserRole } from './auth.types';
+import { isErased } from './erased-user';
 
 const ACCESS_TOKEN_TTL  = 15 * 60;         // 15 minutes
 const REFRESH_TOKEN_TTL = 30 * 24 * 3600;  // 30 days
@@ -129,7 +130,7 @@ export class AuthService {
         where: { id: row.user_id },
         select: { id: true, email: true, role: true, email_verified_at: true },
       });
-      if (!user) throw new UnauthorizedException('User not found');
+      if (!user || isErased(user.email)) throw new UnauthorizedException('User not found');
 
       return this.issueTokenPair({
         id: Number(user.id),
@@ -173,6 +174,7 @@ export class AuthService {
     email: string,
     password: string,
   ): Promise<AuthenticatedUser> {
+    if (isErased(email)) throw new UnprocessableEntityException('This e-mail address cannot be used.');
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
       throw new ConflictException('Email already registered');

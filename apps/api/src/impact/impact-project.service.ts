@@ -1,5 +1,9 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { day, oneOf, optionalText } from '../common/input';
+import { paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
+
+const EVIDENCE_TYPES = ['authenticity', 'provenance', 'condition', 'payment', 'donation', 'ownership', 'delivery', 'impact'] as const;
 
 @Injectable()
 export class ImpactProjectService {
@@ -83,5 +87,28 @@ export class ImpactProjectService {
         id: true, title: true, slug: true, status: true, updated_at: true,
       },
     });
+  }
+
+  /** Public. Where a document is stored stays with staff. */
+  async listEvidence(idOrSlug: string, page = 1) {
+    const { id } = await this.getProject(idOrSlug);
+    return paged(this.prisma.evidence, {
+      where: { impact_project_id: id }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+      select: { id: true, impact_project_id: true, type: true, subtype: true, issuer: true, issued_at: true, verification_status: true, verified_at: true, created_at: true },
+    }, { page });
+  }
+
+  async addEvidence(idOrSlug: string, dto: Record<string, unknown>) {
+    const data = {
+      type: oneOf(dto?.type, 'type', EVIDENCE_TYPES),
+      subtype: optionalText(dto.subtype, 'subtype', 60), document_path: optionalText(dto.document_path, 'document_path', 500),
+      document_mime: optionalText(dto.document_mime, 'document_mime', 100), issuer: optionalText(dto.issuer, 'issuer', 200),
+      issued_at: dto.issued_at == null ? null : day(dto.issued_at, 'issued_at'), notes: optionalText(dto.notes, 'notes', 10_000),
+    };
+    const { id } = await this.getProject(idOrSlug);
+    const now = new Date();
+    return this.prisma.evidence.create({ data: {
+      ...data, subject_type: 'App\\Models\\ImpactProject', subject_id: id, impact_project_id: id, verification_status: 'pending', created_at: now, updated_at: now,
+    } });
   }
 }

@@ -14,7 +14,7 @@ export class ArtistService {
     const { page = 1, perPage = 20 } = query;
     const skip = (page - 1) * perPage;
 
-    const where = { status: 'approved' as const };
+    const where = { status: 'approved' as const, deleted_at: null };
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.artist_profiles.findMany({
@@ -48,24 +48,30 @@ export class ArtistService {
 
     const profile = byId ?? await this.prisma.artist_profiles.findUnique({ where: { slug: idOrSlug } });
 
-    if (!profile || profile.status !== 'approved') {
+    if (!profile || profile.status !== 'approved' || profile.deleted_at) {
       throw new NotFoundException(`Artist "${idOrSlug}" not found`);
     }
     return profile;
+  }
+
+  /** Without the review of the profile. */
+  async showArtist(idOrSlug: string) {
+    const { id, display_name, slug, bio, website, instagram_handle, status, created_at } = await this.getArtist(idOrSlug);
+    return { id, display_name, slug, bio, website, instagram_handle, status, created_at };
   }
 
   async getArtistArtworks(idOrSlug: string, page = 1, perPage = 20) {
     const artist = await this.getArtist(idOrSlug);
     const skip = (page - 1) * perPage;
 
-    const where = { user_id: artist.user_id, deleted_at: null };
+    const where = { user_id: artist.user_id, status: 'listed' as const, deleted_at: null }; // as in Laravel
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.artworks.findMany({
         where,
         select: {
           id: true, title: true, slug: true, medium: true, status: true,
-          primary_image_key: true, year_created: true, created_at: true,
+          year_created: true, created_at: true,
         },
         orderBy: [{ created_at: 'desc' }],
         skip,

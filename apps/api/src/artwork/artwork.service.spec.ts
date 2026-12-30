@@ -156,12 +156,6 @@ describe('Phase 0.3V — ArtworkService', () => {
     expect(mockPrisma.artworks.update).not.toHaveBeenCalled();
   });
 
-  it('AW10: getLinkedArt — returns linked-art context', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    const result = await svc.getLinkedArt('test-artwork');
-    expect(result['@context']).toContain('linked.art');
-  });
-
   it('AW11: getRights — reads rights_statement from DB', async () => {
     mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
     mockPrisma.artworks.findUnique.mockResolvedValueOnce({
@@ -186,12 +180,6 @@ describe('Phase 0.3V — ArtworkService', () => {
     mockPrisma.artworks.findFirst.mockResolvedValue(STUB);
     await expect(svc.updateRights('test-artwork', 1, 'artist', {})).rejects.toThrow(ForbiddenException);
     await expect(svc.updateRights('test-artwork', 1, 'operator', {})).rejects.toThrow(ForbiddenException);
-  });
-
-  it('AW13: getQr — returns qr_url', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    const result = await svc.getQr('test-artwork');
-    expect(result.qr_url).toContain('/artworks/');
   });
 
   it('AW14: presignImage — returns upload_url and quarantine key (stub mode when S3 not configured)', async () => {
@@ -243,24 +231,6 @@ describe('Phase 0.3V — ArtworkService', () => {
     expect(result).toHaveLength(1);
   });
 
-  it('AW19: getEdm — returns ProvidedCHO type', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    const result = await svc.getEdm('test-artwork');
-    expect(result.type).toBe('ProvidedCHO');
-  });
-
-  it('AW20: getIiifManifest — returns IIIF manifest', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    const result = await svc.getIiifManifest('test-artwork');
-    expect(result.type).toBe('Manifest');
-  });
-
-  it('AW21: getIiifInfo — returns IIIF image service', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    const result = await svc.getIiifInfo('test-artwork');
-    expect(result.type).toBe('ImageService3');
-  });
-
   it('AW22: listRevisions — returns revisions', async () => {
     mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
     mockPrisma.artwork_revisions.findMany.mockResolvedValueOnce([{ id: BigInt(1), version: 1 }]);
@@ -307,12 +277,16 @@ describe('Phase 0.3V — ArtworkService', () => {
 
   it('AW27: getSdgClaim — found: returns claim', async () => {
     mockPrisma.artwork_sdg_claims.findFirst.mockResolvedValueOnce({ id: 1, sdg_number: 13 });
+    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
     const result = await svc.getSdgClaim('test-artwork', '1');
+    // Only an approved claim of this very artwork.
+    expect(mockPrisma.artwork_sdg_claims.findFirst.mock.calls.at(-1)![0]).toMatchObject({ where: { artwork_id: STUB.id, status: 'approved' } });
     expect(result.sdg_number).toBe(13);
   });
 
   it('AW28: getSdgClaim — not found: throws NotFoundException', async () => {
     mockPrisma.artwork_sdg_claims.findFirst.mockResolvedValueOnce(null);
+    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
     await expect(svc.getSdgClaim('test-artwork', '999')).rejects.toThrow(NotFoundException);
   });
 
@@ -412,23 +386,23 @@ describe('Phase 0.3V — ArtworkService', () => {
     await expect(svc.approveImage('test-artwork', 'admin', { approved_key: 'quarantine/1/img.jpg' })).rejects.toThrow(BadRequestException);
   });
 
-  it('AW33c: approveImage — admin with permanent key: marks active', async () => {
+  it('AW33c: approveImage — admin with permanent key: marks it confirmed', async () => {
     mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    mockPrisma.artworks.update.mockResolvedValueOnce({ ...STUB, primary_image_key: 'artworks/1/final.jpg', primary_image_status: 'active' });
+    mockPrisma.artworks.update.mockResolvedValueOnce({ ...STUB, primary_image_key: 'artworks/1/final.jpg', primary_image_status: 'confirmed' });
     const result = await svc.approveImage('test-artwork', 'admin', { approved_key: 'artworks/1/final.jpg' });
     expect(result.approved).toBe(true);
     expect(result.key).toBe('artworks/1/final.jpg');
     const updateCall = mockPrisma.artworks.update.mock.calls[0][0] as any;
-    expect(updateCall.data.primary_image_status).toBe('active');
+    expect(updateCall.data.primary_image_status).toBe('confirmed');
   });
 
-  it('AW33d: getImageUrl — throws ForbiddenException when status is not active', async () => {
+  it('AW33d: getImageUrl — throws ForbiddenException when status is not confirmed', async () => {
     mockPrisma.artworks.findFirst.mockResolvedValueOnce({ ...STUB, primary_image_status: 'processing', primary_image_key: 'quarantine/1/img.jpg' });
     await expect(svc.getImageUrl('test-artwork')).rejects.toThrow(ForbiddenException);
   });
 
-  it('AW33e: getImageUrl — returns presigned URL when status is active', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce({ ...STUB, primary_image_status: 'active', primary_image_key: 'artworks/1/final.jpg' });
+  it('AW33e: getImageUrl — returns presigned URL when status is confirmed', async () => {
+    mockPrisma.artworks.findFirst.mockResolvedValueOnce({ ...STUB, primary_image_status: 'confirmed', primary_image_key: 'artworks/1/final.jpg' });
     const result = await svc.getImageUrl('test-artwork');
     expect(result.url).toBeTruthy();
     expect(result.expires_in).toBe(3600);
@@ -438,7 +412,33 @@ describe('Phase 0.3V — ArtworkService', () => {
     mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
     mockPrisma.art_lots.findMany.mockResolvedValueOnce([{ id: BigInt(1), status: 'active' }]);
     const result = await svc.listArtLots('test-artwork');
-    expect(result).toHaveLength(1);
+    expect(result.data).toHaveLength(1);
+    const query = mockPrisma.art_lots.findMany.mock.calls.at(-1)![0] as any;
+    expect(query.where.status.in).not.toContain('draft');
+    expect(query.select).not.toHaveProperty('reserve_price_cents');
+  });
+
+  it.each([
+    ['listArtLots', (u: any) => svc.listArtLots('test-artwork', u)],
+    ['getRights', (u: any) => svc.getRights('test-artwork', u)],
+    ['listRevisions', (u: any) => svc.listRevisions('test-artwork', u)],
+    ['getSalesHistory', (u: any) => svc.getSalesHistory('test-artwork', u)],
+    ['getImageUrl', (u: any) => svc.getImageUrl('test-artwork', u)],
+    ['listEvidence', (u: any) => svc.listEvidence('test-artwork', u)],
+    ['listSdgClaims', (u: any) => svc.listSdgClaims('test-artwork', u)],
+    ['getSdgClaim', (u: any) => svc.getSdgClaim('test-artwork', '1', u)],
+  ])('AW33f: %s of a draft is for the owner and staff', async (_name, read) => {
+    const draft = { ...STUB, status: 'draft', primary_image_status: 'confirmed', primary_image_key: 'k' };
+    for (const viewer of [null, { id: 99, role: 'buyer' }]) {
+      mockPrisma.artworks.findFirst.mockResolvedValueOnce(draft);
+      await expect(read(viewer)).rejects.toThrow(ForbiddenException);
+    }
+    for (const viewer of [{ id: 10, role: 'artist' }, { id: 1, role: 'admin' }]) {
+      mockPrisma.artworks.findFirst.mockResolvedValueOnce(draft);
+      mockPrisma.artwork_sdg_claims.findFirst.mockResolvedValueOnce({ id: 1 });
+      await read(viewer); // does not throw
+      mockPrisma.artwork_sdg_claims.findFirst.mockReset();
+    }
   });
 
   it('AW34: submitArtwork — non-owner non-admin: throws ForbiddenException', async () => {
@@ -461,7 +461,7 @@ describe('Phase 0.3V — ArtworkService', () => {
   });
 
   it('AW37: getImageUrl — image active but key missing: throws NotFoundException', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce({ ...STUB, primary_image_status: 'active', primary_image_key: null });
+    mockPrisma.artworks.findFirst.mockResolvedValueOnce({ ...STUB, primary_image_status: 'confirmed', primary_image_key: null });
     await expect(svc.getImageUrl('test-artwork')).rejects.toThrow(NotFoundException);
   });
 

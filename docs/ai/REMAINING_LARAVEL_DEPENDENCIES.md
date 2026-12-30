@@ -21,14 +21,14 @@ _The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, rea
 
 ## Section B: NestJS stubs (route exists, returns placeholder)
 
-| Area | Evidence |
+Updated 2026-12-30. Most of the routes that were listed here now work (Section K). What is left:
+
+| Area | State |
 |---|---|
-| Admin: reconciliation runs/mismatches, split profiles, rulesets, books, book categories, reviews, connected payouts, ArtMetro routes, audit-log entry, statement | `admin/admin.controller.ts` — `stub()` / empty paged response |
-| ArtMetro legacy routes | `admin/artmetro-legacy.controller.ts` |
-| API clients, partners, domain events, evidence | `admin/misc.controller.ts` |
-| GDPR erasure | `governance.service.ts` — records intent, schedules nothing |
-| Fulfillment | Only ship/deliver status flips in `auction.service.ts`; no close step, no settlement trigger |
-| Operations console | `admin/ops.controller.ts` |
+| `GET /admin/settlements/{id}/statement` | 501 until PDF documents exist in NestJS |
+| Maximum bid | 501 until automatic bidding exists (L13) |
+| `GET /artworks/{artwork}/iiif/info.json` | 501. It describes an image server, which neither application has |
+| Confirming a sell-now payment by hand | 501 on purpose: only Stripe confirms payments |
 
 ## Section C: Implemented in code, parity/real-service evidence MISSING
 
@@ -189,6 +189,12 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | L21 | Checks on registered book files | In NestJS a file is published only after its size and SHA-256 match |
 | L22 | Fields in the public book responses | Fixed in NestJS |
 | L23 | Granting a book again after revoking it answers 201, but the access stays revoked | Fixed in NestJS |
+| L24 | The data export fails for artists whose lots have sell-now offers: it reads `settlements.sell_now_offer_id`, a column that does not exist | Fixed in NestJS through the payment intent |
+| L25 | The ArtMetro artifact page, the lots of an artwork and the lots of a gallery read bid columns that do not exist, such as `current_bid_cents` | NestJS computes them from the bids for ArtMetro, and leaves them out of the other two |
+| L26 | The QR scan page of the frontend waits for `artwork.slug`, which the API never returns, so a scan opens nothing | NestJS returns it |
+| L27 | EDM and IIIF name a Creative Commons licence for every artwork, whatever the artist declared. Image links in these documents point to a route that does not exist | Fixed in NestJS |
+| L28 | What an erasure removes | NestJS also clears the artist profile and the addresses of scans. Delivery addresses, the IP addresses of bids and consents, and an uploaded identity document stay. Needs a decision, with legal advice |
+| L32 | The QR code of a lot opens `/lots/{id}`, a page that neither frontend has | NestJS opens the page of the artwork |
 
 **Open, in NestJS:**
 
@@ -252,7 +258,8 @@ The NestJS controllers were compared with the Laravel policies and controllers. 
 | Artworks: create | `artist`, `admin`, `operator` |
 | Artworks: change, submit, evidence, SDG claims, revisions, images | Owner or staff |
 | Artworks: rights | Owner or `admin` |
-| Drafts and archived artworks | Visible to the owner and staff only, never listed |
+| Drafts and archived artworks | Visible to the owner and staff only, never listed. This covers their rights, revisions, lots, sales, evidence and images too |
+| Lots before `catalogued` | Visible to the seller, the staff of its gallery, `admin` and `operator`. Nobody gets the reserve price from these routes |
 | Evidence and SDG claims of an artwork | Others see only verified public evidence and approved claims |
 | Gallery details | Staff, or a gallery `manager` |
 | Gallery staff | Staff, or a gallery `owner` (`manager` may change roles) |
@@ -264,8 +271,6 @@ Differences from Laravel: `admin` and `operator` can add gallery staff, because 
 Open:
 
 - L5 above: shipping, delivery, closing a sale and impact projects.
-- The draft check covers only `GET /artworks/{artwork}` so far.
-- `auction-items/{item}/re-authorize` is a stub.
 
 ## Section K: Routes that only pretend to work (2026-12-30)
 
@@ -277,16 +282,16 @@ The admin area followed: audit log, roles, rulesets, split profiles, reconciliat
 
 The library followed: categories, authors, files, reviews, free books, granting and revoking access, and managing books as staff. Uploads were tested with a fake storage, not a real bucket.
 
-These answer 501 instead of a made-up success: the PDF statement of a settlement, recording an impact event of an SDG claim, and a maximum bid.
+Then privacy, impact, museum formats and ArtMetro:
 
-Still a fixed answer:
+- **Data export and erasure** under `/me`. Erasure clears the name, the e-mail, the public artist profile, the application and the addresses of scans, and ends every session at once. Sales, ledger entries, bids, deliveries and artworks stay, as in Laravel. An admin account cannot erase itself.
+- **Impact events** of an approved SDG claim, and evidence of impact projects. Both are for staff until L5 is decided. Recording one never writes to the ledger or to donations.
+- **Linked Art, Europeana EDM, IIIF, QR codes and the provenance graph.** They cover listed artworks only. They link the public WebP copy of an approved image, never the original. The licence is the one that the artist declared, or "not evaluated". The graph names galleries, not people.
+- **ArtMetro** artifact page, scans, visits, linking a lot, and published routes. Staff, or a gallery at the venue, link a lot. These routes also answer at their Laravel addresses, `/api/artifacts/…` and `/api/routes/…`.
 
-| Area | Routes |
-|---|---|
-| Artworks and lots | Provenance graph of a lot, Linked Art, EDM, IIIF, QR codes |
-| Privacy | Data export and erasure requests under `/me` |
-| Impact | Evidence of an impact project |
-| Old ArtMetro routes | Artifact page, scans, visits, linking a lot |
+Public image addresses need `AWS_URL` and the WebP copies. Only Laravel makes the copies so far, so an image that was approved in NestJS does not appear in these documents yet. The bucket must not allow public reads of `quarantine/`.
+
+Four routes answer 501 instead of a made-up success: the PDF statement of a settlement, a maximum bid, confirming a payment by hand, and the IIIF image service. A search for methods that touch neither the database nor another service found no other fixed answers.
 
 ### Bids and payment
 

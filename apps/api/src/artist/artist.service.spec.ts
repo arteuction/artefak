@@ -94,4 +94,12 @@ describe('Phase 0.3U â€” ArtistService', () => {
     expect(result.meta.current_page).toBe(2);
     expect(result.meta.per_page).toBe(10);
   });
+
+  it('AS8: the public profile has no review, and the list only works that are for sale', async () => {
+    mockPrisma.artist_profiles.findUnique.mockResolvedValue({ ...STUB_PROFILE, review_note: 'secret', reviewed_by: BigInt(3) });
+    expect(Object.keys(await svc.showArtist('test-artist')).sort()).toEqual(['bio', 'created_at', 'display_name', 'id', 'instagram_handle', 'slug', 'status', 'website']);
+    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
+    await svc.getArtistArtworks('test-artist');
+    expect(mockPrisma.artworks.findMany.mock.calls.at(-1)![0]).toMatchObject({ where: { status: 'listed', deleted_at: null } });
+  });
 });

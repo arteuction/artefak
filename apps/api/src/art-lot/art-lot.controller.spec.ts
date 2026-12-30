@@ -65,7 +65,7 @@ const mockArtLotService = {
     return STUB_LOT;
   },
   listBids: async () => ({ data: [STUB_BID], meta: { total: 1 } }),
-  getProvenance: async () => [],
+  getProvenance: async () => ({ '@graph': [] }),
   listSellNowOffers: async () => ({ data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } }),
   createArtLot: async () => ({ ...STUB_LOT, id: 2, status: 'draft' }),
   updateArtLot: async (id: string) => ({ ...STUB_LOT, id: Number(id), buy_now_price_cents: 200000 }),
@@ -113,11 +113,11 @@ describe('Phase 0.3L — ArtLot controller', () => {
     expect(body.data[0]).toHaveProperty('amount_cents');
   });
 
-  it('AL4: GET /art-lots/:artLot/provenance returns 200 with array', async () => {
+  it('AL4: GET /art-lots/:artLot/provenance returns JSON-LD', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/art-lots/1/provenance' });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(Array.isArray(body)).toBe(true);
+    expect(res.headers['content-type']).toContain('application/ld+json');
+    expect(res.json()).toEqual({ '@graph': [] });
   });
 
   it('AL5: GET /art-lots?status=active returns 200', async () => {

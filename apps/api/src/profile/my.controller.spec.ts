@@ -53,6 +53,7 @@ const mockProfileService = {
   getMyArtworks: async (_u: number, page = 1, perPage = 20) => paged(page, perPage),
   getUserBids: async (_u: number, page = 1, perPage = 20) => paged(page, perPage),
   getWonItems: async (_u: number, page = 1, perPage = 20) => paged(page, perPage),
+  getMyOffers: async (_u: number, page = 1, perPage = 20) => paged(page, perPage),
   getGalleryOffers: async (_u: number, page = 1, perPage = 20) => paged(page, perPage),
   getArtistProfile: async (_u: number) => STUB_ARTIST,
   createArtistProfile: async (_u: number, _dto: object) => STUB_ARTIST,

@@ -48,3 +48,19 @@ export class ImpactEventController {
     return this.impactEventService.createEventEvidence(impactEvent, req.user.id, body);
   }
 }
+
+@ApiTags('sdg-claims')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('admin', 'operator')
+@Controller('sdg-claims')
+export class SdgClaimImpactController {
+  constructor(private readonly impactEventService: ImpactEventService) {}
+
+  @Post(':claim/impact-events')
+  @HttpCode(201)
+  @ApiOperation({ summary: 'Record impact event against SDG claim' })
+  store(@Param('claim', ParseIntPipe) claim: number, @Body() body: Record<string, unknown>) {
+    return this.impactEventService.record(claim, body);
+  }
+}

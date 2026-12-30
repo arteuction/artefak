@@ -2,6 +2,7 @@
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { AuthenticatedUser, JwtPayload } from './auth.types';
+import { isErased } from './erased-user';
 import { PrismaService } from '../prisma.service';
 
 @Injectable()
@@ -20,7 +21,8 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
       select: { id: true, email: true, role: true, email_verified_at: true },
     });
 
-    if (!user) {
+    // An access token outlives the erasure of its account by up to 15 minutes.
+    if (!user || isErased(user.email)) {
       throw new UnauthorizedException('User not found');
     }
 

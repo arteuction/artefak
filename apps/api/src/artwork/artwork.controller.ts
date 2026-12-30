@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Param, Query, Body, UseGuards, HttpCode, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Param, Query, Body, UseGuards, Header, HttpCode, ParseIntPipe } from '@nestjs/common';
 import { ApiOperation, ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
@@ -6,7 +6,10 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { notImplemented } from '../common/not-implemented';
+import { qrSvg } from '../common/public-urls';
 import { ArtworkService, ArtworksQuery } from './artwork.service';
+import { IIIF_PRESENTATION, LD_JSON, europeanaEdm, iiifManifest, linkedArt } from './museum-formats';
 
 @ApiTags('artworks')
 @Controller('artworks')
@@ -23,13 +26,14 @@ export class ArtworkController {
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get artwork by ID or slug' })
   show(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
-    return this.artworkService.getVisibleArtwork(artwork, user);
+    return this.artworkService.showArtwork(artwork, user);
   }
 
   @Get(':artwork/lots')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List art lots for an artwork' })
-  lots(@Param('artwork') artwork: string) {
-    return this.artworkService.listArtLots(artwork);
+  lots(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.listArtLots(artwork, user);
   }
 
   @Post()
@@ -92,28 +96,33 @@ export class ArtworkController {
   }
 
   @Get(':artwork/linked-art')
+  @Header('Content-Type', LD_JSON)
+  @Header('Access-Control-Allow-Origin', '*')
   @ApiOperation({ summary: 'Get Linked Art JSON-LD for artwork' })
-  linkedArt(@Param('artwork') artwork: string) { return this.artworkService.getLinkedArt(artwork); }
+  async linkedArt(@Param('artwork') artwork: string) { return linkedArt(await this.artworkService.getListed(artwork)); }
 
   @Get(':artwork/edm')
+  @Header('Content-Type', LD_JSON)
+  @Header('Access-Control-Allow-Origin', '*')
   @ApiOperation({ summary: 'Get Europeana EDM for artwork' })
-  edm(@Param('artwork') artwork: string) { return this.artworkService.getEdm(artwork); }
+  async edm(@Param('artwork') artwork: string) { return europeanaEdm(await this.artworkService.getListed(artwork)); }
 
-  @Get(':artwork/iiif/manifest')
+  /** Laravel has two controllers for the same manifest. */
+  @Get([':artwork/iiif/manifest', ':artwork/iiif/manifest2'])
+  @Header('Content-Type', IIIF_PRESENTATION)
+  @Header('Access-Control-Allow-Origin', '*')
   @ApiOperation({ summary: 'Get IIIF Presentation 3 manifest' })
-  iiifManifest(@Param('artwork') artwork: string) { return this.artworkService.getIiifManifest(artwork); }
+  async iiifManifest(@Param('artwork') artwork: string) { return iiifManifest(await this.artworkService.getListed(artwork)); }
 
-  @Get(':artwork/iiif/manifest2')
-  @ApiOperation({ summary: 'Get IIIF Presentation 2 manifest' })
-  iiifManifest2(@Param('artwork') artwork: string) { return this.artworkService.getIiifManifest(artwork); }
-
+  // It describes a server that cuts and scales images. There is none, in Laravel either; the manifest links the image itself.
   @Get(':artwork/iiif/info.json')
-  @ApiOperation({ summary: 'Get IIIF Image API info' })
-  iiifInfo(@Param('artwork') artwork: string) { return this.artworkService.getIiifInfo(artwork); }
+  @ApiOperation({ summary: 'Not available: there is no IIIF image server' })
+  iiifInfo(): never { return notImplemented('The IIIF image service'); }
 
   @Get(':artwork/rights')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get rights statement for artwork' })
-  getRights(@Param('artwork') artwork: string) { return this.artworkService.getRights(artwork); }
+  getRights(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) { return this.artworkService.getRights(artwork, user); }
 
   @Patch(':artwork/rights')
   @UseGuards(JwtAuthGuard)
@@ -124,12 +133,14 @@ export class ArtworkController {
   }
 
   @Get(':artwork/qr')
+  @Header('Content-Type', 'image/svg+xml')
   @ApiOperation({ summary: 'Get QR code for artwork' })
-  qr(@Param('artwork') artwork: string) { return this.artworkService.getQr(artwork); }
+  async qr(@Param('artwork') artwork: string) { return qrSvg(`/artworks/${(await this.artworkService.getListed(artwork)).slug}`); }
 
   @Get(':artwork/revisions')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List revisions for artwork' })
-  listRevisions(@Param('artwork') artwork: string) { return this.artworkService.listRevisions(artwork); }
+  listRevisions(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) { return this.artworkService.listRevisions(artwork, user); }
 
   @Post(':artwork/revisions')
   @HttpCode(201)
@@ -150,9 +161,10 @@ export class ArtworkController {
   }
 
   @Get(':artwork/sdg-claims/:claim')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get a single SDG claim' })
-  showSdgClaim(@Param('artwork') artwork: string, @Param('claim') claim: string) {
-    return this.artworkService.getSdgClaim(artwork, claim);
+  showSdgClaim(@Param('artwork') artwork: string, @Param('claim') claim: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.getSdgClaim(artwork, claim, user);
   }
 
   @Post(':artwork/sdg-claims/:claim/review')
@@ -165,9 +177,10 @@ export class ArtworkController {
   }
 
   @Get(':artwork/sales-history')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get sales history for artwork' })
-  salesHistory(@Param('artwork') artwork: string) {
-    return this.artworkService.getSalesHistory(artwork);
+  salesHistory(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.getSalesHistory(artwork, user);
   }
 
   @Post(':artwork/images/presign')
@@ -211,8 +224,9 @@ export class ArtworkController {
   }
 
   @Get(':artwork/images/url')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get presigned GET URL for approved artwork image' })
-  getImageUrl(@Param('artwork') artwork: string) {
-    return this.artworkService.getImageUrl(artwork);
+  getImageUrl(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.getImageUrl(artwork, user);
   }
 }

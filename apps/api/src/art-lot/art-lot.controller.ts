@@ -1,9 +1,10 @@
 import {
-  Controller, Get, Post, Patch, Param, Query, Body, UseGuards, HttpCode,
+  Controller, Get, Header, Post, Patch, Param, Query, Body, UseGuards, HttpCode,
   DefaultValuePipe, ParseIntPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { ArtLotService } from './art-lot.service';
@@ -28,21 +29,25 @@ export class ArtLotController {
   }
 
   @Get(':artLot')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get art lot by ID or slug' })
-  getOne(@Param('artLot') artLot: string) {
-    return this.artLotService.getPublicArtLot(artLot);
+  getOne(@Param('artLot') artLot: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artLotService.getPublicArtLot(artLot, user);
   }
 
   @Get(':artLot/bids')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List accepted bids for art lot' })
-  getBids(@Param('artLot') artLot: string) {
-    return this.artLotService.listBids(artLot);
+  getBids(@Param('artLot') artLot: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artLotService.listBids(artLot, user);
   }
 
   @Get(':artLot/provenance')
+  @UseGuards(OptionalJwtAuthGuard)
+  @Header('Content-Type', 'application/ld+json')
   @ApiOperation({ summary: 'Get provenance chain for art lot' })
-  getProvenance(@Param('artLot') artLot: string) {
-    return this.artLotService.getProvenance(artLot);
+  getProvenance(@Param('artLot') artLot: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artLotService.getProvenance(artLot, user);
   }
 
   @Get(':artLot/sell-now-offers')

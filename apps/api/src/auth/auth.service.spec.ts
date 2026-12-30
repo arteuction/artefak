@@ -27,6 +27,7 @@ import { jest } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   UnauthorizedException, ConflictException, ForbiddenException, BadRequestException, NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
@@ -102,6 +103,11 @@ describe('Phase 0.3V — AuthService', () => {
     mockPrisma.$executeRaw.mockResolvedValueOnce(1);
     const result = await svc.register('Test', 'user@test.com', 'password123');
     expect(result.email).toBe('user@test.com');
+  });
+
+  it('AS5b: register — refuses the addresses of erased accounts', async () => {
+    await expect(svc.register('Test', 'erased_user_57@Erased.invalid', 'password123')).rejects.toThrow(UnprocessableEntityException);
+    expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
   });
 
   it('AS6: rotateRefreshToken — token not found: throws UnauthorizedException', async () => {
