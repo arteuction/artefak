@@ -73,7 +73,7 @@ _Brought up to date 2026-12-30. Update after each cutover._
 | **PDF Generation** | Laravel (DomPDF) | NestJS | IN PROGRESS | None in code | `settlement-statement.ts` (PDFKit). Laravel makes no other PDF |
 | **Activity Log** | Laravel (Spatie) | NestJS | IN PROGRESS | None in code | `common/activity-log.ts` writes the same table in the same format |
 | **Domain Events (outbox)** | Laravel | NestJS | IN PROGRESS | 14-day parallel run. Only one application may do this work | `DomainEventsService` |
-| **Operations Console** | Laravel | NestJS | IN PROGRESS | Admin panel decision | Reports and retries work; there are no pages |
+| **Operations Console** | Laravel | NestJS | IN PROGRESS | Admin panel decision | One page: alerts, failed transfers, reversals and events. The reports have no pages |
 | **Partner Onboarding / API Clients** | Laravel | NestJS | IN PROGRESS | Admin panel decision | Routes work; there are no pages |
 | **GDPR Data Portability** | Laravel | NestJS | IN PROGRESS | Legal review | Export under `/me` |
 | **Bid Re-authorization** | Laravel | NestJS | IN PROGRESS | Stripe in test mode | With a page for winners |

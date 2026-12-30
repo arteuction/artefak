@@ -13,7 +13,7 @@ _Written 2026-11-03. Sections A to E were brought up to date on 2026-12-30, in t
 | PDF generation | `barryvdh/laravel-dompdf` | Settlement statements. NestJS makes them with PDFKit now. The tax receipt of a donor is JSON in Laravel, not a PDF |
 | Admin UI | Filament 4.0 (8 resources) | **No decision made** — hard blocker for retirement |
 | Commands that a person runs | 8 of 15 commands | None. `catalogue:import-csv` is `node dist/commands/import-artworks.js`, and `governance:health` is two operational alerts. Two commands only serve the tests of Laravel (`settlement:create-test`, `refund:create-test`). The others check the Laravel application itself and leave with it: `cultural:conformance`, `pilot:payment-rehearsal`, `pilot:readiness`, `release:gate`, `security:audit`, `supply-chain:audit`. All scheduled commands are ported (Section K, Scheduled work) |
-| Screen for operational alerts | none | Both applications send alerts to a private live channel that no page shows. NestJS also writes them to the log |
+| Screen for operational alerts | none | `/admin/operations` in `resources/frontend` shows them to administrators. NestJS also writes them to the log. Nobody gets an e-mail about them |
 
 ## Section B: NestJS stubs (route exists, returns placeholder)
 

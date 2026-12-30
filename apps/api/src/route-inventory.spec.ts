@@ -197,6 +197,7 @@ const AUTH_ROUTES = [
   'GET /api/v1/payouts/gallery/1',
   // Ops (stub)
   'GET /api/v1/ops/summary',
+  'GET /api/v1/ops/alerts',
   'GET /api/v1/ops/pending-events',
   'GET /api/v1/ops/failed-outbox',
   'GET /api/v1/ops/open-reserves',

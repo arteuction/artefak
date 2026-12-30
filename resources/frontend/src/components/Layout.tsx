@@ -53,6 +53,9 @@ export default function Layout() {
                         {user?.role === 'buyer' && (
                             <NavLink to="/offers" className={navLinkClass}>My offers</NavLink>
                         )}
+                        {user?.role === 'admin' && (
+                            <NavLink to="/admin/operations" className={navLinkClass}>Operations</NavLink>
+                        )}
                         {user && (
                             <>
                                 <NavLink to="/wins" className={navLinkClass}>Won lots</NavLink>

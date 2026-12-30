@@ -14,6 +14,7 @@ export class OpsController {
   constructor(private readonly ops: OpsService) {}
 
   @Get('summary') @ApiOperation({ summary: 'Operations summary' }) summary() { return this.ops.summary(); }
+  @Get('alerts') @ApiOperation({ summary: 'What needs a person now' }) alerts() { return this.ops.alerts(); }
   @Get('pending-events') @ApiOperation({ summary: 'Pending events' }) pendingEvents() { return this.ops.pendingDomainEvents(); }
   @Get('failed-outbox') @ApiOperation({ summary: 'Failed outbox items' }) failedOutbox() { return this.ops.failedOutbox(); }
   @Get('failed-reversals') @ApiOperation({ summary: 'Transfer reversals that gave up' }) failedReversals() { return this.ops.failedReversals(); }

@@ -274,6 +274,7 @@ describeWithDb('Scheduled work on MariaDB', () => {
     const logger = (alerts as any).logger;
     logger.error.mockReset();
     const after = await counts();
+    expect((await new OpsService(db).alerts()).data).toEqual((gateway.emitAdminAlert.mock.calls as any[]).map(([{ alert_type, message, context }]) => ({ alert_type, message, count: context.count })));
     const more = (type: string) => (after[type] ?? 0) - (before[type] ?? 0);
     expect([more('transfer_failed'), more('outbox_lease_abandoned'), more('domain_event_stuck'), more('domain_event_failed')]).toEqual([1, 2, 1, 0]);
     expect(logger.error).toHaveBeenCalledTimes(3);
