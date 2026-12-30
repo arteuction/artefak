@@ -20,6 +20,10 @@ const open = () => render(
     </QueryClientProvider>,
 );
 const show = (url: string) => { window.history.replaceState(null, '', url); return open(); };
+const goTo = (url: string) => act(() => { // also what a browser does when only the part behind the # changes
+    window.history.pushState(null, '', url);
+    window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+});
 const change = () => {
     fireEvent.change(screen.getByLabelText(/^new password/i), { target: { value: 'new-password' } });
     fireEvent.click(screen.getByRole('button', { name: /change the password/i }));
@@ -52,13 +56,31 @@ describe('ResetPasswordPage', () => {
         show('/reset-password#token=first');
         change();
         await screen.findByText(/your password is changed/i);
-        act(() => { // a browser does this when only the part behind the # changes
-            window.history.pushState(null, '', '/reset-password#token=second');
-            window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
-        });
+        goTo('/reset-password#token=second');
         expect(screen.getByLabelText(/^new password/i)).toHaveValue('');
         change();
         await waitFor(() => expect(resetPassword).toHaveBeenLastCalledWith('second', 'new-password'));
+    });
+
+    it('does not blame the next link for the last one', async () => {
+        resetPassword.mockRejectedValue(new Error('refused'));
+        show('/reset-password#token=old');
+        change();
+        await screen.findByRole('alert');
+        goTo('/reset-password#token=new');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+        expect(screen.getByLabelText(/^new password/i)).toHaveValue('');
+    });
+
+    it('does not bring back whoever went to another page meanwhile', async () => {
+        let answer = () => {};
+        resetPassword.mockReturnValue(new Promise<void>((resolve) => { answer = resolve; }));
+        show('/reset-password#token=slow');
+        change();
+        goTo('/artworks');
+        await act(async () => answer());
+        await waitFor(() => expect(refresh).toHaveBeenCalled()); // still signed out here
+        expect(window.location.pathname).toBe('/artworks');
     });
 
     it('says when the link does not work any more, and offers a new one', async () => {

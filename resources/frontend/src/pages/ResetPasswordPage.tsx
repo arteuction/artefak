@@ -13,6 +13,11 @@ const LINK = 'text-[var(--color-accent)] hover:underline';
 /** Opened from the link in the e-mail. The code is behind the `#`, so it never reaches the log of a server. */
 export default function ResetPasswordPage() {
     useDocTitle('New password');
+    const { hash } = useLocation();
+    return <NewPassword key={hash} />; // the next link in the same tab starts from the beginning
+}
+
+function NewPassword() {
     const { hash, state } = useLocation();
     const navigate = useNavigate();
     const token = new URLSearchParams(hash.slice(1)).get('token');
@@ -31,8 +36,8 @@ export default function ResetPasswordPage() {
         setLoading(true);
         try {
             await resetPassword(token, password);
-            navigate('/reset-password', { replace: true, state: { done: true } }); // the used code leaves the address
-            setPassword('');
+            // The used code leaves the address. Whoever went to another page meanwhile stays there.
+            if (window.location.hash === hash) navigate('/reset-password', { replace: true, state: { done: true } });
             queryClient.clear(); // whoever was signed in here is signed out now
             await refresh();
         } catch (err) {
