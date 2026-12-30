@@ -44,7 +44,7 @@
     },
     "overrides": {
         "tar": "^7.0.0",
-        "js-yaml": "^4.3.2",
+        "js-yaml": "^4.3.3",
         "cross-spawn": "^7.1.1",
         "semver": "^7.8.6"
     },
