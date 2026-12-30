@@ -39,9 +39,9 @@ export class ConsignmentService {
       this.prisma.consignments.findMany({
         where,
         select: {
-          id: true, commission_bps: true, status: true,
+          id: true, artwork_id: true, gallery_id: true, commission_bps: true, status: true, notes: true,
           starts_at: true, ends_at: true, created_at: true,
-          artworks: { select: { id: true, title: true, slug: true, medium: true } },
+          artworks: { select: { id: true, title: true, slug: true, medium: true, status: true } },
           galleries: { select: { id: true, name: true, slug: true } },
         },
         orderBy: [{ created_at: 'desc' }],
@@ -52,7 +52,7 @@ export class ConsignmentService {
     ]);
 
     return {
-      data,
+      data: data.map(({ artworks: artwork, galleries: gallery, ...consignment }) => ({ ...consignment, artwork, gallery })),
       meta: {
         current_page: page,
         last_page: Math.max(1, Math.ceil(Number(total) / perPage)),

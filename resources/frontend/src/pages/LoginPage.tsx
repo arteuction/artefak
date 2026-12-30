@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { loginWithSanctum } from '@/lib/auth';
+import { login } from '@/lib/auth';
+import { isStatus } from '@/lib/session';
 import { useAuth } from '@/context/AuthContext';
 import { Button, Input } from '@/components/ui';
 
@@ -17,11 +18,11 @@ export default function LoginPage() {
         setError('');
         setLoading(true);
         try {
-            await loginWithSanctum(email, password);
+            await login(email, password);
             await refresh();
             navigate('/');
-        } catch {
-            setError('Invalid credentials. Please try again.');
+        } catch (err) {
+            setError(isStatus(err, 400, 401, 422) ? 'Invalid credentials. Please try again.' : 'Could not sign in. Please try again later.');
         } finally {
             setLoading(false);
         }

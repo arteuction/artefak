@@ -34,11 +34,16 @@ const STUB_AUCTION = {
   ruleset_id: null,
 };
 
+const STUB_ITEM = {
+  id: BigInt(1), auction_id: BigInt(1), lot_number: 1, status: 'open', bid_increment_cents: BigInt(700), auction: { auction_rulesets: null },
+  art_lots: { id: BigInt(3), artwork_id: BigInt(4), starting_bid_cents: BigInt(5000), estimate_low_cents: null, estimate_high_cents: null, artworks: { id: BigInt(4), title: 'Sea', image_derivatives: null } },
+};
+
 const fn = () => jest.fn() as any;
 const mockPrisma = {
   auction: { findMany: fn(), findUnique: fn(), findFirst: fn(), count: fn() },
-  auctionItem: { findFirst: fn(), update: fn() },
-  bid: { findMany: fn() },
+  auctionItem: { findFirst: fn(), findMany: fn(), update: fn() },
+  bid: { findMany: fn(), groupBy: fn() },
   $transaction: fn(),
   $queryRaw: fn(),
 };
@@ -99,17 +104,20 @@ describe('Phase 0.3V — AuctionService', () => {
     expect(result.db).toBe('connected');
   });
 
-  it('AU7: getAuctionItem — found', async () => {
+  it('AU7: getAuctionItem — found, with the bids and the next minimum', async () => {
     mockPrisma.auction.findUnique.mockResolvedValueOnce(STUB_AUCTION);
-    const item = { id: 1, auction_id: 1, art_lots: null };
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce(item);
-    const result = await svc.getAuctionItem('1', 1);
-    expect(result).toBe(item);
+    mockPrisma.auctionItem.findMany.mockResolvedValueOnce([STUB_ITEM]);
+    mockPrisma.bid.groupBy.mockResolvedValueOnce([
+      { auction_item_id: BigInt(1), status: 'outbid', _max: { amount_cents: BigInt(9000) }, _count: 2 },
+      { auction_item_id: BigInt(1), status: 'accepted', _max: { amount_cents: BigInt(8000) }, _count: 1 },
+    ]);
+    expect(await svc.getAuctionItem('1', 1)).toMatchObject({ id: BigInt(1), current_bid_cents: BigInt(8000), bid_count: 3, next_bid_cents: BigInt(8700) });
   });
 
   it('AU8: getAuctionItem — item not found: throws NotFoundException', async () => {
     mockPrisma.auction.findUnique.mockResolvedValueOnce(STUB_AUCTION);
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce(null);
+    mockPrisma.auctionItem.findMany.mockResolvedValueOnce([]);
+    mockPrisma.bid.groupBy.mockResolvedValueOnce([]);
     await expect(svc.getAuctionItem('1', 99)).rejects.toThrow(NotFoundException);
   });
 

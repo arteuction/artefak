@@ -10,6 +10,7 @@ import { notImplemented } from '../common/not-implemented';
 import { qrSvg } from '../common/public-urls';
 import { ArtworkService, ArtworksQuery } from './artwork.service';
 import { IIIF_PRESENTATION, LD_JSON, europeanaEdm, iiifManifest, linkedArt } from './museum-formats';
+import { ListQueryPipe } from '../common/list-query';
 
 @ApiTags('artworks')
 @Controller('artworks')
@@ -18,7 +19,7 @@ export class ArtworkController {
 
   @Get()
   @ApiOperation({ summary: 'List artworks (public, non-deleted)' })
-  list(@Query() query: ArtworksQuery) {
+  list(@Query(ListQueryPipe) query: ArtworksQuery) {
     return this.artworkService.listArtworks(query);
   }
 
@@ -42,7 +43,7 @@ export class ArtworkController {
   @Roles('artist', 'admin', 'operator')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create artwork' })
-  store(@CurrentUser() user: AuthenticatedUser, @Body() body: { title: string; slug: string; medium?: string; description?: string; year_created?: number; dimensions?: string }) {
+  store(@CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.artworkService.createArtwork(user.id, body);
   }
 
@@ -50,7 +51,7 @@ export class ArtworkController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update artwork' })
-  update(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { title?: string; description?: string; dimensions?: string; year_created?: number }) {
+  update(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.artworkService.updateArtwork(artwork, user.id, user.role, body);
   }
 
@@ -189,7 +190,7 @@ export class ArtworkController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get presigned URL for artwork image upload' })
   presignImage(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { filename: string; content_type: string }) {
-    return this.artworkService.presignImage(artwork, user.id, body);
+    return this.artworkService.presignImage(artwork, user, body);
   }
 
   @Post(':artwork/images/confirm')
@@ -198,7 +199,7 @@ export class ArtworkController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Confirm artwork image upload' })
   confirmImage(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { key: string }) {
-    return this.artworkService.confirmImage(artwork, user.id, body);
+    return this.artworkService.confirmImage(artwork, user, body);
   }
 
   @Post(':artwork/images/derivatives')

@@ -16,28 +16,9 @@ export default defineConfig({
     server: {
         port: 5174,
         proxy: {
-            // Forward API, Sanctum, and auth endpoints to Laravel dev server
-            '/api': {
-                target: 'http://localhost:8000',
-                changeOrigin: true,
-            },
-            // Bid gateway (NestJS)
-            '/socket.io': {
-                target: 'http://localhost:3000',
-                ws: true,
-            },
-            '/sanctum': {
-                target: 'http://localhost:8000',
-                changeOrigin: true,
-            },
-            '/login': {
-                target: 'http://localhost:8000',
-                changeOrigin: true,
-            },
-            '/logout': {
-                target: 'http://localhost:8000',
-                changeOrigin: true,
-            },
+            // NestJS: the API and the live bids
+            '/api': { target: 'http://localhost:3000', changeOrigin: true },
+            '/socket.io': { target: 'http://localhost:3000', ws: true },
         },
     },
     build: {

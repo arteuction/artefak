@@ -30,7 +30,7 @@ export class MyController {
   erasure(@CurrentUser() user: AuthenticatedUser) { return this.governanceService.requestErasure(user.id); }
 
   @Get('my/artworks') @ApiOperation({ summary: "List my artworks" })
-  artworks(@CurrentUser() user: AuthenticatedUser, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1, @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20) {
+  artworks(@CurrentUser() user: AuthenticatedUser, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1, @Query('per_page', new DefaultValuePipe(50), ParseIntPipe) perPage = 50) {
     return this.profileService.getMyArtworks(user.id, page, perPage);
   }
 

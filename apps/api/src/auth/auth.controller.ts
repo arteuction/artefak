@@ -20,7 +20,7 @@ const REFRESH_COOKIE_OPTIONS = {
   httpOnly: true,
   secure: process.env.NODE_ENV === 'production',
   sameSite: 'strict' as const,
-  maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days in ms
+  maxAge: 30 * 24 * 60 * 60, // 30 days: Fastify counts in seconds
   path: '/api/v1/auth',
 };
 

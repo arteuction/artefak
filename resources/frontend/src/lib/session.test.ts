@@ -1,0 +1,117 @@
+/** The session with the NestJS API, against a small fake server that behaves like its auth routes. */
+import axios, { AxiosError, type AxiosAdapter, type AxiosInstance, type AxiosResponse, type InternalAxiosRequestConfig } from 'axios';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const token = (id: number, minutes: number) => `h.${btoa(JSON.stringify({ sub: id, exp: Date.now() / 1000 + minutes * 60 }))}.s`;
+
+let api: AxiosInstance;
+let session: typeof import('./session');
+let auth: typeof import('./auth');
+let seen: string[];            // what reached the server
+let accepted: string | null;   // the only token that the server accepts
+let refreshStatus: number;
+let logoutStatus: number;
+let loginStatus: number;
+let issued: number;
+
+const server: AxiosAdapter = async (config: InternalAxiosRequestConfig) => {
+    const sent = config.headers.Authorization as string | undefined;
+    seen.push(`${config.method} ${config.url}${sent ? ' +token' : ''}`);
+    const answer = (status: number, data: unknown = {}): AxiosResponse => {
+        const response = { status, data, statusText: '', headers: {}, config } as AxiosResponse;
+        if (status >= 400) throw new AxiosError('refused', undefined, config, null, response);
+        return response;
+    };
+    if (config.url?.endsWith('/auth/login') || config.url?.endsWith('/auth/refresh')) {
+        if (config.url.endsWith('login') && loginStatus !== 200) return answer(loginStatus);
+        if (config.url.endsWith('refresh') && refreshStatus !== 200) return answer(refreshStatus);
+        accepted = token(++issued, 15);
+        return answer(200, { access_token: accepted });
+    }
+    if (config.url === '/auth/logout' && logoutStatus !== 204) return answer(logoutStatus);
+    if (sent && sent !== `Bearer ${accepted}`) return answer(401);
+    if (config.url === '/me' && !sent) return answer(401);
+    return answer(200, { id: 1, data: config.data });
+};
+
+beforeEach(async () => {
+    vi.resetModules();
+    localStorage.clear();
+    [seen, accepted, refreshStatus, logoutStatus, loginStatus, issued] = [[], null, 200, 204, 200, 0];
+    axios.defaults.adapter = server;
+    ({ api } = await import('./api'));
+    session = await import('./session');
+    auth = await import('./auth');
+});
+
+describe('session with the NestJS API', () => {
+    it('a guest never asks for a refresh', async () => {
+        expect(await auth.getAuthUser()).toBeNull();
+        await api.get('/artworks');
+        expect(seen).toEqual(['get /artworks']);
+    });
+
+    it('signing in keeps the token out of storage and sends it', async () => {
+        await auth.login('a@b.c', 'secret');
+        expect(await auth.getAuthUser()).toMatchObject({ id: 1 });
+        expect(seen).toEqual(['post /api/v1/auth/login', 'get /me +token']);
+        expect(JSON.stringify({ ...localStorage })).not.toContain(accepted);
+    });
+
+    it('after a reload, simultaneous requests share one refresh and all are signed in', async () => {
+        localStorage.setItem('signed_in', '1');
+        await Promise.all([auth.getAuthUser(), api.get('/artworks/draft'), api.get('/my/artworks')]);
+        expect(seen.filter((r) => r.includes('refresh'))).toHaveLength(1);
+        expect(seen.slice(1)).toEqual(expect.arrayContaining(['get /me +token', 'get /artworks/draft +token', 'get /my/artworks +token']));
+    });
+
+    it('renews a token before it expires', async () => {
+        accepted = token(9, 0.25);
+        session.setAccessToken(accepted);
+        await api.get('/artworks/draft');
+        expect(seen).toEqual(['post /api/v1/auth/refresh', 'get /artworks/draft +token']);
+    });
+
+    it('repeats a refused request once with a new token and the same body', async () => {
+        session.setAccessToken(token(8, 10)); // the server does not know it
+        const { data } = await api.post('/offers', { price: 5 });
+        expect(JSON.parse(data.data)).toEqual({ price: 5 });
+        expect(seen).toEqual(['post /offers +token', 'post /api/v1/auth/refresh', 'post /offers +token']);
+    });
+
+    it('ends the session when the refresh is refused', async () => {
+        session.setAccessToken(token(8, 10));
+        refreshStatus = 403;
+        await expect(api.get('/my/artworks')).rejects.toMatchObject({ response: { status: 401 } });
+        expect(localStorage.getItem('signed_in')).toBeNull();
+    });
+
+    it('keeps the session when the server is only busy', async () => {
+        localStorage.setItem('signed_in', '1');
+        refreshStatus = 429;
+        expect(await auth.getAuthUser()).toBeNull();
+        refreshStatus = 200;
+        expect(await auth.getAuthUser()).toMatchObject({ id: 1 });
+    });
+
+    it('signs out, also when the session had already ended, but not when the server fails', async () => {
+        await auth.login('a@b.c', 'secret');
+        logoutStatus = 500;
+        await expect(auth.logout()).rejects.toThrow();
+        expect(await session.currentToken()).not.toBeNull();
+        logoutStatus = 204;
+        await auth.logout();
+        expect(await session.currentToken()).toBeNull();
+
+        session.setAccessToken(token(8, 10));
+        refreshStatus = 401;
+        await auth.logout();
+        expect(localStorage.getItem('signed_in')).toBeNull();
+    });
+
+    it('passes on why a login failed', async () => {
+        loginStatus = 401;
+        await expect(auth.login('a@b.c', 'wrong')).rejects.toMatchObject({ response: { status: 401 } });
+        expect(localStorage.getItem('signed_in')).toBeNull();
+    });
+});

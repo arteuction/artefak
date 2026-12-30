@@ -1,25 +1,15 @@
 import axios from 'axios';
+import { API_BASE, attachSession } from './session';
 
 export const api = axios.create({
-    baseURL: '/api/v1',
+    baseURL: API_BASE,
     headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
     },
-    withCredentials: true,
 });
 
-api.interceptors.request.use((config) => {
-    const token = document.cookie
-        .split('; ')
-        .find((row) => row.startsWith('XSRF-TOKEN='))
-        ?.split('=')[1];
-    if (token) {
-        config.headers['X-XSRF-TOKEN'] = decodeURIComponent(token);
-    }
-    return config;
-});
+attachSession(api);
 
 export type PaginatedResponse<T> = {
     data: T[];
@@ -102,7 +92,7 @@ export type GalleryConsignment = {
     id: number;
     artwork_id: number;
     gallery_id: number;
-    status: 'pending' | 'active' | 'completed' | 'rejected';
+    status: 'draft' | 'active' | 'completed' | 'expired' | 'terminated';
     commission_bps: number;
     notes: string | null;
     created_at: string;
@@ -181,14 +171,26 @@ export type Publication = {
     access?: 'none' | 'purchased' | 'free';
 };
 
-export type ArtLot = {
+/** One lot in an auction. `id` is the number that bids and live updates use. */
+export type AuctionItem = {
     id: number;
-    artwork_id: number;
-    auction_id: number | null;
-    status: string;
-    reserve_price_cents: number | null;
+    auction_id: number;
+    lot_number: number;
+    status: 'pending' | 'open' | 'reserve_not_met' | 'sold' | 'passed' | 'canceled';
+    currency: string;
     starting_bid_cents: number | null;
     current_bid_cents: number | null;
     bid_count: number;
+    /** The lowest bid that the API accepts now. */
+    next_bid_cents: number;
+    artwork: { id: number; title: string; slug: string; medium: string | null; image_derivatives: ArtworkImageDerivatives | null };
+};
+
+export type ArtLot = {
+    id: number;
+    sale_mode: string;
+    status: string;
+    starting_bid_cents: number | null;
+    buy_now_price_cents: number | null;
     currency: string;
 };

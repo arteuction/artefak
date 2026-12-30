@@ -2,21 +2,24 @@ import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { GalleryConsignment, PaginatedResponse } from '@/lib/api';
+import { errorMessage } from '@/lib/errors';
 import { useAuth } from '@/context/AuthContext';
 import { Badge, Button, EmptyState, Spinner } from '@/components/ui';
 
 const STATUS_VARIANT: Record<string, 'default' | 'live' | 'sold' | 'draft' | 'auction'> = {
-    pending:   'auction',
-    active:    'default',
-    completed: 'sold',
-    rejected:  'draft',
+    draft:      'auction',
+    active:     'default',
+    completed:  'sold',
+    expired:    'draft',
+    terminated: 'draft',
 };
 
 const STATUS_LABEL: Record<string, string> = {
-    pending:   'Pending review',
-    active:    'Active',
-    completed: 'Completed',
-    rejected:  'Rejected',
+    draft:      'Pending review',
+    active:     'Active',
+    completed:  'Completed',
+    expired:    'Expired',
+    terminated: 'Ended',
 };
 
 export default function ConsignmentListPage() {
@@ -56,7 +59,7 @@ export default function ConsignmentListPage() {
         );
     }
 
-    const isAdmin = user.role === 'admin';
+    const isStaff = user.role === 'admin' || user.role === 'operator';
 
     return (
         <div>
@@ -109,7 +112,7 @@ export default function ConsignmentListPage() {
                                 </Badge>
                             </div>
 
-                            {c.status === 'pending' && isAdmin && (
+                            {c.status === 'draft' && isStaff && (
                                 <div className="flex gap-2 mt-3">
                                     <Button
                                         size="sm"
@@ -131,9 +134,11 @@ export default function ConsignmentListPage() {
                                 </div>
                             )}
 
-                            {(approveMutation.isError || rejectMutation.isError) && (
-                                <p className="text-xs text-red-600 mt-2">Action failed. Please try again.</p>
-                            )}
+                            {[approveMutation, rejectMutation].map((action, i) => action.isError && action.variables === c.id && (
+                                <p key={i} className="text-xs text-red-600 mt-2">
+                                    {errorMessage(action.error, 'Action failed. Please try again.')}
+                                </p>
+                            ))}
                         </div>
                     ))}
                 </div>

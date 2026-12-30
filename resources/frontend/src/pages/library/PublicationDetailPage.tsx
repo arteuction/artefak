@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, useEffect } from 'react';
 import { api } from '@/lib/api';
 import type { Publication } from '@/lib/api';
+import { errorMessage } from '@/lib/errors';
 import { useAuth } from '@/context/AuthContext';
 import { useDocTitle } from '@/lib/useDocTitle';
 import { Badge, Button, Spinner } from '@/components/ui';
@@ -57,6 +58,8 @@ export default function PublicationDetailPage() {
 
     const downloadMutation = useMutation({
         mutationFn: async () => {
+            // A free book also needs an entitlement. Asking for it again is harmless.
+            if (pub!.is_free && pub!.access !== 'purchased') await api.post(`/books/${pub!.slug}/purchase`);
             const res = await api.get<{ url: string }>(`/my-books/${pub!.id}/download-url`);
             return res.data;
         },
@@ -142,7 +145,7 @@ export default function PublicationDetailPage() {
                     </dl>
 
                     {/* CTA */}
-                    {canDownload ? (
+                    {canDownload && user ? (
                         <div className="flex items-center gap-3">
                             <Button
                                 loading={downloadMutation.isPending}
@@ -168,7 +171,7 @@ export default function PublicationDetailPage() {
                                         Confirm purchase: {formatEur(pub.price_cents, pub.currency)}
                                     </p>
                                     <p className="text-xs text-[var(--color-text-muted)]">
-                                        Payment will be processed via your saved payment method.
+                                        You will pay on the secure page of Stripe.
                                     </p>
                                     <div className="flex gap-2">
                                         <Button
@@ -186,7 +189,9 @@ export default function PublicationDetailPage() {
                                         </Button>
                                     </div>
                                     {purchaseMutation.isError && (
-                                        <p className="text-xs text-red-600">Purchase failed. Please try again.</p>
+                                        <p className="text-xs text-red-600">
+                                            {errorMessage(purchaseMutation.error, 'Purchase failed. Please try again.')}
+                                        </p>
                                     )}
                                 </div>
                             )}
@@ -197,13 +202,15 @@ export default function PublicationDetailPage() {
                                 to="/login"
                                 className="inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--color-accent)] text-[var(--color-accent-fg)] px-4 py-2 text-sm font-medium hover:bg-[var(--color-accent-hover)] transition-colors"
                             >
-                                Sign in to purchase
+                                {isFree ? 'Sign in to download' : 'Sign in to purchase'}
                             </Link>
                         </div>
                     )}
 
                     {downloadMutation.isError && (
-                        <p className="text-xs text-red-600 mt-2">Download failed. Please try again.</p>
+                        <p className="text-xs text-red-600 mt-2">
+                            {errorMessage(downloadMutation.error, 'Download failed. Please try again.')}
+                        </p>
                     )}
                 </div>
             </div>

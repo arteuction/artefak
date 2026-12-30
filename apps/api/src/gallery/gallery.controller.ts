@@ -7,6 +7,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { GalleryService, GalleriesQuery } from './gallery.service';
 import type { GalleryUpdate } from './gallery.service';
+import { ListQueryPipe } from '../common/list-query';
 
 @ApiTags('galleries')
 @Controller('galleries')
@@ -15,7 +16,7 @@ export class GalleryController {
 
   @Get()
   @ApiOperation({ summary: 'List active galleries' })
-  list(@Query() query: GalleriesQuery) {
+  list(@Query(ListQueryPipe) query: GalleriesQuery) {
     return this.galleryService.listGalleries(query);
   }
 

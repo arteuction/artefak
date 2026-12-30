@@ -137,8 +137,8 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
       const id = await draftLot();
       for (const buyer of [other, sales])
         await db.sell_now_offers.create({ data: { art_lot_id: BigInt(id), buyer_id: BigInt(buyer.id), offered_price_cents: 100n } });
-      expect(await lots.listSellNowOffers(id, owner.id, owner.role)).toHaveLength(2);
-      expect(await lots.listSellNowOffers(id, other.id, other.role)).toHaveLength(1);
+      expect((await lots.listSellNowOffers(id, owner.id, owner.role)).data).toHaveLength(2);
+      expect((await lots.listSellNowOffers(id, other.id, other.role)).data).toHaveLength(1);
       expect((await new ProfileService(db).getGalleryOffers(owner.id)).meta.total).toBe(2);
       expect((await new ProfileService(db).getGalleryOffers(other.id)).meta.total).toBe(0);
     });

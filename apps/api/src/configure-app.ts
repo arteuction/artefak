@@ -1,5 +1,6 @@
 import fastifyCookie from '@fastify/cookie';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { normalizePaging } from './common/list-query';
 
 /**
  * Prisma returns every id and amount as BigInt, which JSON.stringify refuses to serialize.
@@ -19,5 +20,6 @@ export const laravelUrl = (url: string): string => url.replace(/^\/api\/(artifac
 export async function configureApp(app: NestFastifyApplication): Promise<void> {
   serializeBigIntAsNumber();
   await app.register(fastifyCookie as any); // the auth controller sets HTTP-only cookies
+  app.getHttpAdapter().getInstance().addHook('preValidation', async (request: any) => { normalizePaging(request.query ?? {}); });
   app.setGlobalPrefix('api/v1');
 }

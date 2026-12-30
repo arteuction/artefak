@@ -26,7 +26,7 @@ export class AuctionController {
   @Get(':auction')
   @ApiOperation({ summary: 'Show an auction by ID or slug' })
   async show(@Param('auction') auction: string) {
-    return this.auctionService.getAuction(auction);
+    return this.auctionService.showAuction(auction);
   }
 
   /** GET /api/v1/auctions/:auction/items/:item */

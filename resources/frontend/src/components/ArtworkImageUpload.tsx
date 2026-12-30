@@ -3,6 +3,8 @@ import AwsS3 from '@uppy/aws-s3';
 import Dashboard from '@uppy/dashboard';
 import { UppyContextProvider, useUppyContext } from '@uppy/react';
 import { useMemo, useEffect, useRef } from 'react';
+import { api } from '@/lib/api';
+import { errorMessage } from '@/lib/errors';
 
 import '@uppy/core/css/style.min.css';
 import '@uppy/dashboard/css/style.min.css';
@@ -10,19 +12,6 @@ import '@uppy/dashboard/css/style.min.css';
 interface Props {
     artworkId: number;
     onComplete?: (imageKey: string) => void;
-}
-
-function getCsrf(): string {
-    return (document.querySelector('meta[name="csrf-token"]') as HTMLMetaElement)?.content ?? '';
-}
-
-function extensionFromMime(type: string): string {
-    switch (type) {
-        case 'image/jpeg': return 'jpg';
-        case 'image/png':  return 'png';
-        case 'image/webp': return 'webp';
-        default:           return 'jpg';
-    }
 }
 
 function UploadWidget({ artworkId, onComplete }: Props) {
@@ -44,22 +33,15 @@ function UploadWidget({ artworkId, onComplete }: Props) {
     }, [uppy]);
 
     useEffect(() => {
-        const handler = async (_file: unknown, response: { uploadURL?: string }) => {
-            // Confirm the upload; the key is already stored on the artwork from the presign step.
-            await fetch(`/api/v1/artworks/${artworkId}/images/confirm`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-CSRF-TOKEN': getCsrf(),
-                    Accept: 'application/json',
-                },
-                body: JSON.stringify({}),
-            });
-
-            const key = response.uploadURL
-                ? new URL(response.uploadURL).pathname.slice(1)
-                : '';
-            onComplete?.(key);
+        const handler = async (_file: unknown, response: { body?: { key?: string } }) => {
+            // The API chose the key when it signed the request, and Uppy gives it back.
+            const key = response.body?.key;
+            try {
+                await api.post(`/artworks/${artworkId}/images/confirm`, { key });
+                onComplete?.(key ?? '');
+            } catch (error) {
+                uppy.info(errorMessage(error, 'The image was uploaded but could not be confirmed. Please try again.'), 'error', 10_000);
+            }
         };
 
         uppy.on('upload-success', handler);
@@ -73,10 +55,9 @@ function UploadWidget({ artworkId, onComplete }: Props) {
  * Artist image upload widget for a single Artwork.
  *
  * Flow:
- *   1. signRequest calls POST /api/v1/artworks/{id}/images/presign → { upload_url, key }
- *      The backend generates the S3 key; the key in PresignedResponse overrides Uppy's key.
- *   2. PUT directly to S3 using the presigned URL (AwsS3 plugin)
- *   3. upload-success handler calls POST /api/v1/artworks/{id}/images/confirm
+ *   1. signRequest asks the API for a signed address. The API chooses the key.
+ *   2. PUT directly to S3 (AwsS3 plugin).
+ *   3. The upload-success handler tells the API that the file is there.
  */
 export default function ArtworkImageUpload({ artworkId, onComplete }: Props) {
     const uppy = useMemo(
@@ -90,23 +71,11 @@ export default function ArtworkImageUpload({ artworkId, onComplete }: Props) {
                 autoProceed: false,
             }).use(AwsS3, {
                 async signRequest(request) {
-                    // request.key is Uppy's suggested key; we derive extension from it
-                    const ext = extensionFromMime(
-                        request.key ? request.key.split('.').pop() ?? '' : '',
-                    ) || 'jpg';
-
-                    const res = await fetch(`/api/v1/artworks/${artworkId}/images/presign`, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/json',
-                            'X-CSRF-TOKEN': getCsrf(),
-                            Accept: 'application/json',
-                        },
-                        body: JSON.stringify({ extension: ext }),
+                    if (request.method !== 'PUT' || 'uploadId' in request) throw new Error('Only single uploads are supported.');
+                    const { data } = await api.post<{ upload_url: string; key: string }>(`/artworks/${artworkId}/images/presign`, {
+                        filename: request.key,
+                        content_type: request.contentType,
                     });
-                    if (!res.ok) throw new Error('Failed to obtain presigned URL');
-                    const data = await res.json() as { upload_url: string; key: string };
-                    // Return the server-generated key so Uppy uses it in upload-success
                     return { url: data.upload_url, key: data.key };
                 },
             }),

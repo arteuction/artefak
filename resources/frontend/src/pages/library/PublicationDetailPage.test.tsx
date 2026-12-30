@@ -258,6 +258,25 @@ describe('PublicationDetailPage — download', () => {
         expect(screen.getByRole('button', { name: /download/i })).toBeInTheDocument();
     });
 
+    it('a free book is added to the library of the reader before the download', async () => {
+        mockGet
+            .mockResolvedValueOnce({ data: makePub({ is_free: true, access: 'free', status: 'published' }) })
+            .mockResolvedValueOnce({ data: { url: 'https://example.com/file.pdf' } });
+        mockPost.mockResolvedValue({ data: {} });
+
+        render(<Wrapper><PublicationDetailPage /></Wrapper>);
+        fireEvent.click(await screen.findByRole('button', { name: /download/i }));
+        await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/my-books/7/download-url'));
+        expect(mockPost).toHaveBeenCalledWith('/books/test-book/purchase');
+    });
+
+    it('a guest is asked to sign in for a free book', async () => {
+        mockGet.mockResolvedValue({ data: makePub({ is_free: true, access: 'none', status: 'published' }) });
+        render(<Wrapper user={null}><PublicationDetailPage /></Wrapper>);
+        expect(await screen.findByRole('link', { name: /sign in to download/i })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /download/i })).not.toBeInTheDocument();
+    });
+
     it('Download calls GET /my-books/:id/download-url', async () => {
         mockGet
             .mockResolvedValueOnce({ data: makePub({ access: 'purchased', status: 'published' }) })

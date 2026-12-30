@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { nextBidCents } from '../auction/next-bid';
 import { flag, optionalText, optionalWhole } from '../common/input';
 import { PrismaService } from '../prisma.service';
 
@@ -32,8 +33,10 @@ export class ArtmetroService {
         buy_now_price_cents: lot.buy_now_price_cents, buy_now_expires_at: lot.buy_now_expires_at,
         auction_item: item ? {
           id: item.id, status: item.status, current_bid_cents: best ?? null,
-          // The same minimum as in BidConcurrencyService.
-          next_bid_cents: best == null ? lot.starting_bid_cents : best + BigInt(item.bid_increment_cents ?? item.auction.auction_rulesets?.default_bid_increment_cents ?? 1000),
+          next_bid_cents: nextBidCents(best ?? null, {
+            startingBidCents: lot.starting_bid_cents, itemIncrementCents: item.bid_increment_cents,
+            rulesetIncrementCents: item.auction.auction_rulesets?.default_bid_increment_cents ?? null,
+          }),
           ends_at: item.auction.ends_at,
         } : null,
       } },

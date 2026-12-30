@@ -131,6 +131,11 @@ try {
   const manifest = await call('GET', '/api/v1/artworks/smoke-artwork/iiif/manifest', { headers: { origin: 'https://museum.test' } });
   check(manifest.status === 200 && manifest.headers.get('access-control-allow-origin') === '*', `other sites can read the IIIF manifest: ${manifest.status}`);
 
+  for (const path of ['artworks', 'auctions', 'my/artworks']) {
+    const list = await call('GET', `/api/v1/${path}?page=0&per_page=-1`, { headers: { authorization: `Bearer ${token}` } });
+    check(list.status === 200 && (await list.json()).meta?.current_page === 1, `${path}: an impossible page is the first page: ${list.status}`);
+  }
+
   for (const route of routes) {
     const path = route.replace(/\{[^}]+\}/g, '1');
     let status;

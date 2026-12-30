@@ -23,12 +23,7 @@ export class ProfileController {
   @Get()
   @ApiOperation({ summary: 'Get authenticated user profile' })
   getProfile(@CurrentUser() user: AuthenticatedUser) {
-    return {
-      id: user.id,
-      email: user.email,
-      role: user.role,
-      email_verified_at: user.emailVerifiedAt,
-    };
+    return this.profileService.getUser(user.id);
   }
 
   @Get('bids')

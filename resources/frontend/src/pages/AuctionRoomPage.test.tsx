@@ -5,11 +5,13 @@
  * '@/lib/echo' exports, typed against the real module so the two cannot drift.
  */
 
+import { AxiosError, type AxiosResponse } from 'axios';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthContext } from '@/context/AuthContext';
+import type { AuctionItem } from '@/lib/api';
 import type { AuthUser } from '@/lib/auth';
 import type { RealtimeStatus } from '@/lib/echo';
 import AuctionRoomPage from './AuctionRoomPage';
@@ -90,28 +92,28 @@ function Wrapper({ user = BUYER, children }: { user?: AuthUser | null; children:
 
 const ENDS_AT = new Date(Date.now() + 10 * 60 * 1_000).toISOString(); // 10 min from now
 
-const LOT_1 = {
+const LOT_1: AuctionItem = {
     id: 101,
-    artwork_id: 1,
     auction_id: 7,
-    status: 'active',
-    reserve_price_cents: null,
+    lot_number: 1,
+    status: 'open',
     starting_bid_cents: 5_000,
     current_bid_cents: null,
     bid_count: 0,
+    next_bid_cents: 5_000,
     currency: 'EUR',
+    artwork: { id: 1, title: 'Sea', slug: 'sea', medium: 'painting', image_derivatives: null },
 };
 
-const LOT_2 = {
+const LOT_2: AuctionItem = {
+    ...LOT_1,
     id: 102,
-    artwork_id: 2,
-    auction_id: 7,
-    status: 'active',
-    reserve_price_cents: null,
+    lot_number: 2,
     starting_bid_cents: 8_000,
     current_bid_cents: 10_000,
     bid_count: 1,
-    currency: 'EUR',
+    next_bid_cents: 11_000,
+    artwork: { id: 2, title: 'Stone', slug: 'stone', medium: 'sculpture', image_derivatives: null },
 };
 
 function makeAuction(overrides: Record<string, unknown> = {}) {
@@ -167,8 +169,8 @@ describe('AuctionRoomPage — initial load', () => {
 
     it('renders both lots', async () => {
         await renderAndConnect();
-        expect(screen.getByText('Lot #101')).toBeInTheDocument();
-        expect(screen.getByText('Lot #102')).toBeInTheDocument();
+        expect(screen.getByText('Lot 1')).toBeInTheDocument();
+        expect(screen.getByText('Lot 2')).toBeInTheDocument();
     });
 
     it('shows starting bid on a lot with no current bid', async () => {
@@ -220,9 +222,9 @@ describe('AuctionRoomPage — bid submission', () => {
     });
 
     it('maps other HTTP errors to rejection message in BidControl', async () => {
-        const err = Object.assign(new Error('Bid failed'), {
-            response: { status: 422, data: { message: 'Below reserve price' } },
-        });
+        const err = new AxiosError('Bid failed', undefined, undefined, null, {
+            status: 422, data: { message: 'Below the minimum' },
+        } as AxiosResponse);
         mockPost.mockRejectedValue(err);
         await renderAndConnect();
 
@@ -231,7 +233,7 @@ describe('AuctionRoomPage — bid submission', () => {
         fireEvent.click(screen.getAllByTestId('bid-submit')[0]);
 
         await waitFor(() => expect(screen.getByTestId('rejected-banner')).toBeInTheDocument());
-        expect(screen.getByTestId('rejected-banner').textContent).toContain('Below reserve price');
+        expect(screen.getByTestId('rejected-banner').textContent).toContain('Below the minimum');
     });
 });
 
@@ -263,21 +265,21 @@ describe('AuctionRoomPage — lot:closed', () => {
         await renderAndConnect();
         expect(screen.getAllByTestId('bid-submit')).toHaveLength(2);
         emitClosed(101, 6_500);
-        await waitFor(() => expect(screen.getByText('sold')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Sold')).toBeInTheDocument());
         expect(screen.getAllByTestId('bid-submit')).toHaveLength(1);
     });
 
     it('shows a lot closed without a winner as unsold', async () => {
         await renderAndConnect();
         emitClosed(101, null);
-        await waitFor(() => expect(screen.getByText('unsold')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Not sold')).toBeInTheDocument());
     });
 
     it('prefers the final status reported by the API', async () => {
         await renderAndConnect();
         mockGet.mockResolvedValue({ data: makeAuction({ items: [{ ...LOT_1, status: 'reserve_not_met' }, LOT_2] }) });
         emitClosed(101, null);
-        await waitFor(() => expect(screen.getByText('reserve_not_met')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Reserve not met')).toBeInTheDocument());
         expect(screen.getAllByTestId('bid-submit')).toHaveLength(1);
     });
 });

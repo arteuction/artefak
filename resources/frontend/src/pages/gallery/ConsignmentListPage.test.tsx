@@ -57,7 +57,7 @@ function makeConsignment(overrides: Record<string, unknown> = {}) {
         id: 1,
         artwork_id: 10,
         gallery_id: 5,
-        status: 'pending',
+        status: 'draft',
         commission_bps: 1500,
         notes: null,
         created_at: '2026-01-01T00:00:00Z',
@@ -165,10 +165,10 @@ describe('ConsignmentListPage — list rendering', () => {
 
 describe('ConsignmentListPage — status badges', () => {
     it.each([
-        ['pending',   'Pending review'],
+        ['draft',      'Pending review'],
         ['active',    'Active'],
         ['completed', 'Completed'],
-        ['rejected',  'Rejected'],
+        ['terminated', 'Ended'],
     ])('shows "%s" badge label as "%s"', async (status, label) => {
         mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ status })]));
         render(<Wrapper><ConsignmentListPage /></Wrapper>);
@@ -180,8 +180,8 @@ describe('ConsignmentListPage — status badges', () => {
 // ── 6. Admin approve / reject ─────────────────────────────────────────────────
 
 describe('ConsignmentListPage — admin actions', () => {
-    it('shows Approve and Reject buttons for pending consignment (admin)', async () => {
-        mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ status: 'pending' })]));
+    it('shows Approve and Reject buttons for a draft consignment (admin)', async () => {
+        mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ status: 'draft' })]));
         render(<Wrapper user={ADMIN}><ConsignmentListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Балкански пейзаж'));
         expect(screen.getByRole('button', { name: /approve/i })).toBeInTheDocument();
@@ -189,7 +189,7 @@ describe('ConsignmentListPage — admin actions', () => {
     });
 
     it('clicking Approve calls POST /consignments/:id/approve', async () => {
-        mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ id: 7, status: 'pending' })]));
+        mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ id: 7, status: 'draft' })]));
         mockPost.mockResolvedValue({ data: {} });
         render(<Wrapper user={ADMIN}><ConsignmentListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Балкански пейзаж'));
@@ -199,7 +199,7 @@ describe('ConsignmentListPage — admin actions', () => {
     });
 
     it('clicking Reject calls POST /consignments/:id/terminate', async () => {
-        mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ id: 7, status: 'pending' })]));
+        mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ id: 7, status: 'draft' })]));
         mockPost.mockResolvedValue({ data: {} });
         render(<Wrapper user={ADMIN}><ConsignmentListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Балкански пейзаж'));
@@ -209,14 +209,14 @@ describe('ConsignmentListPage — admin actions', () => {
     });
 
     it('does not show Approve/Reject buttons for non-admin user', async () => {
-        mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ status: 'pending' })]));
+        mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ status: 'draft' })]));
         render(<Wrapper user={ARTIST}><ConsignmentListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Балкански пейзаж'));
         expect(screen.queryByRole('button', { name: /approve/i })).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /reject/i })).not.toBeInTheDocument();
     });
 
-    it('does not show action buttons for non-pending consignment', async () => {
+    it('does not show action buttons for a consignment that is not a draft', async () => {
         mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ status: 'active' })]));
         render(<Wrapper user={ADMIN}><ConsignmentListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Балкански пейзаж'));
@@ -224,7 +224,7 @@ describe('ConsignmentListPage — admin actions', () => {
     });
 
     it('shows error message when approve fails', async () => {
-        mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ status: 'pending' })]));
+        mockGet.mockResolvedValue(makePaginatedResponse([makeConsignment({ status: 'draft' })]));
         mockPost.mockRejectedValue(new Error('Server error'));
         render(<Wrapper user={ADMIN}><ConsignmentListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Балкански пейзаж'));

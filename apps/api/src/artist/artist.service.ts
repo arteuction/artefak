@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { ARTWORK_FIELDS, artworkView } from '../artwork/artwork-view';
 import { PrismaService } from '../prisma.service';
 
 export interface ArtistsQuery {
@@ -54,10 +55,22 @@ export class ArtistService {
     return profile;
   }
 
-  /** Without the review of the profile. */
-  async showArtist(idOrSlug: string) {
-    const { id, display_name, slug, bio, website, instagram_handle, status, created_at } = await this.getArtist(idOrSlug);
-    return { id, display_name, slug, bio, website, instagram_handle, status, created_at };
+  /** The page of an artist: the profile, the works that are for sale and the last auction sales. */
+  async showArtist(idOrSlug: string, page = 1) {
+    const { id, user_id, display_name, slug, bio, website, instagram_handle } = await this.getArtist(idOrSlug);
+    const [artworks, sales] = await Promise.all([
+      this.getArtistArtworks(idOrSlug, page),
+      this.prisma.auctionItem.findMany({
+        where: { status: 'sold', art_lots: { artworks: { user_id, status: 'sold', deleted_at: null } } },
+        orderBy: [{ updated_at: 'desc' }, { id: 'desc' }], take: 5,
+        select: { id: true, status: true, art_lots: { select: { artworks: { select: { id: true, title: true, slug: true } } } } },
+      }),
+    ]);
+    return {
+      profile: { id, display_name, slug, bio, website, instagram_handle },
+      artworks,
+      recent_sales: sales.map((item) => ({ ...item.art_lots.artworks, auction_item_id: item.id, auction_item_status: item.status })),
+    };
   }
 
   async getArtistArtworks(idOrSlug: string, page = 1, perPage = 20) {
@@ -69,11 +82,8 @@ export class ArtistService {
     const [data, total] = await this.prisma.$transaction([
       this.prisma.artworks.findMany({
         where,
-        select: {
-          id: true, title: true, slug: true, medium: true, status: true,
-          year_created: true, created_at: true,
-        },
-        orderBy: [{ created_at: 'desc' }],
+        select: ARTWORK_FIELDS,
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
         skip,
         take: perPage,
       }),
@@ -81,7 +91,7 @@ export class ArtistService {
     ]);
 
     return {
-      data,
+      data: data.map(artworkView),
       meta: {
         current_page: page,
         last_page: Math.max(1, Math.ceil(total / perPage)),
