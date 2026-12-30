@@ -192,6 +192,13 @@ export class StripeService {
     return { received: (await sum('charge')) + (await sum('payment')), transferred: -(await sum('transfer')) };
   }
 
+  async listRefunds(chargeId: string): Promise<Stripe.Refund[]> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read refunds');
+    const refunds: Stripe.Refund[] = [];
+    for await (const refund of this.stripe.refunds.list({ charge: chargeId, limit: 100 })) refunds.push(refund);
+    return refunds;
+  }
+
   /** Releases an authorized, not captured PaymentIntent. Throws when it is not certain that no money was taken. */
   async cancelPaymentIntent(paymentIntentId: string): Promise<void> {
     if (!this.stripe) throw new Error('Stripe is not configured: cannot cancel a payment');

@@ -33,7 +33,7 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Integration | What exists | What is still unproven |
 |---|---|---|
 | Stripe checkout | `createCheckoutSession` (stub session when key unset) | Test-mode E2E (P0.4) |
-| Stripe webhooks | `WebhookHandlerService`: `checkout.session.completed`, `payment_intent.succeeded/.amount_capturable_updated/.payment_failed`, `charge.refunded` (delegates to `RefundService`, 2026-11-11); dedup by `stripe_event_id` | 30-day shadow comparison; event types Laravel handles that NestJS does not (needs an audit) |
+| Stripe webhooks | `WebhookHandlerService`: `checkout.session.completed`, `payment_intent.succeeded/.amount_capturable_updated/.payment_failed`, `charge.refunded` and `refund.created/.updated/.failed` (delegate to `RefundService`); dedup by `stripe_event_id` | 30-day shadow comparison; event types Laravel handles that NestJS does not (needs an audit) |
 | Stripe transfers / refunds / reversals | `createTransfer` + `dispatch-transfer-outbox` cron with lease claims; `RefundService` (port of `ProcessRefund`); `createTransferReversal` + `dispatch-transfer-reversals` cron (port of `DispatchStripeReversal`) — last two added 2026-11-11, mocked-Prisma tests only | Idempotency under real Stripe; payout reconciliation |
 | Settlement | `settle`, `preview`, `SplitProfile` | Cent-for-cent parity vs Laravel vectors; three-ledger separation on a real DB |
 | Payout | `artistPayouts`, `galleryPayouts`, `pendingTransfers` real Prisma queries | Parity of totals vs Laravel |
@@ -140,7 +140,7 @@ Found by comparing NestJS against Laravel `ProcessRefund`, `DispatchStripeTransf
 | ~~O2~~ | Transfers never reached `failed` | Fixed 2026-12-30: `failed` after 5 attempts, retries 2^attempt minutes apart, the same idempotency key as Laravel |
 | O3 | Race: a refund arrives while a transfer is `processing`, then the transfer succeeds, and no reversal order is created | Fixed in NestJS 2026-12-30: the order is created when the transfer is recorded. **Still open in Laravel** (`DispatchStripeTransfer`) |
 | O4 | `refund.created/updated` events not routed; a refund first seen as `pending` is never re-evaluated when it succeeds (idempotency returns early) — same in Laravel | Parity gap to decide on |
-| O5 | `charge.refunded` handler reads `charge.refunds.data`. Newer Stripe API versions omit `refunds` from the event unless expanded | Unverified; check the webhook endpoint API version and test in Stripe test mode |
+| O5 | Newer Stripe API versions send `charge.refunded` without the list of refunds | NestJS reads the list from Stripe then, and also handles `refund.created`, `refund.updated` and `refund.failed`. Subscribe the webhook endpoint to these three events. Not tried with the real Stripe |
 | ~~O6~~ | Wrong: Laravel migration `2026_10_14_000002` already allows `author`/`co_author`; only the Prisma schema was stale | Fixed 2026-12-30: author lines can be refunded |
 
 ## Section G: Payment webhooks on a real database (2026-12-30)
@@ -360,7 +360,9 @@ Differences from Laravel:
 - The two checks of Laravel's queue tables are left out. NestJS has no such queue.
 - A failed transfer reversal and a failed or different nightly comparison are alerts too.
 - An event is tried for about a day, so an e-mail survives a mail server that is away for a night. After that an admin can start it again with `POST /ops/domain-events/{id}/retry`.
-- When a sale is refunded after a transfer without a clear answer, the worker first looks for that transfer at Stripe, and takes the money back or tells an operator.
+- What a recipient keeps is always their share without the refunded part. Before the payout a refund makes it smaller. After it, each refund takes its own part back. When it is not clear whether a transfer was made, the worker first looks for it at Stripe.
+- **Before NestJS sends transfers, let the Laravel dispatcher finish its retries.** A row that was tried there has no mark by which NestJS could find the transfer. NestJS does not send such a row. An admin must look in Stripe and then retry it with `no_transfer_at_stripe: true`.
+- A refund that fails after it was booked is only logged. Correct it by hand.
 - The reservation of a bid is marked as expired only when Stripe confirms that no money was taken.
 
 A transfer to an artist is no longer sent when Stripe's answer about an earlier attempt is unclear or missing. The row waits, and after five attempts an operator decides.

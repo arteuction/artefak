@@ -24,6 +24,13 @@ export interface ProcessRefundResult {
  * Cumulative partial refunds allocate the cumulative total across the frozen original
  * settlement lines and write only the delta, so 33.33 + 66.66 equals one 99.99 refund.
  * Ledger debits are per refund line, written here and never by the reversal worker.
+ *
+ * What a recipient got minus what was taken back must become their share minus the refunds of it:
+ * - a payout that was never tried is made smaller, or canceled when nothing of it is left;
+ * - a payout that reached the recipient gets a reversal order for the refunded part;
+ * - a payout that is being sent, or was tried without a clear answer, waits as 'reversal_pending'.
+ *   The transfer worker then finds out which of the two it is.
+ * A refund line is 'reversed' as soon as nothing more has to be taken back for it.
  * THREE-LEDGER INVARIANT: only ledger_entries is written.
  */
 @Injectable()
@@ -58,9 +65,14 @@ export class RefundService {
 
       const existing = await tx.refunds.findUnique({
         where: { stripe_refund_id: p.stripeRefundId },
-        select: { id: true },
+        select: { id: true, refund_status: true },
       });
-      if (existing) return existing.id;
+      if (existing && (!active || existing.refund_status === 'succeeded')) {
+        if (existing.refund_status === 'pending') await tx.refunds.update({ where: { id: existing.id }, data: { refund_status: refundStatus, updated_at: new Date() } });
+        // The bank can send the money back weeks later. What was booked and reversed stays: a person must look.
+        else if (existing.refund_status === 'succeeded' && !active) this.logger.error(`Refund ${p.stripeRefundId} is '${refundStatus}' at Stripe, but it was booked as succeeded. Correct it by hand.`);
+        return existing.id;
+      }
 
       const priorSucceeded = Number(
         (await tx.refunds.aggregate({
@@ -77,7 +89,12 @@ export class RefundService {
 
       const now = new Date();
       const isPartial = p.amountCents < gross;
-      const refund = await tx.refunds.create({
+      // Stripe can report a refund as pending first, and as succeeded later.
+      const refund = existing ? await tx.refunds.update({
+        where: { id: existing.id },
+        data: { refund_status: 'succeeded', reconciliation_status: 'pending', updated_at: now },
+        select: { id: true },
+      }) : await tx.refunds.create({
         data: {
           stripe_refund_id: p.stripeRefundId,
           stripe_charge_id: p.chargeId ?? null,
@@ -110,6 +127,11 @@ export class RefundService {
       const prevLines = await tx.refund_lines.findMany({
         where: { refund_id: { not: refund.id }, refunds: { settlement_id: settlement.id, refund_status: 'succeeded' as any } },
         select: { settlement_line_id: true, amount_cents: true },
+      });
+      const payouts = await tx.transfer_outbox.findMany({
+        where: { settlement_line_id: { in: lines.map((l) => l.id) } },
+        orderBy: { id: 'asc' },
+        select: { id: true, settlement_line_id: true, status: true, attempt: true, external_ref: true },
       });
       const prevByLine = new Map<string, number>();
       for (const pl of prevLines) {
@@ -151,22 +173,11 @@ export class RefundService {
           },
         });
 
-        // A transfer that was tried without a clear answer may have reached the recipient. Such a row stays,
-        // so that the worker looks for the transfer at Stripe: it reverses it, or tells an operator.
-        const tried = line.status === 'pending' && await tx.transfer_outbox.count({
-          where: { settlement_line_id: line.id, status: { in: ['pending', 'failed'] }, external_ref: { not: null } },
-        }) > 0;
+        const payout = payouts.filter((row) => row.settlement_line_id === line.id).at(-1);
+        const unclear = line.status === 'pending' && payout !== undefined
+          && ['pending', 'processing', 'failed'].includes(payout.status) && (payout.attempt > 0 || payout.external_ref !== null);
 
-        if (line.status === 'pending' && !tried) {
-          await tx.settlement_lines.update({ where: { id: line.id }, data: { status: 'canceled' as any, updated_at: now } });
-          await tx.transfer_outbox.updateMany({
-            where: { settlement_line_id: line.id, status: 'pending' as any },
-            data: { status: 'canceled' as any, last_error: 'Canceled: settlement refunded', updated_at: now },
-          });
-        } else if (line.status === 'processing' || tried) {
-          // The transfer worker holds this line; the transfer id is recorded when it commits.
-          await tx.settlement_lines.update({ where: { id: line.id }, data: { status: 'reversal_pending' as any, updated_at: now } });
-        } else if (line.status === 'transferred' && line.stripe_transfer_id) {
+        if (line.stripe_transfer_id) {
           await tx.settlement_lines.update({ where: { id: line.id }, data: { status: 'reversal_pending' as any, updated_at: now } });
           const order = await tx.transfer_reversal_orders.create({
             data: {
@@ -183,6 +194,23 @@ export class RefundService {
             select: { id: true },
           });
           reversalOrderIds.push(order.id);
+        } else if (line.status === 'processing' || line.status === 'reversal_pending' || unclear) {
+          await tx.settlement_lines.update({ where: { id: line.id }, data: { status: 'reversal_pending' as any, updated_at: now } });
+          // The worker does not read a row that gave up. With a mark it can look for the transfer again.
+          // Not at once, because the last attempt may still be on its way.
+          if (payout?.status === 'failed' && payout.external_ref !== null) await tx.transfer_outbox.update({
+            where: { id: payout.id },
+            data: { status: 'pending', attempt: 0, next_attempt_at: new Date(now.getTime() + 5 * 60_000), updated_at: now },
+          });
+        } else {
+          const left = Number(line.amount_cents) - cumulative[i].cents;
+          await tx.refund_lines.update({ where: { id: refundLine.id }, data: { status: 'reversed', updated_at: now } });
+          if (left === 0) await tx.settlement_lines.update({ where: { id: line.id }, data: { status: 'canceled' as any, updated_at: now } });
+          await tx.transfer_outbox.updateMany({
+            where: { settlement_line_id: line.id, status: 'pending' as any },
+            data: left > 0 ? { amount_cents: left, updated_at: now }
+              : { status: 'canceled' as any, last_error: 'Canceled: settlement refunded', updated_at: now },
+          });
         }
       }
 

@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Param, Query, ParseIntPipe, UseGuards, HttpCode } from '@nestjs/common';
+import { Body, Controller, Get, Post, Param, Query, ParseIntPipe, UseGuards, HttpCode } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -22,7 +22,7 @@ export class OpsController {
   @Get(['zkpo-report', 'zkpo-report/:year']) @ApiOperation({ summary: 'ZKPO report' }) zkpoReport(@Param('year') year?: string) { return this.ops.zkpoReport(year); }
   @Get('consumer-lag') @ApiOperation({ summary: 'Consumer lag' }) consumerLag() { return this.ops.consumerLag(); }
   @Post('transfer-outbox/:id/retry') @HttpCode(200) @ApiOperation({ summary: 'Retry transfer outbox item' })
-  retryTransfer(@Param('id', ParseIntPipe) id: number) { return this.ops.retryTransfer(id); }
+  retryTransfer(@Param('id', ParseIntPipe) id: number, @Body() body?: { no_transfer_at_stripe?: unknown }) { return this.ops.retryTransfer(id, body?.no_transfer_at_stripe === true); }
   @Post('domain-events/:id/retry') @HttpCode(200) @ApiOperation({ summary: 'Try a failed event again' })
   retryDomainEvent(@Param('id', ParseIntPipe) id: number) { return this.ops.retryDomainEvent(id); }
 }
