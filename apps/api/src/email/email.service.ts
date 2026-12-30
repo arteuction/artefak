@@ -10,8 +10,6 @@ export interface SendEmailParams {
   text?: string;
 }
 
-export interface Recipient { name: string; email: string }
-
 /** Names and titles are typed by users. In a message they must stay text. */
 const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -62,26 +60,26 @@ export class EmailService {
     });
   }
 
-  /** `lines` and the label are plain text. */
-  private letter(to: Recipient, subject: string, lines: string[], link: { label: string; path: string }): Promise<void> {
-    const all = [`Hello ${to.name},`, ...lines];
+  /** `lines` and the label are plain text. No name: a new account can have the address of somebody else and any text as its name. */
+  private letter(to: string, subject: string, lines: string[], link: { label: string; path: string }): Promise<void> {
+    const all = ['Hello,', ...lines];
     const url = `${appUrl()}${link.path}`;
     return this.send({
-      to: to.email,
+      to,
       subject,
       html: `${all.map((line) => `<p>${escapeHtml(line)}</p>`).join('')}<p><a href="${escapeHtml(url)}">${escapeHtml(link.label)}</a></p>`,
       text: `${all.join('\n\n')}\n\n${link.label}: ${url}`,
     });
   }
 
-  sendOutbidNotification(to: Recipient, lot: { title: string; auctionId: bigint; bestCents: bigint; nextCents: bigint; currency: string }): Promise<void> {
+  sendOutbidNotification(to: string, lot: { title: string; auctionId: bigint; bestCents: bigint; nextCents: bigint; currency: string }): Promise<void> {
     return this.letter(to, `You have been outbid: ${lot.title}`, [
       `Somebody placed a higher bid on "${lot.title}".`,
       `Highest bid now: ${moneyText(lot.bestCents, lot.currency)}. Your next bid must be at least ${moneyText(lot.nextCents, lot.currency)}.`,
     ], { label: 'Bid again', path: `/auctions/${lot.auctionId}/live` });
   }
 
-  sendOfferAccepted(to: Recipient, offer: { title: string; cents: bigint; currency: string }): Promise<void> {
+  sendOfferAccepted(to: string, offer: { title: string; cents: bigint; currency: string }): Promise<void> {
     return this.letter(to, `Offer accepted: ${offer.title}`, [
       `The offer for "${offer.title}" was accepted.`,
       `Agreed price: ${moneyText(offer.cents, offer.currency)}.`,
@@ -89,7 +87,7 @@ export class EmailService {
     ], { label: 'See your offers', path: '/offers' });
   }
 
-  sendConsignmentChanges(to: Recipient, consignment: { title: string; gallery: string | null; reason: string }): Promise<void> {
+  sendConsignmentChanges(to: string, consignment: { title: string; gallery: string | null; reason: string }): Promise<void> {
     return this.letter(to, `Changes requested: ${consignment.title}`, [
       `${consignment.gallery ?? 'The gallery'} looked at your consignment of "${consignment.title}" and asks for changes.`,
       `Reason: ${consignment.reason}`,
@@ -115,13 +113,14 @@ export class EmailService {
     });
   }
 
-  async sendEmailVerification(to: string, name: string, token: string): Promise<void> {
+  /** Anybody can register with the address of somebody else, so the message carries no text of theirs, also not the name. */
+  async sendEmailVerification(to: string, token: string): Promise<void> {
     const link = `${appUrl()}/verify-email?token=${token}`;
     await this.send({
       to,
       subject: 'Confirm your ARTeuCtion e-mail address',
-      html: `<p>Hello ${escapeHtml(name)},</p><p>Please confirm that this address is yours:</p><p><a href="${link}">Confirm the address</a></p><p>The link works for 24 hours. If you have no ARTeuCtion account, ignore this message.</p>`,
-      text: `Hello ${name},\n\nPlease confirm that this address is yours: ${link}\n\nThe link works for 24 hours. If you have no ARTeuCtion account, ignore this message.`,
+      html: `<p>Hello,</p><p>Please confirm that this address is yours:</p><p><a href="${link}">Confirm the address</a></p><p>The link works for 24 hours. If you have no ARTeuCtion account, ignore this message.</p>`,
+      text: `Hello,\n\nPlease confirm that this address is yours: ${link}\n\nThe link works for 24 hours. If you have no ARTeuCtion account, ignore this message.`,
     });
   }
 }

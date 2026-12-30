@@ -25,6 +25,10 @@ const REFRESH_COOKIE_OPTIONS = {
   path: '/api/v1/auth',
 };
 
+/** One plain address. A comma, colon or bracket would make a mail program read a list or another address. */
+const PART = '[^\\s@<>"(),:;[\\]\\\\]+';
+const ADDRESS = new RegExp(`^${PART}@${PART}\\.${PART}$`);
+
 /** Name, e-mail address and password of a new account, checked as in Laravel. */
 function registration(body: Record<string, unknown> | undefined): [name: string, email: string, password: string] {
   const { name, email, password } = body ?? {};
@@ -32,7 +36,7 @@ function registration(body: Record<string, unknown> | undefined): [name: string,
     throw new BadRequestException('name, email and password are required');
   }
   if (name.trim().length > 255) throw new BadRequestException('name must be at most 255 characters');
-  if (email.trim().length > 255 || !/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(email.trim())) throw new BadRequestException('email must be an e-mail address');
+  if (email.trim().length > 255 || !ADDRESS.test(email.trim())) throw new BadRequestException('email must be an e-mail address');
   if (password.length < 8) throw new BadRequestException('password must be at least 8 characters');
   return [name.trim(), email.trim(), password];
 }

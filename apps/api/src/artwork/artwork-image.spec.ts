@@ -21,11 +21,16 @@ describe('ArtworkImageService', () => {
   let images: ArtworkImageService;
   let row: any;
   let fail: string | null;
+  let stall: string | null;
 
   beforeAll(async () => {
     storage = createServer(async (req, res) => {
       const key = decodeURIComponent(new URL(req.url!, 'http://s').pathname).replace('/bucket/', '');
       if (fail && `${req.method} ${key}`.includes(fail)) return res.writeHead(403).end();
+      if (stall && `${req.method} ${key}`.includes(stall)) {
+        if (req.method === 'GET') res.writeHead(200, { 'content-length': 1000 }).write('abc');
+        return;
+      }
       if (req.method === 'PUT') {
         const chunks: Buffer[] = [];
         for await (const chunk of req) chunks.push(chunk);
@@ -51,7 +56,7 @@ describe('ArtworkImageService', () => {
 
   beforeEach(() => {
     stored.clear();
-    fail = null;
+    fail = stall = null;
     row = { id: 7n, user_id: 10n, primary_image_key: null, primary_image_status: null, image_derivatives: null };
     const prisma = {
       artworks: {
@@ -144,6 +149,12 @@ describe('ArtworkImageService', () => {
     expect(await sharp(copies.large).metadata()).toMatchObject({ width: 1600, height: 160 });
   });
 
+  it('a very tall picture is accepted, although WebP has a largest side', async () => {
+    const { copies } = await readPicture(await picture(200, 20_000).jpeg().toBuffer());
+    expect((await sharp(copies.large).metadata()).height).toBe(16_383);
+    expect(await sharp(copies.thumb).metadata()).toMatchObject({ width: 200, height: 400 }); // not enlarged
+  });
+
   it('a file that did not arrive, a foreign key and a stranger are refused', async () => {
     await expect(images.confirm('sea', OWNER, { key: KEY })).rejects.toThrow('did not arrive');
     for (const key of [undefined, `quarantine/8/${UPLOAD}`, `artworks/7/images/${UPLOAD}`, `quarantine/7/../8/${UPLOAD}`, `${KEY}/x`, 'quarantine/7/'])
@@ -158,6 +169,18 @@ describe('ArtworkImageService', () => {
     await expect(images.confirm('sea', OWNER, { key: KEY })).rejects.toThrow();
     expect(row.primary_image_key).toBeNull();
     fail = null;
+    await images.confirm('sea', OWNER, { key: KEY });
+    expect(row.primary_image_key).toBe(`${ORIGINAL}.webp`);
+  });
+
+  it.each(['GET quarantine', 'PUT artworks'])('a storage that goes silent (%s) does not stop the next picture', async (silent) => {
+    (images as any).s3.waitMs = 300;
+    stored.set(KEY, { bytes: await picture(50, 50).webp().toBuffer() });
+    stall = silent;
+    await refused(images.confirm('sea', OWNER, { key: KEY }), ServiceUnavailableException);
+    expect(stored.has(KEY)).toBe(true);
+    stall = null;
+    (images as any).s3.waitMs = 60_000;
     await images.confirm('sea', OWNER, { key: KEY });
     expect(row.primary_image_key).toBe(`${ORIGINAL}.webp`);
   });

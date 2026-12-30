@@ -45,6 +45,9 @@ function normalizeBcryptHash(hash: string): string {
   return hash.startsWith('$2y$') ? '$2b$' + hash.slice(4) : hash;
 }
 
+/** Stored with the prefix of PHP: both applications read this table, and Laravel refuses `$2b$`. */
+const hashPassword = async (password: string): Promise<string> => '$2y$' + (await bcrypt.hash(password, 12)).slice(4);
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -190,7 +193,7 @@ export class AuthService {
 
     const now = new Date();
     const user = await this.prisma.user.create({
-      data: { name, email, password: await bcrypt.hash(password, 12), role: 'buyer', created_at: now, updated_at: now },
+      data: { name, email, password: await hashPassword(password), role: 'buyer', created_at: now, updated_at: now },
       select: { id: true, email: true, role: true },
     }).catch((error: { code?: string }) => {
       throw error.code === 'P2002' ? new ConflictException('Email already registered') : error; // two requests at once
@@ -198,7 +201,7 @@ export class AuthService {
 
     // The account works without the message, and the user can ask for it again.
     if (this.email.enabled) {
-      void this.email.sendEmailVerification(email, name, this.verificationToken(user.id, email))
+      void this.email.sendEmailVerification(email, this.verificationToken(user.id, email))
         .catch((error: Error) => this.logger.warn(`Confirmation e-mail of user ${user.id} failed: ${error.message}`));
     }
 
@@ -211,14 +214,14 @@ export class AuthService {
   async sendVerificationEmail(userId: number): Promise<{ sent: true }> {
     const user = await this.prisma.user.findUnique({
       where: { id: BigInt(userId) },
-      select: { id: true, name: true, email: true, email_verified_at: true },
+      select: { id: true, email: true, email_verified_at: true },
     });
     if (!user) throw new NotFoundException('User not found');
     if (user.email_verified_at) throw new BadRequestException('Email already verified');
     if (!this.email.enabled) throw new ServiceUnavailableException('E-mail cannot be sent right now.');
 
     try {
-      await this.email.sendEmailVerification(user.email, user.name, this.verificationToken(user.id, user.email));
+      await this.email.sendEmailVerification(user.email, this.verificationToken(user.id, user.email));
     } catch (error) {
       this.logger.warn(`Confirmation e-mail of user ${user.id} failed: ${(error as Error).message}`);
       throw new ServiceUnavailableException('The e-mail could not be sent. Please try again later.');

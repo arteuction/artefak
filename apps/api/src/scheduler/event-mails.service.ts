@@ -5,9 +5,9 @@ import { EmailService } from '../email/email.service';
 import { PrismaService } from '../prisma.service';
 
 export interface StoredEvent { id: bigint; event_type: string; aggregate_id: bigint; payload: string }
-interface Person { id: bigint; name: string; email: string }
+interface Person { id: bigint; email: string }
 
-const PERSON = { select: { id: true, name: true, email: true } } as const;
+const PERSON = { select: { id: true, email: true } } as const;
 /** Shorter than the lease of an event, longer than sending can take. */
 const STALE_MS = 3 * 60_000;
 
@@ -94,7 +94,7 @@ export class EventMailsService {
    * Sends the e-mail of an event at most once, also when the event is handled again. A process that
    * stops while it is sending leaves 'queued'; the next attempt then sends it again.
    */
-  private async once(event: StoredEvent, person: Person, send: (to: { name: string; email: string }) => Promise<void>): Promise<void> {
+  private async once(event: StoredEvent, person: Person, send: (to: string) => Promise<void>): Promise<void> {
     if (isErased(person.email)) return;
     if (!this.email.enabled) return this.logger.warn(`E-mail is not configured: nothing sent for domain_event ${event.id} (${event.event_type})`);
 
@@ -118,7 +118,7 @@ export class EventMailsService {
     const record = (status: 'sent' | 'failed', error: string | null) =>
       this.prisma.notification_records.updateMany({ where: { idempotency_key: key }, data: { status, error, updated_at: new Date() } });
     try {
-      await send(person);
+      await send(person.email);
     } catch (err) {
       // The text of a mail server often repeats the address, and this one goes to the log.
       const { code, responseCode } = err as { code?: string; responseCode?: number };

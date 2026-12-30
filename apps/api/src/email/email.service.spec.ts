@@ -49,16 +49,16 @@ describe('Phase 0.6 — EmailService', () => {
 
   it('EM3: names and titles stay text in a message', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendEmailVerification('user@example.com', '<a href="https://evil.test">Win</a>', 't');
-    await svc.sendOutbidNotification({ name: '<img src=y>', email: 'user@example.com' }, { ...LOT, title: '<img src=x>' });
-    await svc.sendConsignmentChanges({ name: 'Ana', email: 'user@example.com' }, { title: 'A', gallery: null, reason: '<img src=x>' });
+    await svc.sendPaymentConfirmation('user@example.com', '<a href="https://evil.test">Win</a>', 100, 'EUR');
+    await svc.sendOutbidNotification('user@example.com', { ...LOT, title: '<img src=x>' });
+    await svc.sendConsignmentChanges('user@example.com', { title: 'A', gallery: null, reason: '<img src=x>' });
     for (const [message] of sendSpy.mock.calls as any) expect(message.html).not.toMatch(/evil\.test">|<img/);
     sendSpy.mockRestore();
   });
 
   it('EM4: sendOutbidNotification — formats EUR amount correctly', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendOutbidNotification({ name: 'Ana', email: 'buyer@example.com' }, LOT);
+    await svc.sendOutbidNotification('buyer@example.com', LOT);
     expect(sendSpy).toHaveBeenCalledWith(
       expect.objectContaining({ subject: expect.stringContaining('outbid') })
     );
@@ -93,7 +93,7 @@ describe('Phase 0.6 — EmailService', () => {
 
   it('EM7: sendEmailVerification — includes token in email link', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendEmailVerification('user@example.com', 'Ana', 'abc123token');
+    await svc.sendEmailVerification('user@example.com', 'abc123token');
     expect(sendSpy).toHaveBeenCalledWith(
       expect.objectContaining({ subject: expect.stringContaining('Confirm') })
     );

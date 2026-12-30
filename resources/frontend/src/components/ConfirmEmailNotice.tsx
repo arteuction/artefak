@@ -1,10 +1,13 @@
 import { useMutation } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
+import { useAuth } from '@/context/AuthContext';
 
 /** Reminds a user whose address is not confirmed. Nothing is blocked meanwhile. */
 export default function ConfirmEmailNotice({ email }: { email: string }) {
-    const send = useMutation({ mutationFn: () => api.post('/auth/send-verification-email') });
+    const { refresh } = useAuth();
+    // The address may be confirmed already, in another tab: then this notice goes away.
+    const send = useMutation({ mutationFn: () => api.post('/auth/send-verification-email'), onError: () => void refresh() });
 
     return (
         <div role="status" className="border-b border-[var(--color-border)] bg-[var(--color-bg-subtle)] px-6 py-2 text-center text-sm">

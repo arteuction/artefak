@@ -12,6 +12,8 @@ import '@uppy/dashboard/css/style.min.css';
 interface Props {
     artworkId: number;
     onComplete?: (imageKey: string) => void;
+    /** The artist took the file away while it was checked, but the artwork has it now. */
+    onLateChange?: () => void;
 }
 
 function UploadWidget() {
@@ -43,9 +45,9 @@ function UploadWidget() {
  *   2. PUT directly to S3 (AwsS3 plugin).
  *   3. The API opens the file, checks it and makes the public copies. Uppy shows this as a last step.
  */
-export default function ArtworkImageUpload({ artworkId, onComplete }: Props) {
-    const complete = useRef(onComplete);
-    useEffect(() => { complete.current = onComplete; }, [onComplete]);
+export default function ArtworkImageUpload({ artworkId, onComplete, onLateChange }: Props) {
+    const tell = useRef({ onComplete, onLateChange });
+    useEffect(() => { tell.current = { onComplete, onLateChange }; }, [onComplete, onLateChange]);
 
     /** Why the API refused the image. Uppy itself shows this only in a tooltip. */
     const [refusal, setRefusal] = useState<string | null>(null);
@@ -79,11 +81,15 @@ export default function ArtworkImageUpload({ artworkId, onComplete }: Props) {
                 const { key } = file.response!.body as unknown as { key: string };
                 try {
                     await api.post(`/artworks/${artworkId}/images/confirm`, { key });
-                    complete.current?.(key);
+                    if (instance.getFile(id)) tell.current.onComplete?.(key);
+                    else tell.current.onLateChange?.();
                 } catch (error) {
-                    // Uppy then offers to try again, with a new upload.
+                    if (!instance.getFile(id)) return; // taken away meanwhile
                     const reason = errorMessage(error, 'The image could not be checked. Please try again.');
                     instance.emit('upload-error', file, new Error(reason));
+                    // Uppy now offers to try again. Without this it would not upload the file a second time.
+                    const { progress } = instance.getFile(id);
+                    instance.setFileState(id, { progress: { ...progress, uploadComplete: false, percentage: 0 } });
                     setRefusal(reason);
                 }
             });

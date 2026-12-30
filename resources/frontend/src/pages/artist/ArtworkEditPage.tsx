@@ -47,6 +47,11 @@ export default function ArtworkEditPage() {
         enabled: !!slug,
     });
 
+    const imageChanged = () => {
+        void queryClient.invalidateQueries({ queryKey: ['artwork-edit', slug] });
+        void queryClient.invalidateQueries({ queryKey: ['my-artworks'] });
+    };
+
     const saveMutation = useMutation({
         mutationFn: async (data: Partial<EditPayload>) => {
             const res = await api.patch<Artwork>(`/artworks/${slug}`, data);
@@ -132,9 +137,9 @@ export default function ArtworkEditPage() {
                             artworkId={artwork.id}
                             onComplete={() => {
                                 setUploadDone(true);
-                                void queryClient.invalidateQueries({ queryKey: ['artwork-edit', slug] });
-                                void queryClient.invalidateQueries({ queryKey: ['my-artworks'] });
+                                imageChanged();
                             }}
+                            onLateChange={imageChanged}
                         />
                     )}
                 </section>

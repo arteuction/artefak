@@ -1,7 +1,7 @@
 /** Reads an uploaded picture and makes the copies that the public sees. */
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import sharp from 'sharp';
+import sharp, { type ResizeOptions } from 'sharp';
 
 /** The formats that artists may upload, by the name that sharp gives them. */
 export const FORMATS = {
@@ -19,11 +19,13 @@ sharp.cache(false); // every picture is read once
 const MAX_PIXELS = 65_000_000; // a small file can hold a huge picture, which needs a lot of memory
 const MAX_SECONDS = 30;
 
+const WEBP_SIDE = 16_383; // the largest side of a WebP picture, which a tall picture can pass
+
 /** Same sizes and quality as Laravel. A small picture is not enlarged. */
 const COPIES = {
   thumb: { width: 400, height: 400 }, // cut to a square, for lists
-  medium: { width: 800 },
-  large: { width: 1600 },
+  medium: { width: 800, height: WEBP_SIDE, fit: 'inside' },
+  large: { width: 1600, height: WEBP_SIDE, fit: 'inside' },
 } as const;
 export type CopyName = keyof typeof COPIES;
 
@@ -41,7 +43,7 @@ export async function readPicture(bytes: Buffer): Promise<{ format: keyof typeof
     .resize({ width: COPIES.large.width, height: COPIES.thumb.height, fit: 'outside', withoutEnlargement: true })
     .png({ compressionLevel: 1 }).toBuffer();
   const copies: Partial<Record<CopyName, Buffer>> = {};
-  for (const [name, size] of Object.entries(COPIES) as [CopyName, { width: number; height?: number }][])
+  for (const [name, size] of Object.entries(COPIES) as [CopyName, ResizeOptions][])
     copies[name] = await sharp(upright).resize({ ...size, withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
   return { format: format as keyof typeof FORMATS, copies: copies as Record<CopyName, Buffer> };
 }
