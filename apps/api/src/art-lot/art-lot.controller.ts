@@ -7,6 +7,8 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { ArtLotService } from './art-lot.service';
+import type { LotInput } from './art-lot.service';
+import type { LotPrices } from './lot-rules';
 
 @ApiTags('art-lots')
 @Controller('art-lots')
@@ -17,16 +19,18 @@ export class ArtLotController {
   @ApiOperation({ summary: 'List art lots' })
   list(
     @Query('status') status?: string,
+    @Query('sale_mode') saleMode?: string,
+    @Query('gallery_id', new ParseIntPipe({ optional: true })) galleryId?: number,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
   ) {
-    return this.artLotService.listArtLots({ status, page, perPage });
+    return this.artLotService.listArtLots({ status, saleMode, galleryId, page, perPage });
   }
 
   @Get(':artLot')
   @ApiOperation({ summary: 'Get art lot by ID or slug' })
   getOne(@Param('artLot') artLot: string) {
-    return this.artLotService.getArtLot(artLot);
+    return this.artLotService.getPublicArtLot(artLot);
   }
 
   @Get(':artLot/bids')
@@ -53,8 +57,8 @@ export class ArtLotController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create art lot' })
-  create(@Body() dto: Record<string, unknown>, @CurrentUser() user: AuthenticatedUser) {
-    return this.artLotService.createArtLot(user.id, user.role, dto);
+  create(@Body() dto: LotInput, @CurrentUser() user: AuthenticatedUser) {
+    return this.artLotService.createArtLot(user, dto);
   }
 
   @Patch(':artLot')
@@ -62,8 +66,8 @@ export class ArtLotController {
   @ApiBearerAuth()
   @HttpCode(200)
   @ApiOperation({ summary: 'Update art lot' })
-  update(@Param('artLot') artLot: string, @Body() dto: Record<string, unknown>, @CurrentUser() user: AuthenticatedUser) {
-    return this.artLotService.updateArtLot(artLot, user.id, user.role, dto);
+  update(@Param('artLot') artLot: string, @Body() dto: LotPrices & { sale_mode?: string }, @CurrentUser() user: AuthenticatedUser) {
+    return this.artLotService.updateArtLot(artLot, user, dto);
   }
 
   @Post(':artLot/transitions/:transition')
@@ -72,7 +76,7 @@ export class ArtLotController {
   @HttpCode(200)
   @ApiOperation({ summary: 'Trigger art lot state transition' })
   transition(@Param('artLot') artLot: string, @Param('transition') transition: string, @CurrentUser() user: AuthenticatedUser) {
-    return this.artLotService.transition(artLot, transition, user.id, user.role);
+    return this.artLotService.transition(artLot, transition, user);
   }
 
 }

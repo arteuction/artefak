@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Phase 0.3U â€” ProfileService unit tests
  *
  * PR1   getGalleryOffers    â€” stub always returns empty paged response
@@ -33,10 +33,12 @@ const STUB_PROFILE = {
 const fn = () => jest.fn() as any;
 const mockPrisma = {
   artist_profiles: { findFirst: fn(), create: fn(), update: fn() },
-  artworks: { findMany: fn(), count: fn() },
+  artworks: { findMany: fn(), count: fn(), findUnique: fn() },
+  sell_now_offers: { findMany: fn(), count: fn() },
+  art_lots: { findUnique: fn() },
   auctionItem: { findMany: fn(), count: fn() },
   bid: { findMany: fn(), count: fn() },
-  watchlist: { findFirst: fn(), delete: fn(), upsert: fn(), findMany: fn() },
+  watchlist: { deleteMany: fn(), upsert: fn(), findMany: fn() },
   collections: { findMany: fn(), count: fn() },
   consignments: { findMany: fn(), count: fn() },
   $transaction: fn(),
@@ -58,6 +60,7 @@ describe('Phase 0.3U â€” ProfileService', () => {
   beforeEach(() => { jest.clearAllMocks(); });
 
   it('PR1: getGalleryOffers â€” returns empty paged response', async () => {
+    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
     const result = await svc.getGalleryOffers(1);
     expect(result.data).toEqual([]);
     expect(result.meta.total).toBe(0);
@@ -123,16 +126,15 @@ describe('Phase 0.3U â€” ProfileService', () => {
   });
 
   it('PR10: removeFromWatchlist â€” entry not found: throws NotFoundException', async () => {
-    mockPrisma.watchlist.findFirst.mockResolvedValueOnce(null);
+    mockPrisma.watchlist.deleteMany.mockResolvedValueOnce({ count: 0 });
     await expect(svc.removeFromWatchlist(1, 999)).rejects.toThrow(NotFoundException);
   });
 
   it('PR11: removeFromWatchlist â€” entry found: deletes and returns { deleted: true }', async () => {
-    mockPrisma.watchlist.findFirst.mockResolvedValueOnce({ id: BigInt(1) });
-    mockPrisma.watchlist.delete.mockResolvedValueOnce({});
+    mockPrisma.watchlist.deleteMany.mockResolvedValueOnce({ count: 1 });
     const result = await svc.removeFromWatchlist(1, 1);
     expect(result.deleted).toBe(true);
-    expect(mockPrisma.watchlist.delete).toHaveBeenCalled();
+    expect(mockPrisma.watchlist.deleteMany).toHaveBeenCalled();
   });
 
   it('PR12: getWatchlist — returns watchlist entries', async () => {
@@ -143,10 +145,11 @@ describe('Phase 0.3U â€” ProfileService', () => {
   });
 
   it('PR13: addToWatchlist — upserts and returns entry', async () => {
-    const entry = { id: BigInt(2), subject_type: 'auction', subject_id: BigInt(3), created_at: new Date() };
+    const entry = { id: BigInt(2), subject_type: 'art_lot', subject_id: BigInt(3), created_at: new Date() };
+    mockPrisma.art_lots.findUnique.mockResolvedValueOnce({ id: BigInt(5) });
     mockPrisma.watchlist.upsert.mockResolvedValueOnce(entry);
-    const result = await svc.addToWatchlist(10, 'auction', 3);
-    expect(result.subject_type).toBe('auction');
+    const result = await svc.addToWatchlist(10, 'art_lot', 3);
+    expect(result.subject_type).toBe('art_lot');
     expect(mockPrisma.watchlist.upsert).toHaveBeenCalled();
   });
 

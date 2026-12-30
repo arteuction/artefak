@@ -1,6 +1,6 @@
 import {
   Controller, Get, Post, Delete, Param, Body, ParseIntPipe,
-  UseGuards, Req,
+  UseGuards, Req, HttpCode,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -26,6 +26,13 @@ export class WatchlistController {
     @Body() body: { subject_type: string; subject_id: number },
   ) {
     return this.profile.addToWatchlist(req.user.id, body.subject_type, body.subject_id);
+  }
+
+  /** DELETE /watchlist/:type/:id — by what is watched, as in Laravel */
+  @Delete(':type/:id')
+  @HttpCode(204)
+  async unwatch(@Req() req: any, @Param('type') type: string, @Param('id', ParseIntPipe) id: number) {
+    await this.profile.unwatch(req.user.id, type, id);
   }
 
   /** DELETE /watchlist/:id */

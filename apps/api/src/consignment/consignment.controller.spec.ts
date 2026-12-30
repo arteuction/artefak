@@ -55,7 +55,10 @@ const mockConsignmentService = {
     return STUB_CONSIGNMENT;
   },
   createConsignment: async () => ({ id: 2, status: 'draft', commission_bps: 0 }),
-  transition: async (id: number, _userId: number, _role: string, status: string) => ({ ...STUB_CONSIGNMENT, id, status }),
+  activate: async (id: number) => ({ ...STUB_CONSIGNMENT, id, status: 'active' }),
+  approve: async (id: number) => ({ ...STUB_CONSIGNMENT, id, status: 'active' }),
+  requestChanges: async () => ({ status: 'changes_requested' }),
+  terminate: async (id: number) => ({ ...STUB_CONSIGNMENT, id, status: 'terminated' }),
   createLot: async (id: number) => ({ id: 10, consignment_id: id, status: 'pending', created_at: new Date().toISOString() }),
 };
 
@@ -127,16 +130,16 @@ describe('Phase 0.3N — Consignment controller', () => {
     expect(JSON.parse(res.payload).status).toBe('active');
   });
 
-  it('CS7: POST /consignments/:id/approve returns 200 with approved status', async () => {
+  it('CS7: POST /consignments/:id/approve returns 200 with active status', async () => {
     const res = await app.inject({ method: 'POST', url: '/api/v1/consignments/1/approve', headers: { authorization: `Bearer ${makeToken('admin')}` } });
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload).status).toBe('approved');
+    expect(JSON.parse(res.payload).status).toBe('active');
   });
 
   it('CS8: POST /consignments/:id/request-changes returns 200', async () => {
     const res = await app.inject({ method: 'POST', url: '/api/v1/consignments/1/request-changes', headers: { authorization: `Bearer ${makeToken('admin')}` } });
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload).status).toBe('pending_changes');
+    expect(JSON.parse(res.payload).status).toBe('changes_requested');
   });
 
   it('CS9: POST /consignments/:id/create-lot returns 201 with lot', async () => {

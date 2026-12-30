@@ -175,6 +175,9 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | L6 | `DELETE /galleries/{gallery}/staff/{user}` always fails, because the controller passes argument names that `RevokeGalleryStaff` does not have | Small fix in Laravel |
 | L7 | A buyer can accept their own offer. `SellNowOfferPolicy::actOnOffer` allows both sides to accept both an offer and a counter-offer, so somebody can offer 1 cent, accept it, and the lot is marked sold at that price | **Urgent**, needs a fix in Laravel. Fixed in NestJS |
 | L8 | One lot can be sold twice. `AcceptOffer` locks the offer but not the lot, and accepts an offer on a lot that is already sold. `PurchaseAtFixedPrice` has no lock or transaction | Fix together with L7. Fixed in NestJS |
+| L9 | `GET /art-lots/{artLot}` shows the secret reserve price to everybody, also without a login | Hidden in NestJS |
+| L10 | Anybody signed in can consign or put up for sale somebody else's artwork, create a lot from any active consignment, and approve a consignment that has no gallery | Checked in NestJS |
+| L11 | `GET /art-lots/{artLot}/bids` reads a `currency` column that `bids` does not have, so it fails when the lot has an auction item | Fixed in NestJS |
 
 **Open, in NestJS:**
 
@@ -252,3 +255,22 @@ Open:
 - L5 above: shipping, delivery, closing a sale and impact projects.
 - The draft check covers `GET /artworks/{artwork}`. Rights, revisions and the IIIF and Linked Art routes of a draft still answer everybody. Laravel does the same for the rights.
 - `auction-items/{item}/re-authorize` is a stub.
+
+## Section K: Routes that only pretend to work (2026-12-30)
+
+Both applications have the same routes: of the 248 in Laravel, NestJS lacks only `/login`, `/logout` and `/register`, which moved under `/auth`. But a route in NestJS may return a fixed answer without reading or writing anything. Such a route must be implemented, or answer 501, before it gets traffic.
+
+Implemented on this date: lots (create, change, lifecycle, bids), consignments, disputes, offers on the seller's lots, and the watchlist, which now uses the same rows as Laravel.
+
+Still a fixed answer:
+
+| Area | Routes |
+|---|---|
+| Admin | Users, settlement lines and transfer outbox lists; evidence, API clients, partner onboarding and domain events |
+| Auctions | Placing a maximum bid, `re-authorize`. Shipping and delivery write a status without checks |
+| Library | Categories, authors, files, reviews, purchase, granting and revoking access |
+| Artworks and lots | Provenance graph of a lot, Linked Art, EDM, IIIF, QR codes |
+| Privacy | Data export and erasure requests under `/me` |
+| Impact | Evidence of an impact project, recording an SDG claim |
+
+A maximum bid is the most dangerous one: the bidder is told that it was placed, and it was not.

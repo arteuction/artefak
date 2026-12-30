@@ -124,7 +124,7 @@ describe('Phase 0.3M — Dispute controller', () => {
     const res = await app.inject({
       method: 'POST', url: '/api/v1/disputes/1/assign',
       headers: { authorization: `Bearer ${makeToken('admin')}`, 'content-type': 'application/json' },
-      payload: JSON.stringify({ assignee_id: 2 }),
+      payload: JSON.stringify({ user_id: 2 }),
     });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
@@ -135,7 +135,7 @@ describe('Phase 0.3M — Dispute controller', () => {
     const res = await app.inject({
       method: 'POST', url: '/api/v1/disputes/1/resolve',
       headers: { authorization: `Bearer ${makeToken('admin')}`, 'content-type': 'application/json' },
-      payload: JSON.stringify({ resolution: 'Refund approved' }),
+      payload: JSON.stringify({ outcome: 'resolved', resolution: 'Refund approved' }),
     });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
@@ -146,7 +146,7 @@ describe('Phase 0.3M — Dispute controller', () => {
     const res = await app.inject({
       method: 'POST', url: '/api/v1/disputes/1/evidence',
       headers: { authorization: `Bearer ${makeToken('admin')}`, 'content-type': 'application/json' },
-      payload: JSON.stringify({ reason: 'Escalated to management' }),
+      payload: JSON.stringify({ type: 'photo' }),
     });
     expect(res.statusCode).toBe(201);
     const body = JSON.parse(res.payload);

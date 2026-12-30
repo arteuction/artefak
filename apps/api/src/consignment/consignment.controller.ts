@@ -7,6 +7,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { ConsignmentService } from './consignment.service';
+import type { ConsignmentInput, ConsignmentLotInput } from './consignment.service';
 
 @ApiTags('consignments')
 @ApiBearerAuth()
@@ -39,30 +40,34 @@ export class ConsignmentController {
   @ApiOperation({ summary: 'Create a consignment' })
   create(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { artwork_id: number; gallery_id?: number; commission_bps?: number },
+    @Body() body: ConsignmentInput,
   ) {
-    return this.consignmentService.createConsignment(user.id, body);
+    return this.consignmentService.createConsignment(user, body);
   }
 
   @Post(':consignment/activate')
   @HttpCode(200)
   @ApiOperation({ summary: 'Activate consignment' })
   activate(@Param('consignment', ParseIntPipe) id: number, @CurrentUser() user: AuthenticatedUser) {
-    return this.consignmentService.transition(id, user.id, user.role, 'active');
+    return this.consignmentService.activate(id, user);
   }
 
   @Post(':consignment/approve')
   @HttpCode(200)
   @ApiOperation({ summary: 'Approve consignment' })
   approve(@Param('consignment', ParseIntPipe) id: number, @CurrentUser() user: AuthenticatedUser) {
-    return this.consignmentService.transition(id, user.id, user.role, 'approved');
+    return this.consignmentService.approve(id, user);
   }
 
   @Post(':consignment/request-changes')
   @HttpCode(200)
   @ApiOperation({ summary: 'Request changes on consignment' })
-  requestChanges(@Param('consignment', ParseIntPipe) id: number, @CurrentUser() user: AuthenticatedUser) {
-    return this.consignmentService.transition(id, user.id, user.role, 'pending_changes');
+  requestChanges(
+    @Param('consignment', ParseIntPipe) id: number,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() body: { reason: string },
+  ) {
+    return this.consignmentService.requestChanges(id, user, body?.reason);
   }
 
   @Post(':consignment/create-lot')
@@ -71,15 +76,15 @@ export class ConsignmentController {
   createLot(
     @Param('consignment', ParseIntPipe) id: number,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { sale_mode?: string; starting_bid_cents?: number; reserve_price_cents?: number },
+    @Body() body: ConsignmentLotInput,
   ) {
-    return this.consignmentService.createLot(id, user.id, user.role, body);
+    return this.consignmentService.createLot(id, user, body);
   }
 
   @Post(':consignment/terminate')
   @HttpCode(200)
   @ApiOperation({ summary: 'Terminate consignment' })
   terminate(@Param('consignment', ParseIntPipe) id: number, @CurrentUser() user: AuthenticatedUser) {
-    return this.consignmentService.transition(id, user.id, user.role, 'terminated');
+    return this.consignmentService.terminate(id, user);
   }
 }

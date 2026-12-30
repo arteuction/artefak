@@ -60,11 +60,11 @@ const mockArtLotService = {
     data: [STUB_LOT],
     meta: { current_page: 1, last_page: 1, per_page: 20, total: 1 },
   }),
-  getArtLot: async (id: string) => {
+  getPublicArtLot: async (id: string) => {
     if (id === '999') throw new NotFoundException('ArtLot "999" not found');
     return STUB_LOT;
   },
-  listBids: async () => [STUB_BID],
+  listBids: async () => ({ data: [STUB_BID], meta: { total: 1 } }),
   getProvenance: async () => [],
   listSellNowOffers: async () => ({ data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } }),
   createArtLot: async () => ({ ...STUB_LOT, id: 2, status: 'draft' }),
@@ -110,8 +110,7 @@ describe('Phase 0.3L — ArtLot controller', () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/art-lots/1/bids' });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    expect(Array.isArray(body)).toBe(true);
-    expect(body[0]).toHaveProperty('amount_cents');
+    expect(body.data[0]).toHaveProperty('amount_cents');
   });
 
   it('AL4: GET /art-lots/:artLot/provenance returns 200 with array', async () => {
