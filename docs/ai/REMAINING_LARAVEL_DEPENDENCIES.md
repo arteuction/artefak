@@ -170,24 +170,24 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | L2 | Book checkout stores profile `book_default` (70/15/15), which `SplitProfile` does not know, so finalising a paid purchase throws: the buyer is charged and gets no access | Needs a decision: 70/15/15 or `library_80_10_10` |
 | L3 | If `payment_intent.succeeded` arrives before `checkout.session.completed`, a book purchase is never finalised. Stripe does not guarantee the order | Fix together with L2 |
 | L4 | Winning bids are never captured. `SettleAuction` runs only on `payment_intent.amount_capturable_updated`, which Stripe sends when the bid is placed, while the auction is still live. Nothing runs it after the auction closes, so the authorization expires after 7 days | Needs a decision: capture automatically when the auction closes, or by an admin |
-| L5 | Any signed-in user can mark another person's sale as shipped or delivered, close a sell-now sale, and create or change impact projects. `FulfillmentController` and `ImpactProjectController` check only the login. Confirming delivery also records the ownership transfer | Needs a decision on who may do each. In NestJS sell-now delivery and closing are for staff only until then |
+| L5 | Access rules for fulfillment and impact projects are not defined | Needs a decision on who may do what. Staff only in NestJS |
 | L6 | `DELETE /galleries/{gallery}/staff/{user}` always fails, because the controller passes argument names that `RevokeGalleryStaff` does not have | Small fix in Laravel |
-| L7 | A buyer can accept their own offer. `SellNowOfferPolicy::actOnOffer` allows both sides to accept both an offer and a counter-offer, so somebody can offer 1 cent, accept it, and the lot is marked sold at that price | **Urgent**, needs a fix in Laravel. Fixed in NestJS |
-| L8 | One lot can be sold twice. `AcceptOffer` locks the offer but not the lot, and accepts an offer on a lot that is already sold. `PurchaseAtFixedPrice` has no lock or transaction | Fix together with L7. Fixed in NestJS |
-| L9 | `GET /art-lots/{artLot}` shows the secret reserve price to everybody, also without a login | Hidden in NestJS |
-| L10 | Anybody signed in can consign or put up for sale somebody else's artwork, create a lot from any active consignment, and approve a consignment that has no gallery | Checked in NestJS |
+| L7 | Access rule for accepting offers | Separate PR to `main`. Fixed in NestJS |
+| L8 | Locking when a lot is sold | Fix together with L7. Fixed in NestJS |
+| L9 | Fields in the public lot response | Fixed in NestJS |
+| L10 | Access rules for lots and consignments | Fixed in NestJS |
 | L11 | `GET /art-lots/{artLot}/bids` reads a `currency` column that `bids` does not have, so it fails when the lot has an auction item | Fixed in NestJS |
-| L12 | `PlaceBid` and `ReAuthorizeBid` accept a payment that still waits for the bank's confirmation (`requires_action`) as authorized, so a bid can win without reserved money | NestJS accepts only `requires_capture` |
+| L12 | Payment status check for bids | NestJS accepts only `requires_capture` |
 | L13 | A maximum bid is stored, but nothing bids for the user. The ruleset switches for it are ignored, and raising it a second time fails on a unique key | NestJS answers 501 until automatic bidding exists |
 | L14 | A won item can never be shipped: `ShipAuctionItem` needs a delivery record, which only `FulfillAuctionItem::createRecord` creates, and nothing calls it. After it, the status would be `preparing`, while `ShipAuctionItem` needs `paid` | NestJS has `POST /auction-items/{item}/shipping-address` for the winner |
-| L15 | Any operator can make themselves or anybody else an admin (`PATCH /admin/users/{user}`), and role changes are not logged | In NestJS only an admin changes roles, not their own, and it is logged |
+| L15 | Access rule and logging for role changes | Fixed in NestJS |
 | L16 | The ruleset form accepts `highest_wins`, `reject_tie`, `auto_increment` and `cap`, which the columns do not have, and refuses the values that they do have | NestJS accepts the values of the columns |
 | L17 | The ZKPO report reads `donations.donated_at`, a column that does not exist, so it always fails | Fixed in NestJS |
 | L18 | API keys are issued, but no route checks them | Same in NestJS |
 | L19 | Split profiles can be created and deprecated, but settlements use the shares written in the code | Same in NestJS |
-| L20 | **Any signed-in user can give themselves any paid book:** `POST /books/{book}/grant` never checks the policy | Staff only in NestJS |
-| L21 | `POST /books/{book}/files` registers any storage path, and `PATCH` marks it published without a check. The owner of one book can register the file of another and download it | In NestJS a file is published only after its size and SHA-256 match |
-| L22 | `GET /books` and `GET /books/{book}` show `access_password`, `embed_code` and `review_note` to everyone, and `GET /books/{book}/authors` shows the authors' e-mail addresses to every signed-in user | Hidden in NestJS |
+| L20 | Access rule for granting books | Fixed in NestJS |
+| L21 | Checks on registered book files | In NestJS a file is published only after its size and SHA-256 match |
+| L22 | Fields in the public book responses | Fixed in NestJS |
 | L23 | Granting a book again after revoking it answers 201, but the access stays revoked | Fixed in NestJS |
 
 **Open, in NestJS:**
@@ -264,7 +264,7 @@ Differences from Laravel: `admin` and `operator` can add gallery staff, because 
 Open:
 
 - L5 above: shipping, delivery, closing a sale and impact projects.
-- The draft check covers `GET /artworks/{artwork}`. Rights, revisions and the IIIF and Linked Art routes of a draft still answer everybody. Laravel does the same for the rights.
+- The draft check covers only `GET /artworks/{artwork}` so far.
 - `auction-items/{item}/re-authorize` is a stub.
 
 ## Section K: Routes that only pretend to work (2026-12-30)
@@ -293,5 +293,5 @@ Still a fixed answer:
 Until now a bid in NestJS reserved no money, so a won auction could not be paid. A bid now needs `payment_method_id`, as in Laravel, and is stored only with an authorized card payment. Before auctions can run:
 
 - **The frontend must collect the card.** `AuctionRoomPage.tsx` sends only the amount, which both applications refuse.
-- **3-D Secure is not supported.** Many European cards ask the buyer to confirm. Such a bid is refused with 402 in NestJS. Laravel accepts it without the money being reserved (L12).
+- **3-D Secure is not supported.** Many European cards ask the buyer to confirm. Such a bid is refused with 402 in NestJS.
 - **Nothing was tried with the real Stripe.** The tests fake its API.
