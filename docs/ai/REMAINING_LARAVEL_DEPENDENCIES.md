@@ -335,7 +335,7 @@ An uploaded image is now checked and shown without manual work. The API opens th
 
 Differences from Laravel:
 
-- The file is opened before the artwork shows it, and the artist learns at once why a file was refused. The artwork keeps its old image until then.
+- The artist learns at once why a file was refused. The artwork keeps its old image until the new one is ready.
 - The copies are made in the same request and not in a queue. One picture is processed at a time.
 - A small picture is not enlarged, and a photo that was taken sideways stands upright.
 - The staff route that accepted any key as an approved image is gone. So is the event that a scheduled job marked as done without making copies.
