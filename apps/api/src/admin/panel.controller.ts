@@ -30,6 +30,9 @@ export class PanelController {
   @Patch('artwork-evidence/:id') @ApiOperation({ summary: 'Show verified evidence to everybody, or hide it' })
   show(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number, @Body() body: Json) { return this.panel.showArtworkEvidence(user.id, id, body); }
 
+  @Get('lots') @ApiOperation({ summary: 'All lots, also those that are not announced' })
+  lots(@Query() query: Json) { return this.panel.lots(query); }
+
   @Get('auctions') @ApiOperation({ summary: 'All auctions, also drafts' })
   auctions(@Query() query: Json) { return this.panel.auctions(query); }
 

@@ -5,7 +5,7 @@ import Status from '@/components/admin/Status';
 import When from '@/components/admin/When';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
-import { day, time, words } from '@/lib/format';
+import { day, price, time, words } from '@/lib/format';
 
 type Named = { id: number; name: string } | null;
 type OfArtwork = { id: number; title: string; slug: string };
@@ -75,14 +75,56 @@ export function EvidencePage() {
     );
 }
 
+type Lot = {
+    id: number; status: string; sale_mode: string; currency: string; created_at: string | null; artwork: OfArtwork & { artist: Named }; gallery: Named; seller: Named;
+    starting_bid_cents: number | null; reserve_price_cents: number | null; buy_now_price_cents: number | null; estimate_low_cents: number | null; estimate_high_cents: number | null;
+    auction: { id: number; title: string } | null;
+};
+/** What the staff does next with a lot that the seller has submitted. */
+const NEXT: Record<string, [string, string, string]> = {
+    submitted:    ['verify', 'Start the check', 'The seller sees that the lot is being checked.'],
+    verification: ['approve', 'Approve', 'The lot is in order. Visitors do not see it yet.'],
+    approved:     ['catalogue', 'Put in the catalogue', 'Everybody will see the lot. It can join an auction.'],
+};
+
+export function LotsPage() {
+    return (
+        <AdminList<Lot> title="Lots" url="/admin/lots" search="Artwork, artist or gallery"
+            filters={[
+                { param: 'status', label: 'Status', values: ['draft', 'submitted', 'verification', 'approved', 'catalogued', 'scheduled', 'active', 'sold', 'unsold', 'archived'] },
+                { param: 'sale_mode', label: 'Sale', values: ['auction', 'sell_now', 'hybrid', 'gallery', 'private'] },
+            ]}
+            columns={[
+                { head: 'Artwork', cell: (row) => artworkLink(row.artwork) },
+                { head: 'Artist', cell: (row) => row.artwork.artist?.name },
+                { head: 'Status', cell: (row) => <Status value={row.status} /> },
+                { head: 'Sale', cell: (row) => words(row.sale_mode) },
+                { head: 'Auction', cell: (row) => row.auction && <Link to={`/admin/auctions/${row.auction.id}`} className={LINK}>{row.auction.title}</Link> },
+                added,
+            ]}
+            details={(row) => {
+                const money = (cents: number | null) => (cents ? price(cents, row.currency) : null);
+                return <Facts items={{
+                    Number: row.id, Seller: row.seller?.name, Gallery: row.gallery?.name, 'First bid from': money(row.starting_bid_cents), Reserve: money(row.reserve_price_cents),
+                    'Buy now': money(row.buy_now_price_cents), Estimate: [money(row.estimate_low_cents), money(row.estimate_high_cents)].filter(Boolean).join(' to '),
+                }} />;
+            }}
+            actions={(row) => {
+                const [step, label, question] = NEXT[row.status] ?? [];
+                return step && <Action label={label!} about={row.artwork.title} question={question} run={() => api.post(`/art-lots/${row.id}/transitions/${step}`)} />;
+            }} />
+    );
+}
+
 type Auction = { id: number; title: string; slug: string; status: string; starts_at: string; ends_at: string; created_at: string | null; lots: number };
 
 export function AuctionsPage() {
     return (
         <AdminList<Auction> title="Auctions" url="/admin/auctions" search="Title"
+            beside={<Link to="/admin/auctions/new" className={LINK}>New auction</Link>}
             filters={[{ param: 'status', label: 'Status', values: ['draft', 'published', 'live', 'closed', 'canceled'] }]}
             columns={[
-                { head: 'Title', cell: (row) => (row.status === 'draft' ? row.title : <Link to={`/auctions/${row.id}/live`} className={LINK}>{row.title}</Link>) },
+                { head: 'Title', cell: (row) => <Link to={`/admin/auctions/${row.id}`} className={LINK}>{row.title}</Link> },
                 { head: 'Status', cell: (row) => <Status value={row.status} /> },
                 { head: 'Lots', cell: (row) => row.lots },
                 { head: 'Starts', cell: (row) => <When at={row.starts_at} /> },

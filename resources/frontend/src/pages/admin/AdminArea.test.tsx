@@ -47,14 +47,14 @@ describe('AdminArea', () => {
         expect(await screen.findByRole('heading', { level: 1, name: 'Operations' })).toBeInTheDocument();
         expect(address()).toBe('/admin/operations');
         const links = within(screen.getByRole('navigation', { name: 'Administration' })).getAllByRole('link');
-        expect(links).toHaveLength(9);
+        expect(links).toHaveLength(11);
         for (const link of links.slice(1)) {
             fireEvent.click(link);
-            expect(await screen.findByText('Nothing found.')).toBeInTheDocument();
+            expect(await screen.findByText(/Nothing found|None yet/)).toBeInTheDocument();
             expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
             expect(link).toHaveAttribute('aria-current', 'page');
         }
-        expect(new Set(mockGet.mock.calls.map(([url]) => url)).size).toBeGreaterThanOrEqual(12); // 4 of the operations and 8 lists
+        expect(new Set(mockGet.mock.calls.map(([url]) => url)).size).toBeGreaterThanOrEqual(14); // 4 of the operations and 10 lists
     });
 
     it('an unknown page is not found', () => {
@@ -89,7 +89,7 @@ describe('a list', () => {
     it('leads back from a page that no longer exists', async () => {
         mockGet.mockResolvedValue(list([], { current_page: 9, last_page: 2, total: 30 }));
         show('/admin/users?page=9');
-        expect(await screen.findByText('Nothing found.')).toBeInTheDocument();
+        expect(await screen.findByText(/Nothing found|None yet/)).toBeInTheDocument();
         press('Previous');
         expect(address()).toBe('/admin/users?page=2');
     });

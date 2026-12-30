@@ -15,7 +15,7 @@
  * AD43  POST   /admin/auctions                              — 201
  * AD44  PATCH  /admin/auctions/:auction                     — 200
  * AD45  POST   /admin/auctions/:auction/items               — 201
- * AD46  DELETE /admin/auctions/:auction/items/:item         — 200
+ * AD46  DELETE /admin/auctions/:auction/items/:item         — 204
  * AD47  POST   /admin/auctions/:auction/publish             — 200
  * AD48  POST   /admin/auctions/:auction/open                — 200
  * AD49  POST   /admin/auctions/:auction/close               — 200
@@ -27,6 +27,8 @@ import { NestFastifyApplication, FastifyAdapter } from '@nestjs/platform-fastify
 import { INestApplication } from '@nestjs/common';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
+import { AuctionAdminController } from './auction-admin.controller';
+import { AuctionAdminService } from './auction-admin.service';
 import { ArtmetroAdminService } from './artmetro-admin.service';
 import { BackOfficeService } from './back-office.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -38,8 +40,6 @@ const mockRolesGuard = { canActivate: () => true };
 
 const paged = (data: unknown[] = []) => ({ data, meta: { total: 0, current_page: 1, last_page: 1, per_page: 20 } });
 
-const STUB_AUCTION = { id: 1, title: 'Test Auction', slug: 'test-auction', status: 'draft', starts_at: '2027-01-01T00:00:00Z', ends_at: '2027-01-07T00:00:00Z' };
-const STUB_ITEM = { id: 10, auction_id: 1, art_lot_id: 5, lot_number: 1, status: 'pending' };
 const STUB_SETTLEMENT = { id: 1, status: 'pending', total_cents: 100000, currency: 'EUR' };
 const STUB_USER = { id: 1, email: 'user@example.com', role: 'buyer', status: 'active' };
 
@@ -56,13 +56,6 @@ const mockAdminService = {
   disburseSettlementLine: jest.fn() as any,
   listTransferOutbox: jest.fn() as any,
   getTransferOutboxItem: jest.fn() as any,
-  createAuction: jest.fn() as any,
-  updateAuction: jest.fn() as any,
-  addAuctionItem: jest.fn() as any,
-  removeAuctionItem: jest.fn() as any,
-  publishAuction: jest.fn() as any,
-  openAuction: jest.fn() as any,
-  closeAuction: jest.fn() as any,
 };
 
 /** Answers any method with its name and arguments, so a test sees which one a route calls. */
@@ -86,19 +79,12 @@ describe('Phase 0.3U — AdminController', () => {
     mockAdminService.disburseSettlementLine.mockResolvedValue({ id: 1, status: 'disbursed' });
     mockAdminService.listTransferOutbox.mockResolvedValue(paged());
     mockAdminService.getTransferOutboxItem.mockResolvedValue({ id: 1, status: 'pending' });
-    mockAdminService.createAuction.mockResolvedValue(STUB_AUCTION);
-    mockAdminService.updateAuction.mockResolvedValue({ ...STUB_AUCTION, title: 'Updated' });
-    mockAdminService.addAuctionItem.mockResolvedValue(STUB_ITEM);
-    mockAdminService.removeAuctionItem.mockResolvedValue({ deleted: true });
-    mockAdminService.publishAuction.mockResolvedValue({ ...STUB_AUCTION, status: 'published' });
-    mockAdminService.openAuction.mockResolvedValue({ ...STUB_AUCTION, status: 'live' });
-    mockAdminService.closeAuction.mockResolvedValue({ ...STUB_AUCTION, status: 'closed' });
 
     const module: TestingModule = await Test.createTestingModule({
-      controllers: [AdminController],
+      controllers: [AdminController, AuctionAdminController],
       providers: [
         { provide: AdminService, useValue: mockAdminService },
-        { provide: BackOfficeService, useValue: recorder }, { provide: ArtmetroAdminService, useValue: recorder },
+        { provide: BackOfficeService, useValue: recorder }, { provide: AuctionAdminService, useValue: recorder }, { provide: ArtmetroAdminService, useValue: recorder },
       ],
     })
       .overrideGuard(JwtAuthGuard).useValue(mockJwtGuard)
@@ -185,40 +171,24 @@ describe('Phase 0.3U — AdminController', () => {
 
   // ── Connected Payouts ─────────────────────────────────────────────────────────
   // ── Auctions ──────────────────────────────────────────────────────────────────
-  it('AD43: POST /admin/auctions returns 201', async () => {
-    const res = await inject('POST', 'auctions', { title: 'Test', slug: 'test', starts_at: '2027-01-01T00:00:00Z', ends_at: '2027-01-07T00:00:00Z' });
-    expect(res.statusCode).toBe(201);
-    expect(JSON.parse(res.payload)).toHaveProperty('status', 'draft');
+  it.each([
+    ['AD43', 'POST', '', { title: 'x' }, 201, 'create', [{ title: 'x' }]],
+    ['AD44', 'PATCH', '/1', { title: 'x' }, 200, 'update', [1, { title: 'x' }]],
+    ['AD45', 'POST', '/1/items', { art_lot_id: 5 }, 201, 'addItem', [1, { art_lot_id: 5 }, 7]],
+    ['AD47', 'POST', '/1/publish', {}, 200, 'publish', [1]],
+    ['AD48', 'POST', '/1/open', {}, 200, 'open', [1]],
+    ['AD49', 'POST', '/1/close', {}, 200, 'close', [1]],
+    ['AD50', 'GET', '/1', undefined, 200, 'show', [1]],
+    ['AD51', 'GET', '/1/available-lots?q=sea', undefined, 200, 'availableLots', [1, { q: 'sea' }]],
+  ])('%s: %s /admin/auctions%s', async (_id, verb, path, body, code, method, args) => {
+    const res = await inject(verb as any, `auctions${path}`, body as any);
+    expect(res.statusCode).toBe(code);
+    expect(JSON.parse(res.payload)).toEqual({ method, args });
   });
-  it('AD44: PATCH /admin/auctions/:auction returns 200', async () => {
-    const res = await inject('PATCH', 'auctions/1', { title: 'Updated' });
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('title', 'Updated');
-  });
-  it('AD45: POST /admin/auctions/:auction/items returns 201', async () => {
-    const res = await inject('POST', 'auctions/1/items', { art_lot_id: 5, lot_number: 1 });
-    expect(res.statusCode).toBe(201);
-    expect(JSON.parse(res.payload)).toHaveProperty('auction_id', 1);
-  });
-  it('AD46: DELETE /admin/auctions/:auction/items/:item returns 200', async () => {
+  it('AD46: DELETE /admin/auctions/:auction/items/:item answers without a text', async () => {
     const res = await inject('DELETE', 'auctions/1/items/10');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('deleted', true);
-  });
-  it('AD47: POST /admin/auctions/:auction/publish returns 200', async () => {
-    const res = await inject('POST', 'auctions/1/publish', {});
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('status', 'published');
-  });
-  it('AD48: POST /admin/auctions/:auction/open returns 200', async () => {
-    const res = await inject('POST', 'auctions/1/open', {});
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('status', 'live');
-  });
-  it('AD49: POST /admin/auctions/:auction/close returns 200', async () => {
-    const res = await inject('POST', 'auctions/1/close', {});
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('status', 'closed');
+    expect(res.statusCode).toBe(204);
+    expect(res.payload).toBe('');
   });
 
   it.each([

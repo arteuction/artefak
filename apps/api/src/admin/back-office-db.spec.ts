@@ -29,7 +29,7 @@ describeWithDb('Admin area on MariaDB', () => {
     if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
     await cleanup();
     office = new BackOfficeService(db); clients = new ApiClientsService(db); artmetro = new ArtmetroAdminService(db);
-    users = new AdminService(db, {} as any); ops = new OpsService(db);
+    users = new AdminService(db); ops = new OpsService(db);
     const user = async (key: string, role: string) =>
       Number((await db.user.create({ data: { name: key, email: `${P}-${key}@test.invalid`, password: 'x', role } as any })).id);
     admin = { id: await user('admin', 'admin'), role: 'admin' };

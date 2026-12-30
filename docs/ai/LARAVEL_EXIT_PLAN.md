@@ -124,11 +124,13 @@ Only admins can open Filament, and only admins can open the new pages. Search, f
 | ArtworkResource | `/admin/artworks` | Look only, as in Filament |
 | UserResource | `/admin/users` | Change a role (Filament only shows it). Written to the audit log |
 | ConsignmentResource | `/admin/consignments` | Approve a draft |
-| AuctionResource | `/admin/auctions` | Look only, as in Filament |
+| AuctionResource | `/admin/auctions` | Create, fill, announce, start and close an auction. Filament only shows the list |
 | DisputeResource | `/admin/disputes` | Take over, resolve or dismiss with a text |
 | ReconciliationMismatchResource | `/admin/mismatches` | Investigate, resolve with a reason, suppress |
 | TransferOutboxResource | `/admin/transfers` | Try a failed transfer again |
 | ArtworkEvidenceResource | `/admin/evidence` | Verify or reject once. Verified evidence can be shown to everybody and hidden again. Written to the audit log |
+
+Pages without a counterpart in Filament: `/admin/lots` (the next step of a submitted lot) and `/admin/rules` (the rules of auctions).
 
 Filament has the address `/admin` too. If both should be open on one domain for a while, one of them must move (`->path('admin')` in `AdminPanelProvider`).
 
