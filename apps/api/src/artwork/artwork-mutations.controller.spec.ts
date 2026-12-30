@@ -19,6 +19,7 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { Injectable } from '@nestjs/common';
 import { ArtworkController } from './artwork.controller';
 import { ArtworkService } from './artwork.service';
+import { ArtworkImageService } from './artwork-image.service';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 
 const JWT_SECRET = 'test-artwork-mutations-secret';
@@ -61,7 +62,8 @@ describe('Phase 0.3S — Artwork mutations controller', () => {
     const module: TestingModule = await Test.createTestingModule({
       imports: [PassportModule, JwtModule.register({ secret: JWT_SECRET })],
       controllers: [ArtworkController],
-      providers: [{ provide: ArtworkService, useValue: mockService }, TestJwtStrategy],
+      providers: [{ provide: ArtworkService, useValue: mockService },
+{ provide: ArtworkImageService, useValue: {} }, TestJwtStrategy],
     }).compile();
 
     app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());

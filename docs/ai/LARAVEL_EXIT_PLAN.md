@@ -113,8 +113,8 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 | Stripe Refunds | ProcessRefund + DispatchStripeReversal | `RefundService` + `dispatch-transfer-reversals` cron (2026-11-11) | IMPLEMENTED, unit-tested only |
 | Stripe Checkout Sessions | SellNowCheckoutController, LibraryController | `createCheckoutSession` | IMPLEMENTED, E2E not run |
 | WebSocket/Realtime | laravel/reverb | Socket.io `BidGateway` | IMPLEMENTED, frontend parity unverified |
-| File Storage (S3) | AWS SDK via Laravel Storage | Presign + quarantine→approve; stub fallback in dev | IMPLEMENTED, real-bucket run pending |
-| Image Processing | intervention/image + GenerateArtworkDerivativesJob | None (no image dependency) | MISSING |
+| File Storage (S3) | AWS SDK via Laravel Storage | Signed uploads and downloads for images and book files | IMPLEMENTED, real-bucket run pending |
+| Image Processing | intervention/image + GenerateArtworkDerivativesJob | `sharp`, in the request that confirms an upload | IMPLEMENTED, real-bucket run pending |
 | Full-text Search | laravel/scout + Meilisearch | `MeilisearchService` | IMPLEMENTED, relevance parity unverified |
 | Queue Workers | Laravel Horizon / artisan queue:listen | DB outbox + lease claims + cron (no BullMQ) | PARTIAL — design decision pending |
 | Scheduled Tasks | app/Console/Kernel.php | 5 `@nestjs/schedule` crons | PARTIAL |
@@ -134,7 +134,7 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 | CloseAuctionItemJob | Closes auction items at scheduled end time | MISSING |
 | DispatchStripeTransfer | Sends payout to Stripe connected accounts | MISSING |
 | DispatchStripeReversal | Processes refund via Stripe | MISSING |
-| GenerateArtworkDerivativesJob | Generates image thumbnails/derivatives via S3 | MISSING |
+| GenerateArtworkDerivativesJob | Generates image thumbnails/derivatives via S3 | IMPLEMENTED (`ArtworkImageService`) |
 | HandleStripeWebhook | Routes incoming Stripe events | MISSING |
 
 ### CLI Commands

@@ -120,14 +120,14 @@ describe('ArtworkCreatePage — submit', () => {
         expect(payload.is_original).toBe(true);
     });
 
-    it('navigates to artwork detail page on success', async () => {
+    it('goes on to the page where the image is added', async () => {
         mockPost.mockResolvedValue({ data: { slug: 'new-work' } });
         render(<Wrapper><ArtworkCreatePage /></Wrapper>);
 
         fireEvent.change(screen.getByLabelText(/title/i), { target: { value: 'Test' } });
         fireEvent.click(screen.getByRole('button', { name: /save artwork/i }));
 
-        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/artworks/new-work'));
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/dashboard/artworks/new-work/edit'));
     });
 
     it('shows error message on API failure', async () => {

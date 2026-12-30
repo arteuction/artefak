@@ -35,7 +35,7 @@ PRs #1–#17 are itemised in Git history (phase 158 deploy infra, optimization f
 | Webhook handler | Handles `checkout.session.completed`, `payment_intent.succeeded`, `.amount_capturable_updated`, `.payment_failed`, `charge.refunded` |
 | Settlement / payout | `SettlementService.settle/preview` and payout list queries exist; cent-for-cent parity vs Laravel vectors **not demonstrated** |
 | Scheduler (`@nestjs/schedule`) | 6 crons: close-expired-lots, expire-bid-authorizations, dispatch-domain-events, dispatch-transfer-outbox, dispatch-transfer-reversals, recover-stale-claims. No BullMQ. No nightly reconciliation, governance health or ops alerts |
-| S3 | Presign upload/download implemented; falls back to `stub-s3.local` URLs when disabled. Image derivatives (no `sharp`) not implemented |
+| S3 | Signed uploads and downloads, checked images with public copies. Not run against a real bucket |
 | Search | Meilisearch service present (search/index/delete) |
 | Realtime | Socket.io `BidGateway` present |
 | Email | `nodemailer` service with 5 templates |

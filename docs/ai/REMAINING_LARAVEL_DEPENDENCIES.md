@@ -12,7 +12,6 @@ _The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, rea
 | Responsibility | Laravel implementation | Risk if missing |
 |---|---|---|
 | Stripe bid re-authorization flow | `BidReAuthorizationController` | Scheduler flags winners who must re-authorize, but no endpoint lets them do it |
-| Artwork image derivatives | `GenerateArtworkDerivativesJob`, `intervention/image` | No `sharp`/image dependency; only originals |
 | PDF generation | `barryvdh/laravel-dompdf` | Tax receipts, settlement statements |
 | Activity log | `spatie/laravel-activitylog` | No audit trail on model mutations |
 | Admin UI | Filament 4.0 (7 resources) | **No decision made** — hard blocker for retirement |
@@ -40,7 +39,7 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Settlement | `settle`, `preview`, `SplitProfile` | Cent-for-cent parity vs Laravel vectors; three-ledger separation on a real DB |
 | Payout | `artistPayouts`, `galleryPayouts`, `pendingTransfers` real Prisma queries | Parity of totals vs Laravel |
 | Scheduler | 5 `@nestjs/schedule` crons (close lots, expire bid auth, dispatch domain events, dispatch transfer outbox, recover stale claims) | Behaviour under multi-instance + load; **no BullMQ** — design is DB outbox + cron, a deliberate difference from Laravel queues that needs an ADR |
-| S3 | Presign upload/download, quarantine → approve flow, MinIO-compatible | Real bucket run; falls back to `stub-s3.local` when disabled (production startup validation requires `AWS_*`, so this is dev-only by construction — see Section E.5) |
+| S3 | Signed uploads and downloads, checked images with public copies, book files | Real bucket run. Without its settings the API answers 503 and does not start in production |
 | Search | `MeilisearchService` | Index sync on write; relevance parity |
 | Realtime | `BidGateway` (Socket.io) | Reconnect/API-reconciliation per INVARIANT 14; Reverb protocol compatibility with the existing frontend |
 | Email | `EmailService` with 5 templates | Triggers wired (outbid, payment); deliverability |
@@ -63,7 +62,6 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Stripe refund/reversal real-DB + Stripe test-mode verification, plus `payout.*` webhook handler | 3–5 | Refund/reversal ported 2026-11-11 (unit-tested only); payout events absent |
 | **Stripe bid re-authorization** | 3–5 | Absent |
 | S3 artwork presign/confirm vs real bucket | 1–2 | Exists |
-| **Image derivatives (Sharp)** | 5–8 | Absent |
 | S3 book upload/complete vs real bucket | 1–2 | Exists |
 | Retry/DLQ/monitoring design for cron + outbox (or adopt BullMQ) | 3–8 | Decision needed |
 | Lot-closing / bid-expiry load verification | 2–3 | Exists |
@@ -317,7 +315,7 @@ Not done yet:
 
 - **A bid** still ends with an error, because the page does not collect a card.
 - **A forgotten password cannot be changed**, as in Laravel. Neither application has a reset.
-- **Nothing was uploaded.** The upload is tested with a fake bucket.
+- **Nothing was uploaded to a real bucket.** See "Images" below.
 - **The website is not deployed anywhere.** `deploy/Caddyfile` serves neither this build nor the NestJS routes `/api/v1` and `/socket.io`.
 
 ### Accounts
@@ -330,3 +328,15 @@ Two routes in NestJS did not do what they said:
 - Sign-in was meant to allow 10 attempts per minute, but the setting had no effect and only the general limit of 120 applied. The limits of Laravel now apply: 10 for sign-in, registration and checkout, 30 for bids and scans, 60 for visits.
 
 `TRUST_PROXY` names the proxies that may report the address of a visitor. The default is a proxy on the same machine. With a proxy elsewhere it must be set, or all visitors share one limit.
+
+### Images
+
+An uploaded image is now checked and shown without manual work. The API opens the file when the browser reports it, stores the original under its own name, and makes the same three WebP copies as Laravel. The rules, the settings of the bucket and what is not verified are in `S3_SECURITY_VALIDATION.md`.
+
+Differences from Laravel:
+
+- The file is opened before the artwork shows it, and the artist learns at once why a file was refused. The artwork keeps its old image until then.
+- The copies are made in the same request and not in a queue. One picture is processed at a time.
+- A small picture is not enlarged, and a photo that was taken sideways stands upright.
+- The staff route that accepted any key as an approved image is gone. So is the event that a scheduled job marked as done without making copies.
+- `GET /artworks/{artwork}/images/url` gives the original only to the artist and the staff. It was public.

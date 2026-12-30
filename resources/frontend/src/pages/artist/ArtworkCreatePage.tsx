@@ -41,7 +41,7 @@ export default function ArtworkCreatePage() {
             return res.data;
         },
         onSuccess: (artwork) => {
-            navigate(`/artworks/${artwork.slug}`);
+            navigate(`/dashboard/artworks/${artwork.slug}/edit`); // the image is added there
         },
     });
 

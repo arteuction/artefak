@@ -124,7 +124,7 @@ export class LibraryService {
     });
     if (!file) throw new NotFoundException('No published full-text file available for this book yet.');
 
-    const url = this.s3.enabled ? await this.s3.presignDownload(file.path, 300) : this.s3.stubDownloadUrl(file.path);
+    const url = await this.s3.presignDownload(file.path, 300);
     return { url, expires_in: 300, filename: file.filename };
   }
 
