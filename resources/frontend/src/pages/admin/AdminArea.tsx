@@ -25,7 +25,7 @@ const PAGES = [
     ['mismatches', 'Mismatches', MismatchesPage],
     ['transfers', 'Transfers', TransfersPage],
     ['payouts', 'Payouts', PayoutsPage],
-    ['audit', 'Audit log', AuditPage],
+    ['audit', 'Audit log', AuditPage, '?group=changes'], // without the sign-ins of all users
 ] as const;
 
 /** Every page under /admin. The server checks the role again on every request. */
@@ -40,8 +40,8 @@ export default function AdminArea() {
     return (
         <>
             <nav aria-label="Administration" className="mb-8 flex flex-wrap gap-x-5 gap-y-2 border-b border-[var(--color-border)] pb-3 text-sm">
-                {PAGES.map(([path, name]) => (
-                    <NavLink key={path} to={`/admin/${path}`}
+                {PAGES.map(([path, name, , filter = '']) => (
+                    <NavLink key={path} to={`/admin/${path}${filter}`}
                         className={({ isActive }) => (isActive ? 'font-medium' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text)]')}>
                         {name}
                     </NavLink>

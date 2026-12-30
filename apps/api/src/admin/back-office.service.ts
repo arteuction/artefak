@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { day, flag, oneOf, optionalText, text, whole } from '../common/input';
-import { filters, paged } from '../common/paged';
+import { filterOf, filters, paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { compareWithStripe } from '../settlement/compare-with-stripe';
 import { recordAudit } from './audit';
@@ -10,6 +10,9 @@ const newest = [{ created_at: 'desc' }, { id: 'desc' }];
 const TIE_POLICIES     = ['first_wins', 'last_wins', 'admin_decides'] as const;
 const MAX_BID_POLICIES = ['disabled', 'enabled', 'required'] as const;
 
+/** What AuthController writes for everybody who has an account. */
+const SIGN_INS = ['register', 'login', 'logout', 'password_reset'];
+
 /** Audit log, rulesets, split profiles, reconciliation, payouts, evidence and domain events for staff. */
 @Injectable()
 export class BackOfficeService {
@@ -17,8 +20,11 @@ export class BackOfficeService {
 
   // ── Audit log ──────────────────────────────────────────────────────────────
 
+  /** The table also holds the sign-ins of all users. `group` leaves them out, or shows only them. */
   async auditLog(query: Query) {
     const where: Query = filters(query, 'subject_type', 'action');
+    const { group } = filterOf(query, 'group', ['changes', 'sign_ins']);
+    if (group) where['AND'] = [{ action: group === 'changes' ? { notIn: SIGN_INS } : { in: SIGN_INS } }];
     for (const field of ['subject_id', 'actor_id']) if (query[field]) where[field] = id(query[field], field);
     const page = await paged(this.prisma.admin_audit_log, { where, orderBy: newest, include: ACTOR }, query);
     return { ...page, data: page.data.map(withPayload) };

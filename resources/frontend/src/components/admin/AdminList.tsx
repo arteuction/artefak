@@ -103,7 +103,7 @@ export default function AdminList<T extends { id: number }, Extra = unknown>({ t
             {isError && <p role="alert" className="mb-4 text-sm text-red-600">{errorMessage(error, data ? 'The list could not be read again, so it may be out of date.' : 'The list could not be loaded. Please try again.')}</p>}
             {data && (
                 <>
-                    {above?.(data)}
+                    {!isPlaceholderData && above?.(data)}
                     <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-border)]" aria-busy={isPlaceholderData}>
                         <table className={`w-full text-left text-sm ${isPlaceholderData ? 'opacity-50' : ''}`}>
                             <thead className="border-b border-[var(--color-border)] text-xs text-[var(--color-text-muted)]">

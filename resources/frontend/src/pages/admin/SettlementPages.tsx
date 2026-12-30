@@ -8,7 +8,7 @@ import When from '@/components/admin/When';
 import { Button, Spinner } from '@/components/ui';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
-import { price, time, words } from '@/lib/format';
+import { day, price, time, words } from '@/lib/format';
 
 const LINK = 'underline underline-offset-2';
 const Amount = ({ cents, currency }: { cents: number; currency: string }) => <span className="whitespace-nowrap tabular-nums">{price(cents, currency)}</span>;
@@ -17,17 +17,19 @@ const percent = (bps: number) => `${bps / 100}%`;
 type Settlement = {
     id: number; stripe_payment_intent_id: string; auction_id: number | null; book_purchase_id: number | null; gross_cents: number; currency: string; status: string;
     profile_key: string; artist_bps: number; fund_bps: number; ops_bps: number; artist_cents: number; fund_cents: number; ops_cents: number; created_at: string | null;
+    offer: { id: number; artwork: { title: string; slug: string } } | null;
 };
-type Line = { id: number; recipient_type: string; name: string | null; amount_cents: number; currency: string; status: string; stripe_transfer_id: string | null };
+type Line = { id: number; recipient_type: string; name: string | null; amount_cents: number; refunded_cents: number; currency: string; status: string; stripe_transfer_id: string | null };
 type Refund = {
     id: number; settlement_id: number; stripe_refund_id: string; amount_cents: number; currency: string; is_partial: boolean;
-    refund_status: string; reconciliation_status: string; reason: string | null; created_at: string | null;
+    refund_status: string; take_back: 'pending' | 'completed' | 'failed' | null; reason: string | null; created_at: string | null;
 };
 
-/** What was sold. Older settlements know neither. */
+/** What was sold. Old settlements may not know it. */
 function sale(row: Settlement): ReactNode {
     if (row.auction_id) return <Link to={`/admin/auctions/${row.auction_id}`} className={LINK}>Auction {row.auction_id}</Link>;
-    return row.book_purchase_id ? `Book, purchase ${row.book_purchase_id}` : null;
+    if (row.offer) return <Link to={`/artworks/${row.offer.artwork.slug}`} className={LINK}>{row.offer.artwork.title}</Link>;
+    return row.book_purchase_id ? `Book, purchase ${row.book_purchase_id}` : 'Not known';
 }
 
 /** The PDF needs the sign-in, so a plain link cannot open it. */
@@ -59,7 +61,7 @@ function Details({ row }: { row: Settlement }) {
         <div className="space-y-4">
             <Facts items={{
                 'Payment in Stripe': row.stripe_payment_intent_id, Profile: row.profile_key,
-                Artist: share(row.artist_cents, row.artist_bps), Fund: share(row.fund_cents, row.fund_bps), Operations: share(row.ops_cents, row.ops_bps),
+                [row.book_purchase_id ? 'Author' : 'Artist']: share(row.artist_cents, row.artist_bps), Fund: share(row.fund_cents, row.fund_bps), Operations: share(row.ops_cents, row.ops_bps),
             }} />
             {isError && <p role="alert" className="text-sm text-red-600">{errorMessage(error, 'The shares could not be loaded. Please try again.')}</p>}
             {!data && !isError && <Spinner />}
@@ -68,6 +70,7 @@ function Details({ row }: { row: Settlement }) {
                     {data.settlement_lines.map((line) => (
                         <li key={line.id} className="flex flex-wrap items-center gap-2">
                             <span>{words(line.recipient_type)}{line.name && `: ${line.name}`}</span><Amount cents={line.amount_cents} currency={line.currency} /><Status value={line.status} />
+                            {line.refunded_cents > 0 && <span>refunded <Amount cents={line.refunded_cents} currency={line.currency} />, left <Amount cents={line.amount_cents - line.refunded_cents} currency={line.currency} /></span>}
                         </li>
                     ))}
                 </ul>
@@ -106,17 +109,22 @@ export function RefundsPage() {
         <AdminList<Refund> title="Refunds" url="/admin/refunds"
             filters={[
                 { param: 'refund_status', label: 'In Stripe', values: ['pending', 'succeeded', 'failed', 'canceled'] },
-                { param: 'reconciliation_status', label: 'Money of the artists', values: ['not_required', 'pending', 'completed', 'manual_intervention'] },
+                { param: 'take_back', label: 'Back from the recipients', values: ['pending', 'completed', 'failed'] },
             ]}
             only={{ settlement_id: 'Settlement' }}
             columns={[
                 { head: 'Settlement', cell: (row) => <Link to={`/admin/ledger?settlement_id=${row.settlement_id}`} className={LINK}>{row.settlement_id}</Link> },
                 { head: 'Amount', cell: (row) => <Amount cents={row.amount_cents} currency={row.currency} /> },
                 { head: 'In Stripe', cell: (row) => <Status value={row.refund_status} /> },
-                { head: 'Money of the artists', cell: (row) => <Status value={row.reconciliation_status} /> },
+                { head: 'Back from the recipients', cell: (row) => row.take_back && <Status value={row.take_back} /> },
                 { head: 'Created', cell: (row) => <When at={row.created_at} /> },
             ]}
-            details={(row) => <Facts items={{ 'Refund in Stripe': row.stripe_refund_id, Kind: row.is_partial ? 'A part of the payment' : 'The whole payment', Reason: row.reason && words(row.reason) }} />} />
+            details={(row) => (
+                <>
+                    <Facts items={{ 'Refund in Stripe': row.stripe_refund_id, Kind: row.is_partial ? 'A part of the payment' : 'The whole payment', Reason: row.reason && words(row.reason) }} />
+                    {row.take_back === 'failed' && <p className="mt-3 text-sm">A share that was paid out could not be taken back. <Link to="/admin/operations" className={LINK}>Try it again under Operations</Link>.</p>}
+                </>
+            )} />
     );
 }
 
@@ -129,13 +137,16 @@ export function LedgerPage() {
             filters={[{ param: 'type', label: 'Type', values: ['credit', 'debit'] }]}
             only={{ settlement_id: 'Settlement' }}
             above={({ balances }) => (
-                <ul aria-label="Balance" className="mb-4 space-y-1 text-sm">
-                    {balances.map((row) => (
-                        <li key={row.currency}>
-                            In <Amount cents={row.credit_cents} currency={row.currency} />, out <Amount cents={row.debit_cents} currency={row.currency} />, balance <strong><Amount cents={row.balance_cents} currency={row.currency} /></strong>
-                        </li>
-                    ))}
-                </ul>
+                <div className="mb-4 space-y-1 text-sm">
+                    <ul aria-label="Sums">
+                        {balances.map((row) => (
+                            <li key={row.currency}>
+                                Shares of sales <Amount cents={row.credit_cents} currency={row.currency} />, refunded <Amount cents={row.debit_cents} currency={row.currency} />, after refunds <strong><Amount cents={row.balance_cents} currency={row.currency} /></strong>
+                            </li>
+                        ))}
+                    </ul>
+                    <p className="text-[var(--color-text-muted)]">What was paid out to the recipients is not in the ledger, so this is not the money that is still here.</p>
+                </div>
             )}
             columns={[
                 { head: 'Number', cell: (row) => row.id },
@@ -163,7 +174,7 @@ export function PayoutsPage() {
                 { head: 'Account in Stripe', cell: (row) => <span className="whitespace-nowrap">{row.stripe_account_id}</span> },
                 { head: 'Amount', cell: (row) => <Amount cents={row.amount_cents} currency={row.currency} /> },
                 { head: 'Status', cell: (row) => <Status value={row.status} /> },
-                { head: 'Arrives', cell: (row) => <When at={row.arrival_date} /> },
+                { head: 'Arrives', cell: (row) => row.arrival_date && <span className="whitespace-nowrap">{day(row.arrival_date)}</span> },
             ]}
             details={(row) => <Facts items={{ 'Payout in Stripe': row.stripe_payout_id, Problem: row.failure_message ?? row.failure_code, Noted: row.created_at && time(row.created_at) }} />} />
     );
@@ -173,8 +184,9 @@ type Log = { id: number; action: string; subject_type: string; subject_id: numbe
 
 export function AuditPage() {
     return (
-        <AdminList<Log> title="What administrators did" url="/admin/audit-log"
-            only={{ actor_id: 'Administrator', action: 'Action' }}
+        <AdminList<Log> title="Audit log" url="/admin/audit-log"
+            filters={[{ param: 'group', label: 'Show', values: ['changes', 'sign_ins'] }]}
+            only={{ actor_id: 'Person', action: 'Action' }}
             columns={[
                 { head: 'When', cell: (row) => <When at={row.created_at} /> },
                 { head: 'Who', cell: (row) => row.users && <Link to={`/admin/audit?actor_id=${row.users.id}`} className={LINK}>{row.users.name}</Link> },
