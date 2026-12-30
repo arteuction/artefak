@@ -98,6 +98,7 @@ describe('Phase 0.3V — SellNowService', () => {
     expect(mockStripe.createCheckoutSession).toHaveBeenCalledWith(
       expect.objectContaining({
         clientReferenceId: 'sell_now_offer_1', metadata: { sell_now_offer_id: '1' },
+        idempotencyKey: 'sell_now_offer_1_after_none', // two clicks at once open one session
         successUrl: expect.stringMatching(/\/offers\?payment=success$/), cancelUrl: expect.stringMatching(/\/offers\?payment=cancelled$/),
       })
     );
