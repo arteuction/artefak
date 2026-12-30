@@ -3,6 +3,7 @@ import { useSearchParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
+import { isStatus } from '@/lib/session';
 import { useAuth } from '@/context/AuthContext';
 import { Spinner } from '@/components/ui';
 
@@ -32,7 +33,9 @@ export default function VerifyEmailPage() {
                 <p role="status">Thank you. Your address is confirmed.</p>
             ) : !token || isError ? (
                 <p role="alert" className="text-red-600">
-                    {errorMessage(error, 'This link does not work.')} You can ask for a new one when you are signed in.
+                    {!token || isStatus(error, 400)
+                        ? `${errorMessage(error, 'This link does not work.')} You can ask for a new one when you are signed in.`
+                        : 'The address could not be confirmed right now. Please reload the page in a moment.'}
                 </p>
             ) : (
                 <Spinner size="lg" />

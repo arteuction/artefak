@@ -78,6 +78,11 @@ describe('Phase 0.3V — AuthController', () => {
     expect(mockAuthService.register).not.toHaveBeenCalled();
   });
 
+  it.each(['1,ana@test.com', 'ana@test.com,x.y', '(3)ana@test.com', 'a;ana@test.com', 'group:ana@test.com', 'ana@[test.com', 'a\\b@test.com'])(
+    'AC2c: register — %s is not one plain address', async (email) => {
+      await expect(ctrl.register({ name: 'X', email, password: 'password123' }, makeRes() as any, makeReq() as any)).rejects.toThrow('must be an e-mail address');
+    });
+
   it('AC4b: login — an object instead of an address never reaches the database', async () => {
     await expect(ctrl.login({ email: { contains: '@' } as any, password: 'x' }, makeRes() as any, makeReq() as any)).rejects.toThrow(BadRequestException);
     expect(mockAuthService.validateCredentials).not.toHaveBeenCalled();

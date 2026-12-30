@@ -69,6 +69,13 @@ describe('VerifyEmailPage', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent('Invalid or expired verification link');
     });
 
+    it('does not blame the link when the server is away', async () => {
+        post.mockRejectedValue(refused(502, ''));
+        show(<VerifyEmailPage />, { url: '/verify-email?token=good' });
+        expect(await screen.findByRole('alert')).toHaveTextContent('could not be confirmed right now');
+        expect(screen.getByRole('alert')).not.toHaveTextContent('ask for a new one');
+    });
+
     it('asks nothing without a code', () => {
         show(<VerifyEmailPage />, { url: '/verify-email' });
         expect(screen.getByRole('alert')).toBeInTheDocument();
@@ -84,6 +91,13 @@ describe('the reminder', () => {
         expect(await screen.findByText('E-mail cannot be sent right now.')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: /send a new link/i }));
         expect(await screen.findByText(/we sent a new link to ana@test.com/i)).toBeInTheDocument();
+    });
+
+    it('reads the user again when the address was confirmed in another tab', async () => {
+        post.mockRejectedValueOnce(refused(400, 'Email already verified'));
+        show(<Layout />, { user: ana(null) });
+        fireEvent.click(screen.getByRole('button', { name: /send a new link/i }));
+        await waitFor(() => expect(refresh).toHaveBeenCalled());
     });
 
     it('is not shown once the address is confirmed', () => {

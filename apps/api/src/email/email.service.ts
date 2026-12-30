@@ -85,13 +85,14 @@ export class EmailService {
     });
   }
 
-  async sendEmailVerification(to: string, name: string, token: string): Promise<void> {
+  /** Anybody can register with the address of somebody else, so the message carries no text of theirs, also not the name. */
+  async sendEmailVerification(to: string, token: string): Promise<void> {
     const link = `${appUrl()}/verify-email?token=${token}`;
     await this.send({
       to,
       subject: 'Confirm your ARTeuCtion e-mail address',
-      html: `<p>Hello ${escapeHtml(name)},</p><p>Please confirm that this address is yours:</p><p><a href="${link}">Confirm the address</a></p><p>The link works for 24 hours. If you have no ARTeuCtion account, ignore this message.</p>`,
-      text: `Hello ${name},\n\nPlease confirm that this address is yours: ${link}\n\nThe link works for 24 hours. If you have no ARTeuCtion account, ignore this message.`,
+      html: `<p>Hello,</p><p>Please confirm that this address is yours:</p><p><a href="${link}">Confirm the address</a></p><p>The link works for 24 hours. If you have no ARTeuCtion account, ignore this message.</p>`,
+      text: `Hello,\n\nPlease confirm that this address is yours: ${link}\n\nThe link works for 24 hours. If you have no ARTeuCtion account, ignore this message.`,
     });
   }
 }
