@@ -17,6 +17,7 @@ import { jest } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PrismaService } from '../prisma.service';
+import { passwordMark } from '../auth/password-mark';
 import { BidGateway, BidPlacedEvent, LotClosedEvent } from './bid.gateway';
 
 describe('Phase 0.3U — BidGateway', () => {
@@ -41,7 +42,7 @@ describe('Phase 0.3U — BidGateway', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockTo.mockReturnValue({ emit: mockEmit });
-    findUser.mockResolvedValue({ email: 'a@test.invalid', role: 'buyer' });
+    findUser.mockResolvedValue({ email: 'a@test.invalid', role: 'buyer', password: 'hash' });
   });
 
   it('BG1: emitBidPlaced — sends bid:placed to lot room', () => {
@@ -125,7 +126,7 @@ describe('Phase 0.3U — BidGateway', () => {
     // handleSubscribeUser takes no @MessageBody — cross-user subscription is impossible by design.
     const secret = 'test-secret';
     process.env.JWT_SECRET = secret;
-    const token = jwt.sign({ sub: 10 }, secret, { expiresIn: '1h' });
+    const token = jwt.sign({ sub: 10, pwd: passwordMark('hash') }, secret, { expiresIn: '1h' });
 
     const mockJoin = jest.fn() as any;
     const mockClientEmit = jest.fn() as any;
@@ -185,10 +186,14 @@ describe('Phase 0.3U — BidGateway', () => {
     afterAll(() => { delete process.env.JWT_SECRET; });
     const connected = () => ({
       id: 's', join: jest.fn() as any, emit: jest.fn() as any, data: { authenticated: true, userId: 10 },
-      handshake: { auth: { token: jwt.sign({ sub: 10 }, secret, { expiresIn: '1h' }) }, headers: {} },
+      handshake: { auth: { token: jwt.sign({ sub: 10, pwd: passwordMark('hash') }, secret, { expiresIn: '1h' }) }, headers: {} },
     });
 
-    it.each([null, { email: 'deleted-10@erased.invalid', role: 'admin' }])('BG8: no account (%j)', async (user) => {
+    it.each([
+      null,
+      { email: 'deleted-10@erased.invalid', role: 'admin', password: 'hash' },
+      { email: 'a@test.invalid', role: 'admin', password: 'newer hash' },
+    ])('BG8: no account, or a token of an older password (%j)', async (user) => {
       findUser.mockResolvedValue(user);
       const client = connected();
       await gateway.handleSubscribeUser(client as any);
@@ -198,7 +203,7 @@ describe('Phase 0.3U — BidGateway', () => {
     });
 
     it.each([['buyer', false], ['curator', false], ['artist', false], ['operator', true], ['admin', true]])('BG9: %s → %s', async (role, allowed) => {
-      findUser.mockResolvedValue({ email: 'a@test.invalid', role });
+      findUser.mockResolvedValue({ email: 'a@test.invalid', role, password: 'hash' });
       const client = connected();
       await gateway.handleSubscribeAdmin(client as any);
       expect(client.join.mock.calls).toEqual(allowed ? [['admin']] : []);
@@ -218,5 +223,12 @@ describe('Phase 0.3U — BidGateway', () => {
     gateway.emitAdminAlert(alert);
     expect(mockTo.mock.calls).toEqual([['admin']]);
     expect(mockEmit).toHaveBeenCalledWith('admin:alert', alert);
+  });
+
+  it('BG11: disconnectUser — ends the connections of that account only', async () => {
+    const clients = [10, 11, null, 10].map((userId) => ({ data: { userId }, disconnect: jest.fn() }));
+    (gateway as any).server = { fetchSockets: async () => clients };
+    try { await gateway.disconnectUser(10); } finally { (gateway as any).server = mockServer; }
+    expect(clients.map(({ disconnect }) => disconnect.mock.calls)).toEqual([[[true]], [], [], [[true]]]);
   });
 });

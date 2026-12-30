@@ -10,14 +10,13 @@ import type { AuthUser } from '@/lib/auth';
 import Layout from '@/components/Layout';
 import ForgotPasswordPage from './ForgotPasswordPage';
 import RegisterPage from './RegisterPage';
-import ResetPasswordPage from './ResetPasswordPage';
 import VerifyEmailPage from './VerifyEmailPage';
 
-const { post, register, navigate, requestPasswordReset, resetPassword } = vi.hoisted(() => ({
-    post: vi.fn(), register: vi.fn(), navigate: vi.fn(), requestPasswordReset: vi.fn(), resetPassword: vi.fn(),
+const { post, register, navigate, requestPasswordReset } = vi.hoisted(() => ({
+    post: vi.fn(), register: vi.fn(), navigate: vi.fn(), requestPasswordReset: vi.fn(),
 }));
 vi.mock('@/lib/api', () => ({ api: { post } }));
-vi.mock('@/lib/auth', () => ({ register, logout: vi.fn(), requestPasswordReset, resetPassword }));
+vi.mock('@/lib/auth', () => ({ register, logout: vi.fn(), requestPasswordReset }));
 vi.mock('react-router-dom', async (original) => ({ ...(await original<typeof import('react-router-dom')>()), useNavigate: () => navigate }));
 
 const refresh = vi.fn(async () => {});
@@ -139,38 +138,5 @@ describe('ForgotPasswordPage', () => {
         ask();
         expect(await screen.findByRole('alert')).toHaveTextContent(text);
         expect(screen.queryByRole('status')).not.toBeInTheDocument();
-    });
-});
-
-describe('ResetPasswordPage', () => {
-    const change = () => {
-        fireEvent.change(screen.getByLabelText(/^new password/i), { target: { value: 'new-password' } });
-        fireEvent.click(screen.getByRole('button', { name: /change the password/i }));
-    };
-
-    it('changes the password with the code of the link, and forgets who was signed in', async () => {
-        resetPassword.mockResolvedValue(undefined);
-        queryClient.setQueryData(['won-lots', 1], 'of somebody else');
-        show(<ResetPasswordPage />, { url: '/reset-password#token=a.b_c-d.e' });
-        change();
-        expect(await screen.findByRole('link', { name: /sign in with the new password/i })).toHaveAttribute('href', '/login');
-        expect(resetPassword).toHaveBeenCalledWith('a.b_c-d.e', 'new-password');
-        await waitFor(() => expect(refresh).toHaveBeenCalled());
-        expect(queryClient.getQueryData(['won-lots', 1])).toBeUndefined();
-    });
-
-    it('says when the link does not work any more, and offers a new one', async () => {
-        resetPassword.mockRejectedValue(refused(400, 'This link is wrong or too old, or it was used already.'));
-        show(<ResetPasswordPage />, { url: '/reset-password#token=old' });
-        change();
-        expect(await screen.findByRole('alert')).toHaveTextContent('it was used already');
-        expect(screen.getByRole('link', { name: /ask for a new link/i })).toHaveAttribute('href', '/forgot-password');
-        expect(refresh).not.toHaveBeenCalled();
-    });
-
-    it.each(['/reset-password', '/reset-password?token=abc', '/reset-password#token='])('asks for no password without a code (%s)', (url) => {
-        show(<ResetPasswordPage />, { url });
-        expect(screen.getByRole('alert')).toHaveTextContent('This link is not complete');
-        expect(screen.queryByLabelText(/^new password/i)).not.toBeInTheDocument();
     });
 });

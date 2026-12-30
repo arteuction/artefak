@@ -10,7 +10,9 @@ import {
 } from '@nestjs/websockets';
 import { Logger } from '@nestjs/common';
 import { SkipThrottle } from '@nestjs/throttler';
+import type { JwtPayload } from '../auth/auth.types';
 import { isErased } from '../auth/erased-user';
+import { passwordMark } from '../auth/password-mark';
 import { PrismaService } from '../prisma.service';
 import jwt from 'jsonwebtoken';
 import type { Server, Socket } from 'socket.io';
@@ -177,7 +179,8 @@ export class BidGateway implements OnGatewayInit, OnGatewayConnection, OnGateway
 
   /**
    * The account behind a connection. Checked at subscribe time, not only at connect time: a
-   * long-lived connection may hold a token that has expired, or belong to an erased account.
+   * long-lived connection may hold a token that has expired or was issued for an older password, or belong
+   * to an erased account.
    */
   private async currentUser(client: Socket): Promise<{ id: number; role: string } | null> {
     const refuse = (code: string, message: string) => {
@@ -187,14 +190,20 @@ export class BidGateway implements OnGatewayInit, OnGatewayConnection, OnGateway
     };
     const id = client.data.userId as number | null | undefined;
     if (!client.data.authenticated || !id) return refuse('UNAUTHORIZED', 'Authentication required for private subscriptions');
+    let mark: string;
     try {
-      jwt.verify(tokenOf(client), process.env.JWT_SECRET ?? '');
+      mark = (jwt.verify(tokenOf(client), process.env.JWT_SECRET ?? '') as unknown as JwtPayload).pwd;
     } catch {
       return refuse('TOKEN_EXPIRED', 'Token has expired — re-authenticate to access private subscriptions');
     }
-    const user = await this.prisma.user.findUnique({ where: { id: BigInt(id) }, select: { email: true, role: true } });
-    if (!user || isErased(user.email)) return refuse('UNAUTHORIZED', 'Authentication required for private subscriptions');
+    const user = await this.prisma.user.findUnique({ where: { id: BigInt(id) }, select: { email: true, role: true, password: true } });
+    if (!user || isErased(user.email) || mark !== passwordMark(user.password)) return refuse('UNAUTHORIZED', 'Authentication required for private subscriptions');
     return { id, role: String(user.role) };
+  }
+
+  /** Ends the live connections of an account to this server. They can come back, but not to a private room with an old token. */
+  async disconnectUser(userId: number): Promise<void> {
+    for (const client of (await this.server?.fetchSockets()) ?? []) if (client.data.userId === userId) client.disconnect(true);
   }
 
   emitAdminAlert(event: AdminAlertEvent): void {

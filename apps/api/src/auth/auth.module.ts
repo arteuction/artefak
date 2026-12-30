@@ -9,9 +9,11 @@ import { JwtStrategy } from './jwt.strategy';
 import { JwtRefreshStrategy } from './jwt-refresh.strategy';
 import { RolesGuard } from './roles.guard';
 import { EmailService } from '../email/email.service';
+import { GatewayModule } from '../realtime/gateway.module';
 
 @Module({
   imports: [
+    GatewayModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.register({
       secret: process.env.JWT_SECRET ?? 'change-me-in-production',

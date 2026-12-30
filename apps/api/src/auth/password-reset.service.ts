@@ -1,10 +1,11 @@
 import { BadRequestException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import { JsonWebTokenError, JwtService } from '@nestjs/jwt';
 import { InjectThrottlerStorage, type ThrottlerStorage } from '@nestjs/throttler';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { EmailService } from '../email/email.service';
 import { PrismaService } from '../prisma.service';
-import { AuthService, hashPassword, retryOnDeadlock } from './auth.service';
+import { BidGateway } from '../realtime/bid.gateway';
+import { hashPassword, retryOnDeadlock } from './auth.service';
 import { isErased } from './erased-user';
 
 const HOUR = 60 * 60; // seconds. A link works this long
@@ -27,7 +28,7 @@ export class PasswordResetService {
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly email: EmailService,
-    private readonly auth: AuthService,
+    private readonly live: BidGateway,
     @InjectThrottlerStorage() private readonly hits: ThrottlerStorage,
   ) {}
 
@@ -37,8 +38,10 @@ export class PasswordResetService {
     const user = await this.account({ email });
     if (!user) return;
 
-    // Nobody can fill a mailbox. Whoever is stopped here already has a link that still works.
-    const { isBlocked } = await this.hits.increment(`password-reset:${user.id}`, HOUR * 1000, LINKS_PER_HOUR, 0, 'default');
+    // Nobody can fill a mailbox. Whoever is stopped here was sent five links that still work: a used one changes
+    // the key, and the count starts again. (Letters that the mail server refused count too.)
+    const links = createHash('sha256').update(linkSecret(user)).digest('hex');
+    const { isBlocked } = await this.hits.increment(`password-reset:${links}`, HOUR * 1000, LINKS_PER_HOUR, 0, 'default');
     if (isBlocked) return;
 
     const token = this.jwt.sign({ sub: Number(user.id) }, { secret: linkSecret(user), expiresIn: HOUR });
@@ -61,13 +64,17 @@ export class PasswordResetService {
       });
       if (count === 0) return false;
       await tx.user.updateMany({ where: { id: user.id, email_verified_at: null }, data: { email_verified_at: now } }); // the link was in this mailbox
-      await this.auth.revokeAllForUser(Number(user.id), tx);
+      // Deleted, not revoked: a revoked token that comes back means theft and would end the new sessions too.
+      await tx.refresh_tokens.deleteMany({ where: { user_id: user.id } });
       await tx.sessions.deleteMany({ where: { user_id: user.id } });
       await tx.personal_access_tokens.deleteMany({ where: { tokenable_type: 'App\\Models\\User', tokenable_id: user.id } });
       return true;
     }, { isolationLevel: 'ReadCommitted' }));
     if (!done) throw new BadRequestException('This link is wrong or too old, or it was used already.');
 
+    // Access tokens stop by themselves, because they carry a mark of the old password.
+    await this.live.disconnectUser(Number(user.id))
+      .catch((error: Error) => this.logger.warn(`Live connections of user ${user.id} were not ended: ${error.message}`));
     void this.email.sendPasswordChanged(user.email)
       .catch((error: Error) => this.logger.warn(`E-mail about the new password of user ${user.id} failed: ${error.message}`));
     return Number(user.id);
@@ -75,13 +82,14 @@ export class PasswordResetService {
 
   /** The account that a link was made for, or null when the link does not work. */
   private async owner(token: string): Promise<Account | null> {
-    const id: unknown = this.jwt.decode<{ sub?: unknown } | null>(token)?.sub;
-    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return null;
-    const user = await this.account({ id: BigInt(id) });
     try {
+      const id = this.jwt.decode<{ sub?: unknown } | null>(token)?.sub; // throws when only a part of the link is damaged
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return null;
+      const user = await this.account({ id: BigInt(id) });
       return user && this.jwt.verify(token, { secret: linkSecret(user) }) ? user : null;
-    } catch {
-      return null;
+    } catch (error) {
+      if (error instanceof SyntaxError || error instanceof JsonWebTokenError) return null;
+      throw error; // the database is away: the link may be good
     }
   }
 

@@ -5,7 +5,7 @@
  * AS2  validateCredentials — wrong password: throws UnauthorizedException
  * AS3  validateCredentials — correct credentials: returns AuthenticatedUser
  * AS4  register — email exists: throws ConflictException
- * AS5  register — new email: creates user and returns AuthenticatedUser
+ * AS5  register — new email: creates user and returns CheckedUser
  * AS6  rotateRefreshToken — token not found: throws UnauthorizedException
  * AS7  rotateRefreshToken — token revoked: throws ForbiddenException
  * AS8  rotateRefreshToken — token expired: throws UnauthorizedException
@@ -102,8 +102,9 @@ describe('Phase 0.3V — AuthService', () => {
     mockPrisma.user.findUnique.mockResolvedValueOnce(null);
     mockPrisma.user.create.mockResolvedValueOnce(STUB_USER);
     const result = await svc.register('Test', 'user@test.com', 'password123');
-    expect(result).toEqual({ id: 1, email: 'user@test.com', role: 'buyer', emailVerifiedAt: null });
-    expect(mockPrisma.user.create.mock.calls[0][0].data).toMatchObject({ role: 'buyer', email: 'user@test.com' });
+    const { data } = mockPrisma.user.create.mock.calls[0][0];
+    expect(result).toEqual({ id: 1, email: 'user@test.com', role: 'buyer', emailVerifiedAt: null, passwordHash: data.password });
+    expect(data).toMatchObject({ role: 'buyer', email: 'user@test.com', password: expect.stringMatching(/^\$2y\$12\$/) });
     expect(mockEmail.sendEmailVerification).toHaveBeenCalledWith('user@test.com', expect.any(String));
   });
 

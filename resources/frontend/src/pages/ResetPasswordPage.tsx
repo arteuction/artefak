@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { resetPassword } from '@/lib/auth';
 import { errorMessage } from '@/lib/errors';
@@ -13,9 +13,12 @@ const LINK = 'text-[var(--color-accent)] hover:underline';
 /** Opened from the link in the e-mail. The code is behind the `#`, so it never reaches the log of a server. */
 export default function ResetPasswordPage() {
     useDocTitle('New password');
-    const token = new URLSearchParams(useLocation().hash.slice(1)).get('token');
+    const { hash, state } = useLocation();
+    const navigate = useNavigate();
+    const token = new URLSearchParams(hash.slice(1)).get('token');
+    // Kept with the entry in the history, so it survives a reload and does not apply to the next link in this tab.
+    const done = (state as { done?: boolean } | null)?.done === true;
     const [password, setPassword] = useState('');
-    const [done, setDone] = useState(false);
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
     const { refresh } = useAuth();
@@ -28,7 +31,8 @@ export default function ResetPasswordPage() {
         setLoading(true);
         try {
             await resetPassword(token, password);
-            setDone(true);
+            navigate('/reset-password', { replace: true, state: { done: true } }); // the used code leaves the address
+            setPassword('');
             queryClient.clear(); // whoever was signed in here is signed out now
             await refresh();
         } catch (err) {

@@ -9,6 +9,7 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../prisma.service';
 import { AuthService } from './auth.service';
+import { JwtStrategy } from './jwt.strategy';
 import { PasswordResetService } from './password-reset.service';
 
 const describeWithDb = process.env.DATABASE_URL ? describe : describe.skip;
@@ -30,6 +31,7 @@ describeWithDb('Forgotten password on MariaDB', () => {
     if (!isBlocked) counts.set(key, (counts.get(key) ?? 0) + 1);
     return { isBlocked, totalHits: counts.get(key)!, timeToExpire: 0, timeToBlockExpire: 0 };
   }) };
+  const connections = { disconnectUser: jest.fn() as any };
   let n = 0;
 
   beforeAll(async () => {
@@ -39,7 +41,7 @@ describeWithDb('Forgotten password on MariaDB', () => {
     if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
     await cleanup();
     auth = new AuthService(db, jwt, mail as any);
-    passwords = new PasswordResetService(db, jwt, mail as any, auth, hits);
+    passwords = new PasswordResetService(db, jwt, mail as any, connections as any, hits);
     (passwords as any).logger = { warn: jest.fn() };
   }, 60_000);
 
@@ -47,6 +49,7 @@ describeWithDb('Forgotten password on MariaDB', () => {
     mail.enabled = true;
     mail.sendPasswordReset.mockReset().mockResolvedValue(undefined);
     mail.sendPasswordChanged.mockReset().mockResolvedValue(undefined);
+    connections.disconnectUser.mockReset().mockResolvedValue(undefined);
   });
   afterAll(async () => { await cleanup(); await db.$disconnect(); }, 60_000);
 
@@ -91,6 +94,26 @@ describeWithDb('Forgotten password on MariaDB', () => {
     expect(await live(ana.id)).toBe(1);
   });
 
+  it('ends what was open before, and lets the old devices do no harm to the new session', async () => {
+    const { id, email } = await person();
+    const strategy = new JwtStrategy(db);
+    const allowed = ({ accessToken }: { accessToken: string }) => strategy.validate(jwt.verify(accessToken) as any).then(() => true, () => false);
+    const laptop = await signIn(email, OLD);
+    const phone = await signIn(email, OLD);
+    const renewed = await auth.rotateRefreshToken(phone.refreshToken);
+    expect(await Promise.all([laptop, renewed].map(allowed))).toEqual([true, true]);
+
+    connections.disconnectUser.mockRejectedValue(new Error('no server')); // cannot undo the change
+    await passwords.reset(await linkFor(email), NEW);
+    expect(connections.disconnectUser.mock.calls).toEqual([[Number(id)]]);
+    expect(await Promise.all([laptop, renewed].map(allowed))).toEqual([false, false]);
+
+    const fresh = await signIn(email, NEW);
+    for (const { refreshToken } of [laptop, phone, renewed]) await expect(auth.rotateRefreshToken(refreshToken)).rejects.toMatchObject({ status: 401 });
+    expect(await live(id)).toBe(1);
+    expect(await Promise.all([fresh, await auth.rotateRefreshToken(fresh.refreshToken)].map(allowed))).toEqual([true, true]);
+  });
+
   it('two requests with one link at the same moment change the password once', async () => {
     const { email } = await person();
     const link = await linkFor(email);
@@ -110,14 +133,14 @@ describeWithDb('Forgotten password on MariaDB', () => {
   it('refuses every other link', async () => {
     const [ana, bob] = [await person(), await person()];
     const link = await linkFor(ana.email);
-    const [head, , signature] = link.split('.');
+    const [head, payload, signature] = link.split('.');
     const body = (claims: object) => Buffer.from(JSON.stringify(claims)).toString('base64url');
     const { exp } = jwt.decode(link) as { exp: number };
     expect(exp - Date.now() / 1000).toBeGreaterThan(3500);
     expect(exp - Date.now() / 1000).toBeLessThanOrEqual(3600);
 
     for (const bad of [
-      'x', 'a.b.c', `${head}.${body({ sub: Number(bob.id), exp })}.${signature}`, `${body({ alg: 'none' })}.${body({ sub: Number(ana.id), exp })}.`,
+      'x', 'a.b.c', `${head}.abc.${signature}`, `${head}.${payload.slice(1)}.${signature}`, link.slice(0, -5), `${head}.${body({ sub: Number(bob.id), exp })}.${signature}`, `${body({ alg: 'none' })}.${body({ sub: Number(ana.id), exp })}.`,
       (await signIn(ana.email, OLD)).accessToken, jwt.sign({ sub: '1 OR 1=1' }), jwt.sign({ sub: -1 }), jwt.sign({ sub: 999_999_999 }),
     ]) await expect(passwords.reset(bad, NEW)).rejects.toThrow(REFUSED);
     expect(() => jwt.verify(link)).toThrow(); // and a link is not an access token
@@ -154,7 +177,11 @@ describeWithDb('Forgotten password on MariaDB', () => {
     for (let i = 0; i < 7; i++) await passwords.sendLink(ana.email);
     await passwords.sendLink(bob.email);
     expect(mail.sendPasswordReset.mock.calls.map(([to]: [string]) => to)).toEqual([...Array(5).fill(ana.email), bob.email]);
-    expect(hits.increment).toHaveBeenLastCalledWith(`password-reset:${bob.id}`, 3_600_000, 5, 0, 'default');
+    expect(hits.increment).toHaveBeenLastCalledWith(expect.stringMatching(/^password-reset:[0-9a-f]{64}$/), 3_600_000, 5, 0, 'default');
     await passwords.reset(mail.sendPasswordReset.mock.calls[0][1], NEW); // the oldest of them still works
+
+    // The other four stopped with it, so the count starts again.
+    await passwords.reset(await linkFor(ana.email), 'third-password');
+    await signIn(ana.email, 'third-password');
   });
 });

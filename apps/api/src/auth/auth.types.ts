@@ -4,6 +4,8 @@ export interface JwtPayload {
   sub: number;
   email: string;
   role: UserRole;
+  /** `passwordMark` of the password at that moment */
+  pwd: string;
   /** Issued-at (seconds) */
   iat?: number;
   /** Expires-at (seconds) */
@@ -15,6 +17,11 @@ export interface AuthenticatedUser {
   email: string;
   role: UserRole;
   emailVerifiedAt: Date | null;
+}
+
+/** Who has just proved who they are. The hash goes only into the check of new tokens, never into an answer. */
+export interface CheckedUser extends AuthenticatedUser {
+  passwordHash: string;
 }
 
 export interface TokenPair {
