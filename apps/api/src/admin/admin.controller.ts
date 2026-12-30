@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Delete, Param, Body, Query, UseGuards, Header, HttpCode, ParseIntPipe, StreamableFile, DefaultValuePipe } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Param, Body, Query, UseGuards, Header, HttpCode, ParseIntPipe, StreamableFile } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -37,12 +37,7 @@ export class AdminController {
 
   @Get('settlements')
   @ApiOperation({ summary: 'List settlements' })
-  settlements(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.adminService.listSettlements(page, perPage);
-  }
+  settlements(@Query() query: Json) { return this.adminService.listSettlements(query); }
 
   @Get('settlements/:id')
   @ApiOperation({ summary: 'Get settlement' })
@@ -121,21 +116,11 @@ export class AdminController {
 
   @Get('ledger')
   @ApiOperation({ summary: 'List ledger entries' })
-  ledger(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.adminService.listLedger(page, perPage);
-  }
+  ledger(@Query() query: Json) { return this.adminService.listLedger(query); }
 
   @Get('refunds')
   @ApiOperation({ summary: 'List refunds' })
-  refunds(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.adminService.listRefunds(page, perPage);
-  }
+  refunds(@Query() query: Json) { return this.adminService.listRefunds(query); }
 
   // ── Split profiles ───────────────────────────────────────────────────────────
 
@@ -152,12 +137,7 @@ export class AdminController {
 
   @Get('settlement-lines')
   @ApiOperation({ summary: 'List settlement lines' })
-  settlementLines(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.adminService.listSettlementLines(page, perPage);
-  }
+  settlementLines(@Query() query: Json) { return this.adminService.listSettlementLines(query); }
 
   @Post('settlement-lines/:id/disburse')
   @HttpCode(200)

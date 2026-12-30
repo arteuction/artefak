@@ -59,7 +59,8 @@ describe('Phase 0.6 — AdminService', () => {
   });
 
   it('AS1: listSettlements — returns paged result', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
+    mockPrisma.settlements.findMany.mockResolvedValueOnce([]);
+    mockPrisma.settlements.count.mockResolvedValueOnce(0);
     const result = await svc.listSettlements();
     expect(result).toHaveProperty('data');
     expect(result.meta.total).toBe(0);
@@ -90,7 +91,9 @@ describe('Phase 0.6 — AdminService', () => {
   });
 
   it('AS8: listLedger — returns paged result', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
+    mockPrisma.ledger_entries.findMany.mockResolvedValueOnce([]);
+    mockPrisma.ledger_entries.count.mockResolvedValueOnce(0);
+    mockPrisma.$queryRaw.mockResolvedValueOnce([]);
     const result = await svc.listLedger();
     expect(result.data).toEqual([]);
   });
@@ -103,7 +106,8 @@ describe('Phase 0.6 — AdminService', () => {
   });
 
   it('AS17: listRefunds — returns paged result', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
+    mockPrisma.refunds.findMany.mockResolvedValueOnce([]);
+    mockPrisma.refunds.count.mockResolvedValueOnce(0);
     const result = await svc.listRefunds();
     expect(result.data).toEqual([]);
     expect(result.meta.total).toBe(0);
@@ -142,7 +146,8 @@ describe('Phase 0.6 — AdminService', () => {
   });
 
   it('AS28: listSettlementLines — returns paged result', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[{ id: BigInt(1), amount_cents: BigInt(4500) }], 1]);
+    mockPrisma.settlement_lines.findMany.mockResolvedValueOnce([{ id: 1n, amount_cents: 4500 }]);
+    mockPrisma.settlement_lines.count.mockResolvedValueOnce(1);
     const result = await svc.listSettlementLines();
     expect(result.data).toHaveLength(1);
     expect(result.meta.total).toBe(1);

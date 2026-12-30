@@ -6,6 +6,7 @@ import { AuctionPage, NewAuctionPage } from './AuctionPages';
 import { MismatchesPage, TransfersPage } from './MoneyPages';
 import OperationsPage from './OperationsPage';
 import RulesPage from './RulesPage';
+import { AuditPage, LedgerPage, PayoutsPage, RefundsPage, SettlementsPage } from './SettlementPages';
 import UsersPage from './UsersPage';
 
 const PAGES = [
@@ -18,8 +19,13 @@ const PAGES = [
     ['rules', 'Auction rules', RulesPage],
     ['consignments', 'Consignments', ConsignmentsPage],
     ['disputes', 'Disputes', DisputesPage],
+    ['settlements', 'Settlements', SettlementsPage],
+    ['ledger', 'Ledger', LedgerPage],
+    ['refunds', 'Refunds', RefundsPage],
     ['mismatches', 'Mismatches', MismatchesPage],
     ['transfers', 'Transfers', TransfersPage],
+    ['payouts', 'Payouts', PayoutsPage],
+    ['audit', 'Audit log', AuditPage],
 ] as const;
 
 /** Every page under /admin. The server checks the role again on every request. */

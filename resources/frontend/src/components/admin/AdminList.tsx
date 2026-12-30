@@ -10,7 +10,7 @@ import { LIVE } from './live';
 
 export interface Column<T> { head: string; cell: (row: T) => ReactNode }
 
-interface Props<T> {
+interface Props<T, Extra> {
     title: string;
     /** Next to the title, for example a link to a page that adds something. */
     beside?: ReactNode;
@@ -20,6 +20,10 @@ interface Props<T> {
     search?: string;
     /** The parameter, its name on the page and the values that it can have. */
     filters?: { param: string; label: string; values: readonly string[] }[];
+    /** Parameters that only a link sets, with their names. The page says that the list is limited, and can show everything again. */
+    only?: Record<string, string>;
+    /** Above the table, from the other fields of the answer. */
+    above?: (answer: Extra) => ReactNode;
     /** What a row shows when it is opened. */
     details?: (row: T) => ReactNode;
     /** The buttons of a row. They have a line of their own, so that a phone shows them without scrolling to the side. */
@@ -29,17 +33,17 @@ interface Props<T> {
 const FIELD = 'rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-1.5 text-sm';
 
 /** A list with search, filters and pages. They are in the address, so that Back, a reload and a link keep them. */
-export default function AdminList<T extends { id: number }>({ title, beside, url, columns, search, filters = [], details, actions }: Props<T>) {
+export default function AdminList<T extends { id: number }, Extra = unknown>({ title, beside, url, columns, search, filters = [], only = {}, above, details, actions }: Props<T, Extra>) {
     useDocTitle(title);
     const [address, setAddress] = useSearchParams();
     const [open, setOpen] = useState<number | null>(null);
-    const params = Object.fromEntries(['q', 'page', ...filters.map(({ param }) => param)].flatMap((name) => {
+    const params = Object.fromEntries(['q', 'page', ...filters.map(({ param }) => param), ...Object.keys(only)].flatMap((name) => {
         const value = address.get(name);
         return value ? [[name, value]] : [];
     }));
     const { data, error, isError, isLoading, isPlaceholderData } = useQuery({
         queryKey: ['admin', url, params],
-        queryFn: async () => (await api.get<PaginatedResponse<T>>(url, { params })).data,
+        queryFn: async () => (await api.get<PaginatedResponse<T> & Extra>(url, { params })).data,
         placeholderData: keepPreviousData,
         ...LIVE,
     });
@@ -87,11 +91,19 @@ export default function AdminList<T extends { id: number }>({ title, beside, url
                 </div>
             )}
 
+            {Object.entries(only).filter(([param]) => params[param]).map(([param, label]) => (
+                <p key={param} className="mb-4 flex items-center gap-3 text-sm">
+                    <span>Only {label.toLowerCase()} {words(params[param])}</span>
+                    <Button size="sm" variant="ghost" onClick={() => change(param, '')}>Show all</Button>
+                </p>
+            ))}
+
             {isLoading && <Spinner />}
             {/* An old list stays under the message, because somebody may be writing in it. */}
             {isError && <p role="alert" className="mb-4 text-sm text-red-600">{errorMessage(error, data ? 'The list could not be read again, so it may be out of date.' : 'The list could not be loaded. Please try again.')}</p>}
             {data && (
                 <>
+                    {above?.(data)}
                     <div className="overflow-x-auto rounded-[var(--radius-lg)] border border-[var(--color-border)]" aria-busy={isPlaceholderData}>
                         <table className={`w-full text-left text-sm ${isPlaceholderData ? 'opacity-50' : ''}`}>
                             <thead className="border-b border-[var(--color-border)] text-xs text-[var(--color-text-muted)]">

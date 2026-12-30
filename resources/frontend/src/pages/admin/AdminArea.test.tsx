@@ -32,7 +32,7 @@ const press = (name: string | RegExp) => fireEvent.click(screen.getByRole('butto
 /** The question or the text field that a button opened. */
 const form = (name: string) => within(screen.getByRole('form', { name }));
 
-beforeEach(() => { vi.resetAllMocks(); mockGet.mockResolvedValue(list([])); mockPost.mockResolvedValue({ data: {} }); mockPatch.mockResolvedValue({ data: {} }); });
+beforeEach(() => { vi.resetAllMocks(); mockGet.mockResolvedValue({ data: { ...list([]).data, balances: [] } }); mockPost.mockResolvedValue({ data: {} }); mockPatch.mockResolvedValue({ data: {} }); });
 
 describe('AdminArea', () => {
     it.each([['operator', 'Only administrators can open this page.'], ['buyer', 'Only administrators can open this page.'], [null, 'Sign in']] as const)('asks the server for nothing for %s', (role, text) => {
@@ -47,14 +47,14 @@ describe('AdminArea', () => {
         expect(await screen.findByRole('heading', { level: 1, name: 'Operations' })).toBeInTheDocument();
         expect(address()).toBe('/admin/operations');
         const links = within(screen.getByRole('navigation', { name: 'Administration' })).getAllByRole('link');
-        expect(links).toHaveLength(11);
+        expect(links).toHaveLength(16);
         for (const link of links.slice(1)) {
             fireEvent.click(link);
             expect(await screen.findByText(/Nothing found|None yet/)).toBeInTheDocument();
             expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
             expect(link).toHaveAttribute('aria-current', 'page');
         }
-        expect(new Set(mockGet.mock.calls.map(([url]) => url)).size).toBeGreaterThanOrEqual(14); // 4 of the operations and 10 lists
+        expect(new Set(mockGet.mock.calls.map(([url]) => url)).size).toBeGreaterThanOrEqual(19); // 4 of the operations and 15 lists
     });
 
     it('an unknown page is not found', () => {
