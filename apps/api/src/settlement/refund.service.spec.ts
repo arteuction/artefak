@@ -242,4 +242,11 @@ describe('RefundService', () => {
     expect(mockTx.refunds.update).toHaveBeenCalledTimes(1);
     expect(written()).toBe(0);
   });
+
+  it.each(['failed', 'canceled'])('RF16: a refund that is %s is not booked when an older event arrives late', async (refund_status) => {
+    arrange({ existing: { id: BigInt(42), refund_status } });
+    expect((await svc.process(P)).refundId).toBe(BigInt(42));
+    expect(mockTx.refunds.update).not.toHaveBeenCalled();
+    expect(written()).toBe(0);
+  });
 });

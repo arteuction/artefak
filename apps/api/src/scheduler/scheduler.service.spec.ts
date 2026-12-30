@@ -47,8 +47,8 @@ const mockPrisma = {
   settlement_lines: { findUnique: fn() },
 };
 
-const mockStripe = { enabled: false, createTransfer: jest.fn() as any, createTransferReversal: jest.fn() as any, retrieveTransfer: jest.fn() as any, findTransferByGroup: jest.fn() as any };
-const mockStripeEnabled = { enabled: true, createTransfer: jest.fn() as any, createTransferReversal: jest.fn() as any, retrieveTransfer: jest.fn() as any, findTransferByGroup: jest.fn() as any };
+const mockStripe = { enabled: false, createTransfer: jest.fn() as any, createTransferReversal: jest.fn() as any, retrieveTransfer: jest.fn() as any, findTransferByGroup: jest.fn() as any, listReversals: jest.fn() as any };
+const mockStripeEnabled = { enabled: true, createTransfer: jest.fn() as any, createTransferReversal: jest.fn() as any, retrieveTransfer: jest.fn() as any, findTransferByGroup: jest.fn() as any, listReversals: jest.fn() as any };
 
 /** A transfer that waits. The claim counts the attempt and marks the first one, and the worker reads the row after it. */
 const due = (entry: { id: bigint; attempt: number; external_ref?: string | null } & Record<string, unknown>) => {
@@ -85,6 +85,8 @@ describe('Phase 0.5 — SchedulerService', () => {
     // The claim runs in a transaction; the lists of statements are recorded by $executeRaw.
     mockPrisma.$transaction.mockImplementation(async (work: any) => (typeof work === 'function' ? work(mockPrisma) : work));
     mockPrisma.settlement_lines.findUnique.mockResolvedValue({ status: 'processing' });
+    mockPrisma.$queryRaw.mockResolvedValue([{ status: 'processing' }]); // the locked line
+    mockStripeEnabled.listReversals.mockResolvedValue([]);
   });
 
   // ── closeExpiredLots ────────────────────────────────────────────────────────
@@ -270,7 +272,7 @@ describe('Phase 0.5 — SchedulerService', () => {
     expect(statusValues().includes('pending')).toBe(true);
     expect(sql.some((q) => q.includes("UPDATE settlement_lines SET status = 'pending'") && q.includes("status = 'processing'"))).toBe(true);
     expect(sql.some((q) => q.includes("'dispatched'"))).toBe(false);
-    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1); // only the claim
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(2); // the claim and its end
     (svc as any).stripe = mockStripe;
   });
 
@@ -301,7 +303,7 @@ describe('Phase 0.5 — SchedulerService', () => {
 
     await svc.dispatchTransferOutbox();
 
-    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1); // only the claim
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(2); // the claim and its end
     expect(statusValues().includes('pending')).toBe(true);
     (svc as any).stripe = mockStripe;
   });
@@ -350,13 +352,40 @@ describe('Phase 0.5 — SchedulerService', () => {
     await svc.dispatchTransferReversals();
 
     expect(mockStripeEnabled.createTransferReversal).toHaveBeenCalledWith({
-      transfer_id: 'tr_artist', amount_cents: 4500, idempotency_key: 'rev_re_1_line_101',
+      transfer_id: 'tr_artist', amount_cents: 4500, idempotency_key: 'rev_re_1_line_101', order_id: '30',
     });
     expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
     const sql = rawSql();
     expect(sql.some((q) => q.includes("UPDATE transfer_reversal_orders SET status = 'reversed'"))).toBe(true);
     expect(sql.some((q) => q.includes("UPDATE refund_lines SET status = 'reversed'"))).toBe(true);
     expect(sql.some((q) => q.includes("UPDATE settlement_lines SET status = 'reversed'"))).toBe(true);
+    (svc as any).stripe = mockStripe;
+  });
+
+  it.each([
+    ['its own', [{ reversal_id: 'trr_x', amount_cents: 4500, order_id: '30' }], [], 'trr_x'],
+    ['one without a mark', [{ reversal_id: 'trr_y', amount_cents: 4500, order_id: null }], [], 'trr_y'],
+    ['one that another order has', [{ reversal_id: 'trr_y', amount_cents: 4500, order_id: null }], [{ stripe_reversal_id: 'trr_y' }], null],
+    ['one of another order or amount', [{ reversal_id: 'trr_z', amount_cents: 4500, order_id: '29' }, { reversal_id: 'trr_w', amount_cents: 1, order_id: null }], [], null],
+  ])('SC24b: dispatchTransferReversals — a reversal that is there already counts once: %s', async (_case, made, taken, counts) => {
+    (svc as any).stripe = mockStripeEnabled;
+    mockPrisma.transfer_reversal_orders.findMany.mockResolvedValueOnce([reversalOrder({ attempt: 1 })]).mockResolvedValueOnce(taken);
+    mockPrisma.$executeRaw.mockResolvedValue(1);
+    mockStripeEnabled.listReversals.mockResolvedValueOnce(made);
+    mockStripeEnabled.createTransferReversal.mockResolvedValueOnce({ reversal_id: 'trr_new' });
+    await svc.dispatchTransferReversals();
+    expect(mockStripeEnabled.createTransferReversal).toHaveBeenCalledTimes(counts ? 0 : 1);
+    expect((mockPrisma.$executeRaw.mock.calls as any[]).flat()).toContain(counts ?? 'trr_new');
+    (svc as any).stripe = mockStripe;
+  });
+
+  it.each([[Object.assign(new Error('insufficient funds'), { statusCode: 400 }), /^rev_re_1_line_101_retry_\d+$/], [new Error('connection lost'), /^rev_re_1_line_101$/]])('SC24c: after a refusal the next attempt has a new key, after a lost answer the same: %s', async (error, key) => {
+    (svc as any).stripe = mockStripeEnabled;
+    mockPrisma.transfer_reversal_orders.findMany.mockResolvedValueOnce([reversalOrder()]);
+    mockPrisma.$executeRaw.mockResolvedValue(1);
+    mockStripeEnabled.createTransferReversal.mockRejectedValueOnce(error);
+    await svc.dispatchTransferReversals();
+    expect((mockPrisma.$executeRaw.mock.calls as any[]).at(-1)).toContainEqual(expect.stringMatching(key));
     (svc as any).stripe = mockStripe;
   });
 

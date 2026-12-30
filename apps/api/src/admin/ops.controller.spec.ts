@@ -30,6 +30,8 @@ const mockOpsService = {
   activeConsignments: async () => ({ data: [] }), fiscalYear: async () => ({ data: [] }),
   zkpoReport: async () => ({ data: [] }), consumerLag: async () => ({ data: [] }),
   retryTransfer: async () => ({ message: 'Row #1 reset to pending for retry.' }),
+  retryReversal: async (id: number) => ({ message: `Reversal #${id} will be tried again.` }),
+  failedReversals: async () => ({ data: [], meta: { count: 0 } }),
   retryDomainEvent: async (id: number) => ({ message: `Event #${id} will be tried again.` }),
 };
 
@@ -56,7 +58,7 @@ describe('Phase 0.3U — OpsController', () => {
   it.each(['buyer', 'artist', 'curator', 'operator'])('OP0: %s gets 403', async (r) => {
     role = r;
     try {
-      for (const [method, url] of [['GET', 'summary'], ['POST', 'transfer-outbox/1/retry'], ['POST', 'domain-events/1/retry']] as const)
+      for (const [method, url] of [['GET', 'summary'], ['POST', 'transfer-outbox/1/retry'], ['GET', 'failed-reversals'], ['POST', 'transfer-reversals/1/retry'], ['POST', 'domain-events/1/retry']] as const)
         expect((await (app as NestFastifyApplication).inject({ method, url: `/api/v1/ops/${url}` })).statusCode).toBe(403);
     } finally { role = 'admin'; }
   });

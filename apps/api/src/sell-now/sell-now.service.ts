@@ -227,6 +227,8 @@ export class SellNowService {
       clientReferenceId: `sell_now_offer_${offerId}`,
       metadata,
       paymentIntentMetadata: { ...metadata, art_lot_id: String(offer.art_lot_id) },
+      // Two clicks at the same moment must not open two sessions: only the stored one can be settled.
+      idempotencyKey: `sell_now_offer_${offerId}_after_${offer.stripe_checkout_session_id ?? 'none'}`,
     });
     if (!session.session_id) throw new ServiceUnavailableException('Payments are not set up.');
     await this.prisma.sell_now_offers.update({
