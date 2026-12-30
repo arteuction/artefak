@@ -173,7 +173,7 @@ export class ProfileService {
         id: true, lot_number: true, status: true, fulfillment_status: true, payment_deadline: true, created_at: true,
         auction: { select: { id: true, title: true, slug: true, currency: true } },
         art_lots: { select: { id: true, artworks: { select: { id: true, title: true, slug: true, image_derivatives: true } } } },
-        bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, payment_status: true } },
+        bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, payment_status: true, stripe_payment_intent_id: true } },
         auction_fulfillments: {
           select: {
             shipping_name: true, shipping_line1: true, shipping_line2: true, shipping_city: true, shipping_postal_code: true,
@@ -182,13 +182,17 @@ export class ProfileService {
         },
       },
     }, { page, per_page: perPage });
+    const payments = data.flatMap((item) => item.bids_auction_items_winning_bid_idTobids?.stripe_payment_intent_id ?? []);
+    const refunded = new Set(payments.length === 0 ? [] : (await this.prisma.settlements.findMany({
+      where: { stripe_payment_intent_id: { in: payments }, status: 'refunded' }, select: { stripe_payment_intent_id: true },
+    })).map((settlement) => settlement.stripe_payment_intent_id));
 
     return {
       data: data.map(({ auction: { currency, ...auction }, art_lots: { artworks, ...art_lot }, bids_auction_items_winning_bid_idTobids: bid, auction_fulfillments: delivery, ...item }) => ({
         ...item, auction, art_lot, currency,
         artwork: { ...artworks, image_derivatives: imageCopies(artworks.image_derivatives) },
         amount_cents: bid?.amount_cents ?? null, payment_status: bid?.payment_status ?? null,
-        delivery,
+        refunded: refunded.has(bid?.stripe_payment_intent_id ?? ''), delivery,
       })),
       meta,
     };

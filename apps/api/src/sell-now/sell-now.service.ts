@@ -6,6 +6,7 @@ import type { AuthenticatedUser } from '../auth/auth.types';
 import { appUrl } from '../common/public-urls';
 import { markLotSold } from '../art-lot/mark-lot-sold';
 import { appendDomainEvent } from '../settlement/append-domain-event';
+import { assertNotRefunded } from '../settlement/assert-not-refunded';
 import { PrismaService } from '../prisma.service';
 import { StripeService } from '../stripe/stripe.service';
 
@@ -166,6 +167,7 @@ export class SellNowService {
     return this.withLockedOffer(offerId, async (tx, _lot, offer, now) => {
       if (offer.status !== 'paid')
         throw new UnprocessableEntityException(`The offer must be paid before delivery (status: ${offer.status}).`);
+      await assertNotRefunded(tx, offer.stripe_payment_intent_id);
       const updated = await tx.sell_now_offers.update({ where: { id: offer.id }, data: { status: 'delivered', updated_at: now } });
       await this.lotEvent(tx, offer, 'artwork.delivered', { channel: 'sell_now', buyer_id: Number(offer.buyer_id) }, 'artwork.delivered:sell_now');
       return updated;
@@ -177,6 +179,7 @@ export class SellNowService {
     return this.withLockedOffer(offerId, async (tx, lot, offer, now) => {
       if (offer.status !== 'delivered')
         throw new UnprocessableEntityException(`The offer must be delivered before closing (status: ${offer.status}).`);
+      await assertNotRefunded(tx, offer.stripe_payment_intent_id);
       const closed = await tx.sell_now_offers.update({
         where: { id: offer.id }, data: { status: 'closed', notes: notes ?? offer.notes, updated_at: now },
       });

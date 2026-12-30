@@ -21,7 +21,7 @@ const LABEL: Record<WonLot['fulfillment_status'], string> = {
 const price = (cents: number, currency: string) => new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
 const day = (date: string) => new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 /** The bank has given the reserved money back, so the winner must reserve it again. */
-const mustRenew = (lot: WonLot) => lot.fulfillment_status === 'awaiting_payment' && lot.payment_status === 'authorization_expired';
+const mustRenew = (lot: WonLot) => !lot.refunded && lot.fulfillment_status === 'awaiting_payment' && lot.payment_status === 'authorization_expired';
 
 function AddressForm({ lot, onDone }: { lot: WonLot; onDone: () => void }) {
     const old = lot.delivery;
@@ -74,9 +74,10 @@ function Delivery({ lot, onDone }: { lot: WonLot; onDone: () => void }) {
 }
 
 function message(lot: WonLot): string {
+    if (lot.refunded) return 'Your payment was refunded.';
     switch (lot.fulfillment_status) {
         case 'awaiting_payment':
-            if (mustRenew(lot)) return `Your bank no longer reserves the amount. Please confirm the payment again${lot.payment_deadline ? `, by ${day(lot.payment_deadline)}` : ''}.`;
+            if (mustRenew(lot)) return 'Your bank no longer reserves the amount. Please confirm the payment again.';
             if (lot.payment_status === 'authorized') return 'The amount is reserved on your card. You do not have to do anything now.';
             return 'The payment did not work. Please contact us.';
         case 'payment_failed': return 'The payment did not work. Please contact us.';
@@ -147,7 +148,7 @@ export default function WonLotsPage() {
                                         <Link to={`/artworks/${lot.artwork.slug}`} className="block truncate font-medium hover:underline">{lot.artwork.title}</Link>
                                         <p className="text-xs text-[var(--color-text-muted)]">{lot.auction.title}, lot {lot.lot_number}</p>
                                     </div>
-                                    <Badge variant={lot.fulfillment_status === 'delivered' ? 'sold' : 'default'}>{LABEL[lot.fulfillment_status]}</Badge>
+                                    <Badge variant={lot.fulfillment_status === 'delivered' ? 'sold' : 'default'}>{lot.refunded ? 'Refunded' : LABEL[lot.fulfillment_status]}</Badge>
                                 </div>
                                 {lot.amount_cents !== null && <p className="mt-1 font-semibold">{price(lot.amount_cents, lot.currency)}</p>}
                                 <p className="mt-1 text-sm">{message(lot)}</p>
@@ -162,7 +163,7 @@ export default function WonLotsPage() {
                                         )}
                                     </div>
                                 )}
-                                {(lot.fulfillment_status === 'paid' || lot.delivery) && <Delivery lot={lot} onDone={refresh} />}
+                                {!lot.refunded && (lot.fulfillment_status === 'paid' || lot.delivery) && <Delivery lot={lot} onDone={refresh} />}
                             </div>
                         </li>
                     );

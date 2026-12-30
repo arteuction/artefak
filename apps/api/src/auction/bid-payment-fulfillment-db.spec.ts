@@ -7,6 +7,7 @@
 import { jest } from '@jest/globals';
 import { PrismaService } from '../prisma.service';
 import { AuctionFulfillmentService } from './auction-fulfillment.service';
+import { ProfileService } from '../profile/profile.service';
 import { SchedulerService } from '../scheduler/scheduler.service';
 import { BidConcurrencyService, BidRejected } from './bid-concurrency.service';
 import { BidPaymentService } from './bid-payment.service';
@@ -290,6 +291,27 @@ describeWithDb('Paid bids and auction fulfilment on MariaDB', () => {
     } finally {
       if (before === undefined) delete process.env.APP_URL; else process.env.APP_URL = before;
     }
+  });
+
+  it('after a full refund nothing is sent, and the winner is told', async () => {
+    const item = await wonItem('captured', 'paid');
+    const [{ stripe_payment_intent_id: paid }] = await bidsOf(item);
+    await fulfillment.saveAddress(item.id, bob, ADDRESS);
+    const settlement = await db.settlements.create({ data: {
+      stripe_payment_intent_id: paid!, stripe_event_id: 'e', profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000,
+      artist_cents: 0, fund_cents: 0, ops_cents: 0, gross_cents: 3000, status: 'partially_refunded' } });
+    const mine = async () => (await new ProfileService(db).getWonItems(bob)).data.find((lot) => Number(lot.id) === item.id);
+    try {
+      expect(await mine()).toMatchObject({ refunded: false });
+      expect(await mine()).not.toHaveProperty('stripe_payment_intent_id');
+      await db.settlements.update({ where: { id: settlement.id }, data: { status: 'refunded' } });
+      expect(await mine()).toMatchObject({ refunded: true });
+      await expect(fulfillment.saveAddress(item.id, bob, ADDRESS)).rejects.toThrow('refunded');
+      await expect(fulfillment.ship(item.id, { carrier: 'DHL', tracking_number: '1' })).rejects.toThrow('refunded');
+      await db.auctionItem.update({ where: { id: item.id }, data: { fulfillment_status: 'shipped' } });
+      await expect(fulfillment.confirmDelivery(item.id)).rejects.toThrow('refunded');
+      expect(await db.ownership_transfers.count({ where: { auction_item_id: item.id } })).toBe(0);
+    } finally { await db.settlements.delete({ where: { id: settlement.id } }); }
   });
 
   it('a paid item gets an address, is shipped, delivered, and changes its owner once', async () => {

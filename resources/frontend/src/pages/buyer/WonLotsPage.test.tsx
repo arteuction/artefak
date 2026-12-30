@@ -15,7 +15,7 @@ const st = vi.hoisted(() => ({ getStripe: vi.fn(), handleNextAction: vi.fn() }))
 vi.mock('@/lib/stripe', () => ({ cardPayments: true, getStripe: st.getStripe }));
 
 const LOT: WonLot = {
-    id: 5, lot_number: 3, fulfillment_status: 'awaiting_payment', payment_status: 'authorized', payment_deadline: null,
+    id: 5, lot_number: 3, fulfillment_status: 'awaiting_payment', payment_status: 'authorized', payment_deadline: null, refunded: false,
     amount_cents: 123_450, currency: 'EUR', auction: { id: 7, title: 'Winter', slug: 'winter' },
     artwork: { id: 1, title: 'Sea', slug: 'sea', image_derivatives: { thumb: 'a/thumb.webp' } }, delivery: null,
 };
@@ -68,8 +68,8 @@ describe('WonLotsPage', () => {
     });
 
     it('confirms an expired payment again, also with the bank', async () => {
-        show([{ payment_status: 'authorization_expired', payment_deadline: '2027-01-05T10:00:00Z' }]);
-        expect(await screen.findByText(/by 5 January 2027/)).toBeInTheDocument();
+        show([{ payment_status: 'authorization_expired', payment_deadline: '2026-01-05T10:00:00Z' }]);
+        expect(await screen.findByText('Your bank no longer reserves the amount. Please confirm the payment again.')).toBeInTheDocument(); // not the first deadline, which has passed
         await waitFor(() => expect(st.getStripe).toHaveBeenCalled());
         mockPost.mockRejectedValueOnce(refused(402, { code: 'confirmation_required', payment_intent_id: 'pi_1', client_secret: 's' }));
         mockPost.mockResolvedValueOnce({ data: {} });
@@ -103,6 +103,14 @@ describe('WonLotsPage', () => {
             name: 'Ana', line1: 'Main St 1', line2: '', postal_code: '1000', city: 'Sofia', country: 'BG',
         }));
         await waitFor(() => expect(mockGet).toHaveBeenCalledTimes(2));
+    });
+
+    it('asks for nothing more after a refund', async () => {
+        show([{ fulfillment_status: 'paid', payment_status: 'captured', refunded: true }]);
+        expect(await screen.findByText('Your payment was refunded.')).toBeInTheDocument();
+        expect(screen.getByText('Refunded')).toBeInTheDocument();
+        expect(screen.queryByRole('form')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button')).not.toBeInTheDocument();
     });
 
     it('lets the winner correct the address until the work is sent', async () => {

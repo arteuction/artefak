@@ -193,6 +193,8 @@ export type WonLot = {
     fulfillment_status: 'none' | 'awaiting_payment' | 'paid' | 'preparing' | 'shipped' | 'delivered' | 'payment_failed' | 'returned';
     payment_status: 'authorized' | 'authorization_expired' | 'captured' | 'canceled' | 'failed' | null;
     payment_deadline: string | null;
+    /** The whole payment was given back, so the sale is over. */
+    refunded: boolean;
     amount_cents: number | null;
     currency: string;
     auction: { id: number; title: string; slug: string };

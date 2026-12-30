@@ -17,8 +17,9 @@ vi.mock('@/lib/auth', () => ({ register, logout: vi.fn() }));
 vi.mock('react-router-dom', async (original) => ({ ...(await original<typeof import('react-router-dom')>()), useNavigate: () => navigate }));
 
 const refresh = vi.fn(async () => {});
+let queryClient: QueryClient;
 const show = (page: ReactNode, { user = null as AuthUser | null, url = '/' } = {}) => render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
         <AuthContext.Provider value={{ user, loading: false, refresh }}>
             <MemoryRouter initialEntries={[url]}>{page}</MemoryRouter>
         </AuthContext.Provider>
@@ -27,7 +28,7 @@ const show = (page: ReactNode, { user = null as AuthUser | null, url = '/' } = {
 const refused = (status: number, message: string) => new AxiosError('x', undefined, undefined, null, { status, data: { message } } as AxiosResponse);
 const ana = (email_verified_at: string | null): AuthUser => ({ id: 1, name: 'Ana', email: 'ana@test.com', role: 'buyer', email_verified_at });
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => { vi.clearAllMocks(); queryClient = new QueryClient(); });
 
 describe('RegisterPage', () => {
     const submit = () => {
@@ -40,8 +41,10 @@ describe('RegisterPage', () => {
 
     it('creates the account and continues signed in', async () => {
         register.mockResolvedValue(undefined);
+        queryClient.setQueryData(['won-lots', 1], 'of somebody else');
         submit();
         await waitFor(() => expect(navigate).toHaveBeenCalledWith('/'));
+        expect(queryClient.getQueryData(['won-lots', 1])).toBeUndefined();
         expect(register).toHaveBeenCalledWith('Ana', 'ana@test.com', 'password123');
         expect(refresh).toHaveBeenCalled();
     });
