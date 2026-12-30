@@ -1,8 +1,8 @@
 import { AxiosError, type AxiosResponse } from 'axios';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext } from '@/context/AuthContext';
 import type { AuthUser } from '@/lib/auth';
 import OperationsPage from './OperationsPage';
@@ -31,6 +31,7 @@ function show(answers: Record<string, unknown[] | Error>, role: AuthUser['role']
 }
 
 beforeEach(() => { vi.resetAllMocks(); });
+afterEach(() => { onlineManager.setOnline(true); vi.useRealTimers(); });
 
 describe('OperationsPage', () => {
     it.each([['operator', 'Only administrators can open this page.'], [null, 'Sign in']] as const)('asks the server for nothing for %s', (role, text) => {
@@ -50,6 +51,30 @@ describe('OperationsPage', () => {
         expect(await screen.findByText(/This does not mean that all is well/)).toBeInTheDocument();
         expect(await screen.findByText('Transfers that failed: the list could not be loaded.')).toBeInTheDocument();
         expect(screen.queryByText('Nothing needs attention.')).not.toBeInTheDocument();
+    });
+
+    it('does not go on saying that all is well after the connection was lost', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        show({});
+        expect(await screen.findByText('Nothing needs attention.')).toBeInTheDocument();
+        onlineManager.setOnline(false);
+        mockGet.mockRejectedValue(new Error('offline'));
+        await vi.advanceTimersByTimeAsync(61_000);
+        expect(await screen.findByText(/This does not mean that all is well/)).toBeInTheDocument();
+        expect(screen.queryByText('Nothing needs attention.')).not.toBeInTheDocument();
+    });
+
+    it('a transfer that failed again before the list was read can be started once more', async () => {
+        const answers = { '/ops/failed-outbox': [TRANSFER] };
+        show(answers);
+        const button = await screen.findByRole('button', { name: 'Try again: Transfer 4: €450.00' });
+        mockPost.mockImplementation(async () => {
+            answers['/ops/failed-outbox'] = [{ ...TRANSFER, last_error: 'Still no such destination', updated_at: '2026-12-30T10:05:00Z' }];
+            return { data: {} };
+        });
+        fireEvent.click(button);
+        expect(await screen.findByText('Still no such destination')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Try again: Transfer 4: €450.00' })).toBeEnabled();
     });
 
     it('lists the alerts and the failed work, and starts one thing again', async () => {

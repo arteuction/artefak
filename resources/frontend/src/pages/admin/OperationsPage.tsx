@@ -15,6 +15,10 @@ type DomainEvent = Failed & { event_type: string; aggregate_type: string; aggreg
 
 const price = (cents: number, currency: string) => new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
 const time = (date: string) => new Date(date).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
+/** Without a connection the request fails and the page says so. Otherwise it would wait and keep showing the old answer. */
+const LIVE = { networkMode: 'always', refetchOnReconnect: true, refetchInterval: 60_000 } as const;
+/** A new attempt is a new row, so that its button works again. */
+const rowKey = (row: Failed) => `${row.id} ${row.attempt} ${row.updated_at}`;
 /** An older attempt left no mark in Stripe, so the server cannot find out whether the money was sent. */
 const needsLook = (row: Transfer) => row.external_ref === null && row.stripe_transfer_id === null && row.attempt > 0;
 
@@ -22,6 +26,7 @@ function RetryRow({ row, title, detail, path, question }: { row: Failed; title: 
     const queryClient = useQueryClient();
     const [checked, setChecked] = useState(false);
     const retry = useMutation({
+        networkMode: 'always',
         mutationFn: () => api.post(path, question ? { no_transfer_at_stripe: checked } : {}),
         onSettled: () => queryClient.invalidateQueries({ queryKey: ['operations'] }), // also after a failure, because only the answer may have been lost
     });
@@ -54,7 +59,7 @@ function FailedList<T extends Failed>({ title, name, url, children }: { title: s
     const { data, isError } = useQuery({
         queryKey: ['operations', name],
         queryFn: async () => (await api.get<{ data: T[] }>(url)).data.data,
-        refetchInterval: 60_000,
+        ...LIVE,
     });
     if (isError) return <p role="alert" className="mb-8 text-sm text-red-600">{title}: the list could not be loaded.</p>;
     if (!data || data.length === 0) return null;
@@ -70,7 +75,7 @@ function Operations() {
     const alerts = useQuery({
         queryKey: ['operations', 'alerts'],
         queryFn: async () => (await api.get<{ data: Alert[] }>('/ops/alerts')).data.data,
-        refetchInterval: 60_000,
+        ...LIVE,
     });
     return (
         <div className="max-w-3xl">
@@ -88,15 +93,15 @@ function Operations() {
 
             <FailedList<Transfer> title="Transfers that failed" name="failed-transfers" url="/ops/failed-outbox">
                 {(row) => (
-                    <RetryRow key={row.id} row={row} title={`Transfer ${row.id}: ${price(row.amount_cents, row.currency)}`} detail={`To ${row.stripe_account_id}`} path={`/ops/transfer-outbox/${row.id}/retry`}
+                    <RetryRow key={rowKey(row)} row={row} title={`Transfer ${row.id}: ${price(row.amount_cents, row.currency)}`} detail={`To ${row.stripe_account_id}`} path={`/ops/transfer-outbox/${row.id}/retry`}
                         question={needsLook(row) ? 'I looked in Stripe, and this transfer was not made.' : undefined} />
                 )}
             </FailedList>
             <FailedList<Reversal> title="Reversals that failed" name="failed-reversals" url="/ops/failed-reversals">
-                {(row) => <RetryRow key={row.id} row={row} title={`Reversal ${row.id}: ${price(row.amount_cents, row.currency)}`} detail={`Of the transfer ${row.stripe_transfer_id}`} path={`/ops/transfer-reversals/${row.id}/retry`} />}
+                {(row) => <RetryRow key={rowKey(row)} row={row} title={`Reversal ${row.id}: ${price(row.amount_cents, row.currency)}`} detail={`Of the transfer ${row.stripe_transfer_id}`} path={`/ops/transfer-reversals/${row.id}/retry`} />}
             </FailedList>
             <FailedList<DomainEvent> title="Events that failed" name="failed-events" url="/domain-events?status=failed&per_page=50">
-                {(row) => <RetryRow key={row.id} row={row} title={`Event ${row.id}: ${row.event_type}`} detail={`About ${row.aggregate_type} ${row.aggregate_id}`} path={`/ops/domain-events/${row.id}/retry`} />}
+                {(row) => <RetryRow key={rowKey(row)} row={row} title={`Event ${row.id}: ${row.event_type}`} detail={`About ${row.aggregate_type} ${row.aggregate_id}`} path={`/ops/domain-events/${row.id}/retry`} />}
             </FailedList>
         </div>
     );

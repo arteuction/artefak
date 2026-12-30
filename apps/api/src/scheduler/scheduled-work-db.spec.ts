@@ -10,6 +10,7 @@ import { EmailService } from '../email/email.service';
 import { PrismaService } from '../prisma.service';
 import { OpsService } from '../admin/ops.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
+import { compareWithStripe } from '../settlement/compare-with-stripe';
 import { DomainEventsService } from './domain-events.service';
 import { EventMailsService } from './event-mails.service';
 import { NightlyReconciliationService } from './nightly-reconciliation.service';
@@ -283,21 +284,39 @@ describeWithDb('Scheduled work on MariaDB', () => {
     await events.dispatch();
   });
 
+  it('operators see a winner whose card reservation has ended, until the winner confirms again', async () => {
+    const winners = async () => (await counts()).winner_must_renew ?? 0;
+    const before = await winners();
+    const item = await openLot();
+    await bid(item, bob, 1000);
+    const { id } = await db.bid.findFirstOrThrow({ where: { auction_item_id: item.id } });
+    await db.bid.update({ where: { id }, data: { status: 'won', payment_status: 'authorization_expired' } });
+    expect(await winners()).toBe(before); // not the winning bid of a closed lot yet
+    await db.auctionItem.update({ where: { id: item.id }, data: { winning_bid_id: id, fulfillment_status: 'awaiting_payment' } });
+    expect(await winners()).toBe(before + 1);
+    await db.bid.update({ where: { id }, data: { payment_status: 'authorized' } });
+    expect(await winners()).toBe(before);
+  });
+
   it('every night yesterday is compared with Stripe once, to the cent', async () => {
     await db.settlements.create({ data: {
       stripe_payment_intent_id: `pi_${P}_1`, stripe_event_id: 'e', profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000,
       artist_cents: 0, fund_cents: 0, ops_cents: 0, gross_cents: 1005, created_at: new Date('2033-05-04T23:59:59Z') } });
     const run = () => db.reconciliation_runs.findFirstOrThrow({ where: { period_start: DAY }, orderBy: { id: 'desc' } });
+    const { reconciliation_open: earlier = 0 } = await counts();
+    const open = async () => ((await counts()).reconciliation_open ?? 0) - earlier;
 
     stripe.balanceTotals.mockRejectedValueOnce(new Error('timeout'));
     await nightly.day(DAY);
     expect(await run()).toMatchObject({ status: 'error', run_by: null, stripe_received_cents: null });
     expect(gateway.emitAdminAlert).toHaveBeenCalledWith(expect.objectContaining({ alert_type: 'reconciliation_error' }));
+    expect(await open()).toBe(1);
 
     stripe.balanceTotals.mockResolvedValue({ received: 1005n, transferred: 0n });
     await nightly.day(DAY);
     expect(stripe.balanceTotals).toHaveBeenLastCalledWith(DAY, new Date('2033-05-05T00:00:00Z'));
     expect(await run()).toMatchObject({ status: 'matched', delta_received_cents: 0n, internal_settlement_count: 1 });
+    expect(await open()).toBe(0);
     await nightly.day(DAY);
     expect(await db.reconciliation_runs.count({ where: { period_start: DAY } })).toBe(2);
 
@@ -308,6 +327,14 @@ describeWithDb('Scheduled work on MariaDB', () => {
     expect(gateway.emitAdminAlert.mock.calls).toEqual([[expect.objectContaining({
       alert_type: 'reconciliation_mismatch', context: expect.objectContaining({ delta_received_cents: -1, delta_transferred_cents: -20 }),
     })]]);
+
+    // It stays open until a comparison of that day matches. One that differs again does not close it.
+    expect(await open()).toBe(1);
+    const again = (received: bigint) => compareWithStripe(db, { start: next, end: next, received, transferred: 0n, runBy: ana });
+    await again(5n);
+    expect(await open()).toBe(1);
+    await again(0n);
+    expect(await open()).toBe(0);
   });
 
   it('two instances that start the night together compare each day once', async () => {
