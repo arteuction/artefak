@@ -9,6 +9,7 @@ import {
   OnGatewayDisconnect,
 } from '@nestjs/websockets';
 import { Logger } from '@nestjs/common';
+import { SkipThrottle } from '@nestjs/throttler';
 import { isErased } from '../auth/erased-user';
 import { PrismaService } from '../prisma.service';
 import jwt from 'jsonwebtoken';
@@ -57,6 +58,9 @@ interface BidPlacedPublic {
   placed_at: string;
 }
 
+/** More than the lots of an auction. Anybody can connect, also without an account. */
+const MAX_ROOMS = 500;
+
 const tokenOf = (client: Socket): string =>
   (client.handshake.auth as Record<string, string>)?.token ?? (client.handshake.headers.authorization ?? '').replace(/^Bearer\s+/i, '');
 
@@ -74,6 +78,8 @@ const tokenOf = (client: Socket): string =>
  *   - 'bid:placed'  on every new accepted bid (amount only, no bidder identity)
  *   - 'lot:closed'  when the lot is sold or unsold
  */
+// The limit of requests per minute belongs to HTTP. On a live connection it fails, and every message with it.
+@SkipThrottle()
 @WebSocketGateway({
   cors: {
     origin: process.env.CORS_ORIGINS?.split(',').map(o => o.trim()) ?? ['http://localhost:5173', 'http://localhost:5174'],
@@ -127,6 +133,10 @@ export class BidGateway implements OnGatewayInit, OnGatewayConnection, OnGateway
 
   @SubscribeMessage('subscribe-lot')
   handleSubscribeLot(@ConnectedSocket() client: Socket, @MessageBody() data: { lotId: number }) {
+    if (!Number.isSafeInteger(data?.lotId) || client.rooms.size >= MAX_ROOMS) {
+      client.emit('error', { code: 'BAD_LOT', message: `lotId must be a number, and one connection follows at most ${MAX_ROOMS} lots` });
+      return;
+    }
     // Public lot rooms — open to all connected clients (authenticated or not)
     const room = `lot:${data.lotId}`;
     void client.join(room);
@@ -136,9 +146,8 @@ export class BidGateway implements OnGatewayInit, OnGatewayConnection, OnGateway
 
   @SubscribeMessage('unsubscribe-lot')
   handleUnsubscribeLot(@ConnectedSocket() client: Socket, @MessageBody() data: { lotId: number }) {
-    const room = `lot:${data.lotId}`;
-    void client.leave(room);
-    client.emit('unsubscribed', { lotId: data.lotId });
+    void client.leave(`lot:${data?.lotId}`);
+    client.emit('unsubscribed', { lotId: data?.lotId });
   }
 
   /** Subscribe to private user-specific events. Requires authentication. */

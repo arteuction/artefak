@@ -360,3 +360,5 @@ Differences from Laravel:
 - A failed transfer reversal and a failed or different nightly comparison are alerts too.
 
 A transfer to an artist is no longer sent when Stripe's answer about an earlier attempt is unclear or missing. The row waits, and after five attempts an operator decides.
+
+The live connection answered every message with an error, because the limit of requests per minute was applied to it too. So a live auction page never received a bid. The smoke test in CI now connects and follows a lot, as that page does.

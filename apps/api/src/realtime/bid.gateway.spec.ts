@@ -81,7 +81,12 @@ describe('Phase 0.3U — BidGateway', () => {
   it('BG3: handleSubscribeLot — client joins room and receives subscribed ack', () => {
     const mockJoin = jest.fn() as any;
     const mockClientEmit = jest.fn() as any;
-    const mockClient = { id: 'socket-1', join: mockJoin, emit: mockClientEmit } as any;
+    const mockClient = { id: 'socket-1', join: mockJoin, emit: mockClientEmit, rooms: new Set() } as any;
+
+    for (const wrong of [undefined, {}, { lotId: '42' }, { lotId: { a: 1 } }]) gateway.handleSubscribeLot(mockClient, wrong as any);
+    gateway.handleSubscribeLot({ ...mockClient, rooms: new Set(Array.from({ length: 500 }, (_, i) => i)) } as any, { lotId: 42 });
+    expect(mockJoin).not.toHaveBeenCalled();
+    expect(mockClientEmit).toHaveBeenCalledTimes(5);
 
     gateway.handleSubscribeLot(mockClient, { lotId: 42 });
 

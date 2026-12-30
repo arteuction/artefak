@@ -131,6 +131,19 @@ try {
   const auctions = await (await call('GET', '/api/v1/auctions')).text();
   check(/"id":\d+/.test(auctions), 'ids are JSON numbers');
 
+  // Socket.io without its client: connect to /bids and follow a lot, as the page of a live auction does.
+  const answer = await new Promise((done) => {
+    const socket = new WebSocket(`${BASE.replace('http', 'ws')}/socket.io/?EIO=4&transport=websocket`);
+    const timer = setTimeout(() => done('no answer'), 5000);
+    socket.onmessage = ({ data }) => {
+      if (data.startsWith('0')) socket.send('40/bids,');
+      else if (data.startsWith('40/bids,')) socket.send('42/bids,["subscribe-lot",{"lotId":1}]');
+      else if (data.startsWith('42/bids,')) { clearTimeout(timer); socket.close(); done(data); }
+    };
+    socket.onerror = () => done('refused');
+  });
+  check(answer === '42/bids,["subscribed",{"lotId":1}]', `a live auction answers: ${answer}`);
+
   // ArtMetro clients use the Laravel address, and museum viewers run on other sites.
   const label = await call('GET', '/api/artifacts/unknown');
   check(label.status === 404 && (await label.text()).includes('Artifact not found'), 'ArtMetro answers at its Laravel address');
