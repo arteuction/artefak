@@ -53,8 +53,9 @@ export class ArtworkImageService {
       const file = await this.s3.read(key, MAX_BYTES);
       if (!file) throw new UnprocessableEntityException('The image did not arrive. Please upload it again.');
       const picture = await readPicture(file).catch(async (error: Error) => {
-        await this.s3.remove(key).catch(() => undefined);
-        throw refusal(error);
+        const answer = refusal(error);
+        if (answer instanceof UnprocessableEntityException) await this.s3.remove(key).catch(() => undefined);
+        throw answer;
       });
       const { type, extension } = FORMATS[picture.format];
       const original = `artworks/${id}/images/${upload}.${extension}`;
@@ -115,6 +116,9 @@ export class ArtworkImageService {
   }
 }
 
-const refusal = (error: Error) => new UnprocessableEntityException(
-  error instanceof TooManyPixels ? error.message : 'This file is not a JPEG, PNG, WebP or TIFF picture, or it is damaged.', { cause: error });
+/** sharp says `timeout: 40% complete`. That is a slow server and not a bad file. */
+const refusal = (error: Error) => error.message.startsWith('timeout')
+  ? new ServiceUnavailableException('Reading the picture took too long. Please try again later, or upload a smaller one.', { cause: error })
+  : new UnprocessableEntityException(
+    error instanceof TooManyPixels ? error.message : 'This file is not a JPEG, PNG, WebP or TIFF picture, or it is damaged.', { cause: error });
 const confirmed = (copies: Record<string, string> | null) => ({ confirmed: true, status: 'confirmed', image_derivatives: copies });

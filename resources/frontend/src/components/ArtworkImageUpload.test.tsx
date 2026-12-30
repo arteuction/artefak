@@ -19,13 +19,15 @@ vi.mock('@uppy/aws-s3', () => ({
 }));
 
 const done = vi.fn();
+const late = vi.fn();
 let leave: () => void;
 beforeEach(() => {
     vi.resetAllMocks();
-    leave = render(<ArtworkImageUpload artworkId={7} onComplete={done} />).unmount;
+    leave = render(<ArtworkImageUpload artworkId={7} onComplete={done} onLateChange={late} />).unmount;
     s3.uppy.addFile({ name: 'my photo.png', type: 'image/png', data: new File(['12345'], 'my photo.png', { type: 'image/png' }) });
-    // What the real plugin does: an address from the API, then the upload.
+    // What the real plugin does: an address from the API, then the upload, but not of a file that was uploaded.
     s3.uppy.addUploader(async ([id]: string[]) => {
+        if (s3.uppy.getFile(id).progress.uploadComplete) return;
         const { key } = await s3.opts.signRequest({ method: 'PUT', key: 'my photo.png', contentType: 'image/png' });
         s3.uppy.emit('upload-success', s3.uppy.getFile(id), { status: 200, body: { key } });
     });
@@ -67,6 +69,25 @@ describe('ArtworkImageUpload', () => {
         await act(() => s3.uppy.retryAll());
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         expect(done).toHaveBeenCalledTimes(1);
+        expect(post).toHaveBeenCalledTimes(4); // a new address and a new check
+    });
+
+    it.each([
+        ['accepted', () => ({ data: {} }), 1],
+        ['refused', () => { throw new Error('422'); }, 0],
+    ])('a file that was taken away while it was checked, then %s, does not touch the next one', async (_case, answer, changes) => {
+        let checked = () => {};
+        api(() => new Promise<void>((next) => { checked = next; }).then(answer));
+        const upload = s3.uppy.upload();
+        await waitFor(() => expect(post).toHaveBeenCalledTimes(2));
+        s3.uppy.removeFile(s3.uppy.getFiles()[0].id);
+        s3.uppy.addFile({ name: 'right.png', type: 'image/png', data: new File(['1'], 'right.png', { type: 'image/png' }) });
+        checked();
+        await upload;
+        expect(done).not.toHaveBeenCalled();
+        expect(late).toHaveBeenCalledTimes(changes);
+        expect(s3.uppy.getState().error).toBeNull();
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
     it('does not check a file that did not arrive', async () => {
