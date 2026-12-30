@@ -37,7 +37,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     handler = new WebhookHandlerService(
       db, email as any, new RefundService(db), new SettleSellNowService(db, writer),
       new SettleAuctionService(db, { capturePaymentIntent: capture } as any, writer),
-      new FinalizeBookPurchaseService(db, writer), new ConnectedPayoutService(db),
+      new FinalizeBookPurchaseService(db, writer), new ConnectedPayoutService(db), {} as any,
     );
 
     const user = async (key: string) => (await db.user.create({

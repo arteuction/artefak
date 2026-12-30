@@ -21,9 +21,10 @@ const sellNow  = { execute: fn() };
 const auctions = { execute: fn() };
 const books    = { execute: fn() };
 const payouts  = { record: fn() };
+const stripe   = { listRefunds: fn() };
 
 const svc = new WebhookHandlerService(
-  prisma as any, email as any, refunds as any, sellNow as any, auctions as any, books as any, payouts as any,
+  prisma as any, email as any, refunds as any, sellNow as any, auctions as any, books as any, payouts as any, stripe as any,
 );
 
 function deliver(type: string, object: object, extra: object = {}) {
@@ -120,6 +121,18 @@ describe('WebhookHandlerService', () => {
     await expect(deliver('checkout.session.completed', { id: 'cs_3', metadata: { auction_item_id: '7' } }))
       .rejects.toThrow('not supported');
     expect(lastStatus()).toBe('received');
+  });
+
+  it('WH11b: a charge without its refunds, as new Stripe versions send it: they are read from Stripe', async () => {
+    stripe.listRefunds.mockResolvedValueOnce([{ id: 're_a', amount: 100, currency: 'eur', status: 'succeeded' }]);
+    await deliver('charge.refunded', { id: 'ch_1', payment_intent: 'pi_1' });
+    expect(stripe.listRefunds).toHaveBeenCalledWith('ch_1');
+    expect(refunds.process).toHaveBeenCalledWith(expect.objectContaining({ stripeRefundId: 're_a', paymentIntentId: 'pi_1', chargeId: 'ch_1', amountCents: 100 }));
+  });
+
+  it.each([['refund.created', 'pending', 'pending'], ['refund.updated', 'succeeded', 'succeeded'], ['refund.failed', 'failed', 'failed'], ['refund.created', 'requires_action', 'pending']])('WH11c: %s with status %s', async (type, status, stored) => {
+    await deliver(type, { id: 're_1', payment_intent: 'pi_1', charge: 'ch_1', amount: 500, currency: 'eur', status });
+    expect(refunds.process.mock.calls).toEqual([[{ stripeRefundId: 're_1', paymentIntentId: 'pi_1', amountCents: 500, currency: 'EUR', refundStatus: stored, chargeId: 'ch_1', reason: null }]]);
   });
 
   it('WH11: every refund on a charge is passed on, in order', async () => {

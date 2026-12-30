@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
+import { StripeService } from '../stripe/stripe.service';
 import { EmailService } from '../email/email.service';
 import { ConnectedPayoutService } from './connected-payout.service';
 import { FinalizeBookPurchaseService } from './finalize-book-purchase.service';
@@ -28,6 +29,7 @@ export class WebhookHandlerService {
     private readonly auctions: SettleAuctionService,
     private readonly books:    FinalizeBookPurchaseService,
     private readonly payouts:  ConnectedPayoutService,
+    private readonly stripe:   StripeService,
   ) {}
 
   /** Returns true when the event is processed, false when another worker holds it. */
@@ -79,6 +81,10 @@ export class WebhookHandlerService {
         return;
       case 'charge.refunded':
         return this.handleChargeRefunded(event);
+      case 'refund.created':
+      case 'refund.updated':
+      case 'refund.failed':
+        return this.handleRefund(event.data?.object ?? {}, event.data?.object?.payment_intent, event.id);
       case 'payout.paid':
         return this.handlePayout(event, 'paid');
       case 'payout.failed':
@@ -190,23 +196,32 @@ export class WebhookHandlerService {
 
   // Errors propagate: an out-of-order refund (no settlement yet) must be retried, and a refund
   // that exceeds gross or mismatches currency must not be booked.
+  // Since the Stripe API of 2022-11-15 a charge comes without the list of its refunds.
   private async handleChargeRefunded(event: any): Promise<void> {
     const charge = event.data?.object ?? {};
-    if (!charge.payment_intent) {
+    if (!charge.id || !charge.payment_intent) {
       this.logger.warn(`charge.refunded ${event.id} has no payment_intent — ignored`);
       return;
     }
-    for (const refund of charge.refunds?.data ?? []) {
-      await this.refunds.process({
-        stripeRefundId:  refund.id,
-        paymentIntentId: charge.payment_intent,
-        amountCents:     Number(refund.amount),
-        currency:        String(refund.currency ?? 'EUR').toUpperCase(),
-        refundStatus:    refund.status ?? 'succeeded',
-        chargeId:        charge.id ?? null,
-        reason:          refund.reason ?? null,
-      });
+    for (const refund of charge.refunds?.data ?? await this.stripe.listRefunds(charge.id))
+      await this.handleRefund({ ...refund, charge: charge.id }, charge.payment_intent, event.id);
+  }
+
+  private async handleRefund(refund: any, paymentIntent: any, eventId: string): Promise<void> {
+    const paymentIntentId = paymentIntent?.id ?? paymentIntent;
+    if (!refund.id || !paymentIntentId) {
+      this.logger.warn(`${eventId}: a refund without a payment_intent — ignored`);
+      return;
     }
+    await this.refunds.process({
+      stripeRefundId:  refund.id,
+      paymentIntentId,
+      amountCents:     Number(refund.amount),
+      currency:        String(refund.currency ?? 'EUR').toUpperCase(),
+      refundStatus:    refund.status === 'requires_action' ? 'pending' : refund.status ?? 'succeeded',
+      chargeId:        refund.charge?.id ?? refund.charge ?? null,
+      reason:          refund.reason ?? null,
+    });
   }
 
   private async handlePayout(event: any, status: 'paid' | 'failed' | 'canceled'): Promise<void> {

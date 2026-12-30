@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { moneyText } from '../common/money-text';
 import { paged, type PageQuery } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 
@@ -30,16 +31,25 @@ export class OpsService {
    * Gives a failed transfer one more attempt. As in Laravel, the idempotency key changes, because
    * Stripe would answer the old key with the stored failure. The cron first looks for a transfer
    * that an earlier attempt may have created, so this does not pay twice.
+   *
+   * It finds that transfer by external_ref. A row that was tried without one needs a person
+   * who has looked in Stripe and says that there is no transfer.
    */
-  async retryTransfer(id: number) {
+  async retryTransfer(id: number, noTransferAtStripe = false) {
     const row = await this.prisma.transfer_outbox.findUnique({ where: { id: BigInt(id) } });
     if (!row) throw new NotFoundException(`Transfer outbox row #${id} not found.`);
 
     const now = new Date();
+    const unmarked = row.external_ref === null && row.stripe_transfer_id === null && row.attempt > 0;
+    if (row.status === 'failed' && unmarked && !noTransferAtStripe)
+      throw new UnprocessableEntityException(
+        `Row #${id} was tried before without a mark. Look in Stripe for a transfer of ${moneyText(row.amount_cents, row.currency)} to ${row.stripe_account_id}. If there is none, send no_transfer_at_stripe: true.`,
+      );
     const { count } = await this.prisma.transfer_outbox.updateMany({
       where: { id: row.id, status: 'failed' },
       data: {
         status: 'pending',
+        ...(unmarked && { external_ref: `to-${id}-${now.getTime()}` }),
         stripe_idempotency_key: `${row.stripe_idempotency_key}_retry_${Math.floor(now.getTime() / 1000)}`,
         next_attempt_at: now, last_error: null, updated_at: now,
       },
