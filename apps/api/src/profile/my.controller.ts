@@ -7,6 +7,8 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { AccountService } from '../auth/account.service';
+import { PerMinute } from '../common/rate-limit';
 import { ProfileService } from './profile.service';
 import { GovernanceService } from '../governance/governance.service';
 
@@ -18,6 +20,7 @@ export class MyController {
   constructor(
     private readonly profileService: ProfileService,
     private readonly governanceService: GovernanceService,
+    private readonly accounts: AccountService,
   ) {}
 
   @Get('my/export') @Header('Content-Disposition', 'attachment; filename="arteuction-export.json"') @ApiOperation({ summary: 'Export user data (GDPR Art. 20)' })
@@ -26,8 +29,11 @@ export class MyController {
   @Get('my/consents') @ApiOperation({ summary: 'List my consents' })
   consents(@CurrentUser() user: AuthenticatedUser) { return this.governanceService.myConsents(user.id); }
 
-  @Post('my/erasure-request') @HttpCode(200) @ApiOperation({ summary: 'Request data erasure (GDPR Art. 17)' })
-  erasure(@CurrentUser() user: AuthenticatedUser) { return this.governanceService.requestErasure(user.id); }
+  @Post('my/erasure-request') @HttpCode(200) @PerMinute(10) @ApiOperation({ summary: 'Request data erasure (GDPR Art. 17)' })
+  async erasure(@CurrentUser() user: AuthenticatedUser, @Body() body?: { password?: unknown }) {
+    await this.accounts.confirm(user.id, body?.password);
+    return this.governanceService.requestErasure(user.id);
+  }
 
   @Get('my/artworks') @ApiOperation({ summary: "List my artworks" })
   artworks(@CurrentUser() user: AuthenticatedUser, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1, @Query('per_page', new DefaultValuePipe(50), ParseIntPipe) perPage = 50) {

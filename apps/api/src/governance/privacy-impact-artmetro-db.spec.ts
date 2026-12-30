@@ -48,6 +48,7 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
         `DELETE FROM ledger_entries WHERE idempotency_key LIKE '${P}-%'`, `DELETE FROM settlements WHERE stripe_payment_intent_id LIKE '${P}-%'`,
         `DELETE FROM bids WHERE auction_item_id IN (SELECT id FROM auction_items WHERE art_lot_id IN ${lots})`,
         `DELETE FROM auction_items WHERE art_lot_id IN ${lots}`, `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
+        `DELETE FROM auction_fulfillments WHERE auction_item_id NOT IN (SELECT id FROM auction_items)`, `DELETE FROM consignments WHERE artwork_id IN ${works}`,
         `DELETE FROM sell_now_offers WHERE art_lot_id IN ${lots}`, `DELETE FROM art_lots WHERE artwork_id IN ${works}`, `DELETE FROM artworks WHERE slug LIKE '${P}-%'`,
         `DELETE FROM gallery_staff WHERE gallery_id IN (SELECT id FROM galleries WHERE slug LIKE '${P}-%')`, `DELETE FROM galleries WHERE slug LIKE '${P}-%'`,
         `DELETE FROM venues WHERE slug LIKE '${P}-%'`, `DELETE FROM geo_localities WHERE slug LIKE '${P}-%'`,
@@ -103,10 +104,32 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
     expect(artist.subject).toMatchObject({ email: `${P}-artist@test.invalid`, role: 'artist' });
     expect(artist.subject).not.toHaveProperty('password');
     expect(artist.artworks).toHaveLength(1);
+    expect(artist.sales).toMatchObject([{ id: id.lot, artwork_id: id.artwork, status: 'active', sell_now_offers: [{ status: 'paid', agreed_price_cents: 100n }], auction_items: [] }]);
+    expect(JSON.stringify(artist.sales, (_, value) => (typeof value === 'bigint' ? Number(value) : value))).not.toContain('buyer');
     expect(artist.ledger_entries).toMatchObject([{ amount_cents: 45, type: 'credit' }]);
     const buyer = await governance.exportData(n('buyer'));
     expect(buyer.sell_now_offers).toMatchObject([{ id: id.offer, status: 'paid' }]);
-    expect([buyer.artworks, buyer.ledger_entries]).toEqual([[], []]);
+    expect([buyer.artworks, buyer.ledger_entries, buyer.sales]).toEqual([[], [], []]);
+  });
+
+  it('the export has everything personal, and nothing of other people', async () => {
+    const [user, reviewer] = [n('staff'), id.admin];
+    const own = { user_id: id.staff };
+    const profile = await db.artist_profiles.create({ data: { ...own, display_name: 'Staff', slug: `${P}-staff`, bio: 'b', reviewed_by: reviewer } });
+    await db.artist_applications.create({ data: { artist_profile_id: profile.id, motivation: 'm', status: 'submitted', reviewed_by: reviewer } });
+    const policy = await db.governance_policies.create({ data: { type: 'privacy_policy', version: `${P}2`, effective_from: new Date(), is_active: false } });
+    await db.user_consents.create({ data: { ...own, governance_policy_id: policy.id, consented_at: new Date(), ip_address: '10.0.0.2' } });
+    const delivery = await db.auction_fulfillments.create({ data: { auction_item_id: id.item, winner_user_id: id.staff, shipping_name: 'S', shipping_line1: 'Street 1', shipping_city: 'Vidin', shipping_postal_code: '3700', shipping_country: 'BG' } });
+    const data = await governance.exportData(user);
+    expect(data).toMatchObject({
+      artist_profile: { display_name: 'Staff', bio: 'b', artist_applications: [{ motivation: 'm' }] }, consents: [{ ip_address: '10.0.0.2', governance_policies: { version: `${P}2` } }],
+      deliveries: [{ shipping_line1: 'Street 1' }], consignments: [], book_purchases: [], books: [], book_reviews: [],
+    });
+    expect(JSON.stringify(data, (_, value) => (typeof value === 'bigint' ? Number(value) : value))).not.toContain('reviewed_by');
+    expect((await governance.exportData(n('buyer'))).deliveries).toEqual([]);
+    await db.auction_fulfillments.delete({ where: { id: delivery.id } });
+    await db.artist_applications.deleteMany({ where: { artist_profile_id: profile.id } });
+    await db.artist_profiles.delete({ where: { id: profile.id } });
   });
 
   it('lists the offers of the buyer and of the seller', async () => {
@@ -116,6 +139,29 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
       expect(page.data).toMatchObject([{ id: id.offer, artwork: { slug: `${P}-sea` } }]);
     }
     expect((await profile.getMyOffers(n('artist'))).meta.total).toBe(0);
+  });
+
+  it('nobody is erased while a sale still needs them', async () => {
+    const both = [n('buyer'), n('artist')];
+    const refusals = () => Promise.all(both.map((user) => governance.requestErasure(user).then(() => 'erased', (error: Error) => error.message)));
+    // The buyer has paid, the artist has not sent the work, and the lot is still for sale.
+    expect(await refusals()).toEqual([
+      'Your account cannot be erased yet. A work that you bought or sold is not paid or delivered yet.',
+      'Your account cannot be erased yet. A work of yours is for sale. Take it back under My sales, or write to us if somebody else sells it for you. A work that you bought or sold is not paid or delivered yet.',
+    ]);
+    // The whole payment was given back, but now the buyer leads an auction.
+    await db.settlements.updateMany({ where: { stripe_payment_intent_id: `${P}-pi` }, data: { status: 'refunded' } });
+    const bid = await db.bid.create({ data: { auction_item_id: id.item, user_id: id.buyer, amount_cents: 5000n, status: 'accepted' } });
+    expect((await refusals())[0]).toBe('Your account cannot be erased yet. You have the highest bid in an auction that is not decided.');
+    // Won, and on its way.
+    await db.bid.update({ where: { id: bid.id }, data: { status: 'won' } });
+    await db.auctionItem.update({ where: { id: id.item }, data: { status: 'sold', winning_bid_id: bid.id, fulfillment_status: 'shipped' } });
+    expect(await refusals()).toEqual([expect.stringMatching(/yet\. A work that you bought/), expect.stringMatching(/not paid or delivered yet\.$/)]);
+    expect((await db.user.findUniqueOrThrow({ where: { id: id.buyer } })).email).toBe(`${P}-buyer@test.invalid`);
+
+    await db.auctionItem.update({ where: { id: id.item }, data: { status: 'open', winning_bid_id: null, fulfillment_status: 'none' } });
+    await db.bid.delete({ where: { id: bid.id } });
+    await db.settlements.updateMany({ where: { stripe_payment_intent_id: `${P}-pi` }, data: { status: 'completed' } });
   });
 
   it('erasure removes who the user was and every way in, and keeps the sales', async () => {
@@ -134,6 +180,12 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
     for (const [name, owner] of [[`${P}-own-token`, user.id], [other, id.buyer]] as const)
       await db.personal_access_tokens.create({ data: { name, token: name, tokenable_type: 'App\\Models\\User', tokenable_id: owner } });
 
+    await db.admin_audit_log.create({ data: { actor_id: user.id, subject_type: 'User', subject_id: user.id, action: 'login', payload: '{"ip":"10.0.0.3"}', created_at: new Date() } });
+    // A gallery holds a work of this person, and has prepared a lot. Nobody can sell it afterwards.
+    const work = await db.artworks.create({ data: { user_id: user.id, title: 'Left', slug: `${P}-left`, status: 'listed' } });
+    const consignment = await db.consignments.create({ data: { artwork_id: work.id, owner_id: user.id, consignor_id: user.id, commission_bps: 1000, status: 'active' } });
+    const draft = await db.art_lots.create({ data: { artwork_id: work.id, consignor_id: user.id, consignment_id: consignment.id, status: 'draft' } });
+
     await Promise.all([1, 2].map(() => governance.requestErasure(Number(user.id)))); // twice at once
     await governance.requestErasure(Number(user.id));
 
@@ -151,6 +203,12 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
     expect((await db.user_consents.findFirstOrThrow({ where: { user_id: user.id } })).withdrawn_at).not.toBeNull();
     expect(await db.sell_now_offers.count({ where: { id: offer.id } })).toBe(1);
     expect(await db.domain_events.count({ where: { idempotency_key: `user.erased:${user.id}` } })).toBe(1);
+
+    expect((await db.sell_now_offers.findUniqueOrThrow({ where: { id: offer.id } })).status).toBe('expired'); // nobody can accept it any more
+    expect((await db.admin_audit_log.findFirstOrThrow({ where: { actor_id: user.id, action: 'login' } })).payload).toBeNull(); // the address of the sign-in
+    await db.admin_audit_log.deleteMany({ where: { actor_id: user.id } });
+    expect((await db.consignments.findUniqueOrThrow({ where: { id: consignment.id } })).status).toBe('terminated');
+    expect((await db.art_lots.findUniqueOrThrow({ where: { id: draft.id } })).status).toBe('archived');
 
     await expect(governance.requestErasure(n('admin'))).rejects.toThrow(UnprocessableEntityException);
     expect((await db.user.findUniqueOrThrow({ where: { id: id.admin } })).name).toBe(`${P}-admin`);

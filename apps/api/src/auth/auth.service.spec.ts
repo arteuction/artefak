@@ -45,6 +45,7 @@ const STUB_USER = {
 const fn = () => jest.fn() as any;
 const mockPrisma = {
   user: { findUnique: fn(), findFirst: fn(), create: fn(), update: fn() },
+  refresh_tokens: { count: fn() },
   $executeRaw: fn(),
   $queryRaw: fn(),
   $transaction: fn(),
@@ -137,7 +138,17 @@ describe('Phase 0.3V — AuthService', () => {
     }]);
     mockPrisma.$queryRaw.mockResolvedValueOnce([]); // used too long ago
     mockPrisma.$executeRaw.mockResolvedValue(1);
+    mockPrisma.refresh_tokens.count.mockResolvedValueOnce(1);
     await expect(svc.rotateRefreshToken('revoked-token')).rejects.toThrow(ForbiddenException);
+  });
+
+  it('AS7b: rotateRefreshToken — a token that is deleted at this moment is no theft', async () => {
+    mockPrisma.$queryRaw.mockResolvedValueOnce([{ id: 1, user_id: 1, revoked_at: null, expires_at: new Date(Date.now() + 10000) }]);
+    mockPrisma.$queryRaw.mockResolvedValueOnce([]);
+    mockPrisma.$executeRaw.mockClear().mockResolvedValue(0);
+    mockPrisma.refresh_tokens.count.mockResolvedValueOnce(0);
+    await expect(svc.rotateRefreshToken('deleted-token')).rejects.toThrow(UnauthorizedException);
+    expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(1); // the sessions that were opened meanwhile are not ended
   });
 
   it('AS8: rotateRefreshToken — token expired: throws UnauthorizedException', async () => {

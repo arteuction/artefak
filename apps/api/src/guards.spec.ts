@@ -28,6 +28,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ProfileController } from './profile/profile.controller';
 import { ProfileService } from './profile/profile.service';
+import { AccountService } from './auth/account.service';
 import { GovernanceService } from './governance/governance.service';
 import { BidController } from './auction/bid.controller';
 import { LibraryController } from './library/library.controller';
@@ -108,6 +109,7 @@ describe('Phase 0.3B — Controller guards', () => {
             getUserBids: async () => ({ data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } }),
           },
         },
+        { provide: AccountService, useValue: { confirm: async () => ({}) } },
         {
           provide: GovernanceService,
           useValue: { myConsents: async () => [], requestErasure: async () => ({ status: 'scheduled' }), exportData: async () => ({ status: 'queued' }) },

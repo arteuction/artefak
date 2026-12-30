@@ -18,7 +18,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Field | Value |
 |---|---|
 | `origin/main` | `00d9505e`, the merge of PR #31. Nothing below is merged |
-| Open pull requests, in this order | #32, #33, #35 to #40, #42 to #49, #51 to #66, and the one with this file. Each is stacked on the one before |
+| Open pull requests, in this order | #32, #33, #35 to #40, #42 to #49, #51 to #67, and the one with this file. Each is stacked on the one before |
 | Open pull requests to `main` directly | #34, #41 and #50. Their security check fails until #32 is merged |
 | Workflows | `ci.yml`, `deploy.yml`, `security.yml`, `staging.yml` |
 
@@ -28,7 +28,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 
 | Capability | State in `apps/api/src` |
 |---|---|
-| Accounts and permissions | Works. JWT with rotating refresh tokens, passwords of Laravel users, 12 policies. A forgotten password can be changed with a link from an e-mail; Laravel has no such thing |
+| Accounts and permissions | Works. JWT with rotating refresh tokens, passwords of Laravel users, 12 policies. A forgotten password can be changed with a link from an e-mail; Laravel has no such thing. People change their name, password and address, download their data and delete their account on `/account` |
 | Auctions | Works: bids with a reserved card payment, automatic bids (off by default), reserve price, closing, winners |
 | Stripe | Checkout, bids with 3-D Secure, transfers, refunds, reversals, payouts of connected accounts. Webhook events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `payment_intent.*` (3), `charge.refunded`, `refund.*` (3), `payout.*` (3) |
 | Settlement | The same amounts as Laravel in 1,200 cases (`tests/Fixtures/settlement-vectors.json`). Not compared with real past sales |

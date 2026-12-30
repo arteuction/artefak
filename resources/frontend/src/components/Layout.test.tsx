@@ -141,7 +141,7 @@ describe('Layout — logged out', () => {
 describe('Layout — logged in as artist', () => {
     it('shows user name', () => {
         renderLayout(makeUser('artist'));
-        expect(screen.getByText('Иван Петров')).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Иван Петров' })).toHaveAttribute('href', '/account');
     });
 
     it('shows My works link for artist role', () => {

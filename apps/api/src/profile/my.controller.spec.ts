@@ -25,6 +25,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { Injectable } from '@nestjs/common';
 import { MyController } from './my.controller';
 import { ProfileService } from './profile.service';
+import { AccountService } from '../auth/account.service';
 import { GovernanceService } from '../governance/governance.service';
 import jwt from 'jsonwebtoken';
 
@@ -80,6 +81,7 @@ describe('Phase 0.3U — MyController', () => {
       providers: [
         TestJwtStrategy,
         { provide: ProfileService, useValue: mockProfileService },
+        { provide: AccountService, useValue: { confirm: async () => ({}) } },
         { provide: GovernanceService, useValue: mockGovernanceService },
       ],
     }).compile();

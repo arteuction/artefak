@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { day, flag, oneOf, optionalText, text, whole } from '../common/input';
 import { filterOf, filters, paged } from '../common/paged';
+import { SIGN_INS } from '../auth/auth.types';
 import { PrismaService } from '../prisma.service';
 import { compareWithStripe } from '../settlement/compare-with-stripe';
 import { recordAudit } from './audit';
@@ -9,9 +10,6 @@ type Query = Record<string, any>;
 const newest = [{ created_at: 'desc' }, { id: 'desc' }];
 const TIE_POLICIES     = ['first_wins', 'last_wins', 'admin_decides'] as const;
 const MAX_BID_POLICIES = ['disabled', 'enabled', 'required'] as const;
-
-/** What AuthController writes for everybody who has an account. */
-const SIGN_INS = ['register', 'login', 'logout', 'password_reset'];
 
 /** Audit log, rulesets, split profiles, reconciliation, payouts, evidence and domain events for staff. */
 @Injectable()

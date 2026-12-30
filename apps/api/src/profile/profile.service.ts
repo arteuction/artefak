@@ -44,6 +44,11 @@ export class ProfileService {
     });
   }
 
+  async updateUser(userId: number, dto: Record<string, unknown> = {}) {
+    await this.prisma.user.update({ where: { id: BigInt(userId) }, data: { name: text(dto?.name, 'name', 255), updated_at: new Date() }, select: { id: true } });
+    return this.getUser(userId);
+  }
+
   async getWatchlist(userId: number) {
     const rows = await this.prisma.watchlist.findMany({
       where: { user_id: BigInt(userId) },

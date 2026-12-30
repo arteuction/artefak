@@ -31,6 +31,7 @@ import { Injectable } from '@nestjs/common';
 
 import { ProfileController } from './profile.controller';
 import { ProfileService } from './profile.service';
+import { AccountService } from '../auth/account.service';
 import { GovernanceService } from '../governance/governance.service';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 
@@ -139,6 +140,7 @@ describe('Phase 0.3F — Profile controller', () => {
       controllers: [ProfileController],
       providers: [
         { provide: ProfileService, useValue: mockProfileService },
+        { provide: AccountService, useValue: { confirm: async () => ({}) } },
         { provide: GovernanceService, useValue: { myConsents: async () => [], requestErasure: async () => ({ status: 'scheduled' }), exportData: async () => ({ status: 'queued' }) } },
         TestJwtStrategy,
       ],

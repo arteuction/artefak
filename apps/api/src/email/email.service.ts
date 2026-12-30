@@ -143,10 +143,27 @@ export class EmailService {
     ], { label: 'Choose a new password', path: `/reset-password#token=${token}` });
   }
 
-  sendPasswordChanged(to: string): Promise<void> {
+  sendPasswordChanged(to: string, byLink: boolean): Promise<void> {
     return this.letter(to, 'Your ARTeuCtion password was changed', [
-      'The password of your ARTeuCtion account was changed, and every device was signed out.',
-      'If it was not you, choose a new password now. Also change the password of this mailbox, because the change was made with a link that was sent to it.',
+      byLink ? 'The password of your ARTeuCtion account was changed, and every device was signed out.'
+        : 'The password of your ARTeuCtion account was changed on its account page, and every other device was signed out.',
+      `If it was not you, choose a new password now.${byLink ? ' Also change the password of this mailbox, because the change was made with a link that was sent to it.' : ''}`,
     ], { label: 'Choose a new password', path: '/forgot-password' });
+  }
+
+  /** To the new address. Anybody can type the address of somebody else, so the message carries no text of theirs. */
+  sendEmailChange(to: string, token: string): Promise<void> {
+    return this.letter(to, 'Confirm your new ARTeuCtion e-mail address', [
+      'Somebody wants to use this address for their ARTeuCtion account. If it was you, open the link below while you are signed in. It works once and for one hour.',
+      'If it was not you, ignore this message. Then nothing changes.',
+    ], { label: 'Use this address', path: `/confirm-email#token=${token}` });
+  }
+
+  /** To the old address. It does not name the new one, because this mailbox may have a new owner. */
+  sendEmailChanged(to: string): Promise<void> {
+    return this.letter(to, 'Your ARTeuCtion e-mail address was changed', [
+      'Your ARTeuCtion account has a new e-mail address. Sign in with that one from now on. We will not write to this address again.',
+      'If it was not you, please contact us at once.',
+    ], { label: 'Open ARTeuCtion', path: '/' });
   }
 }

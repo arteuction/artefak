@@ -10,6 +10,7 @@
   BadRequestException,
 } from '@nestjs/common';
 import { Response, Request } from 'express';
+import { AccountService } from './account.service';
 import { AuthService } from './auth.service';
 import { PasswordResetService } from './password-reset.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
@@ -52,7 +53,7 @@ function registration(body: Record<string, unknown> | undefined): [name: string,
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService, private readonly passwords: PasswordResetService) {}
+  constructor(private readonly authService: AuthService, private readonly passwords: PasswordResetService, private readonly accounts: AccountService) {}
 
   // â”€â”€ POST /api/v1/auth/register â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   @Post('register')
@@ -147,7 +148,7 @@ export class AuthController {
     @CurrentUser() user: AuthenticatedUser,
     @Res({ passthrough: true }) res: Response,
   ) {
-    await this.authService.revokeAllForUser(user.id);
+    await this.accounts.signOutEverywhere(user.id);
     res.clearCookie('refresh_token', { path: '/api/v1/auth' });
   }
 
@@ -196,5 +197,46 @@ export class AuthController {
     if (refreshToken) await this.authService.revokeToken(refreshToken);
     res.clearCookie('refresh_token', { path: '/api/v1/auth' });
     return { reset: true };
+  }
+
+  // ── POST /api/v1/auth/change-password ─────────────────────────────────────
+  /** Ends every session of the account and opens a new one for this browser. */
+  @Post('change-password')
+  @PerMinute(10)
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  async changePassword(
+    @CurrentUser() { id }: AuthenticatedUser,
+    @Body() body: { current_password?: unknown; password?: unknown },
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const user = await this.accounts.changePassword(id, body?.current_password, newPassword(body?.password));
+    await this.authService.logAuthEvent(id, 'password_change', req.ip);
+    const { accessToken, refreshToken } = await this.authService.issueTokenPair(user);
+    res.cookie('refresh_token', refreshToken, REFRESH_COOKIE_OPTIONS);
+    return { access_token: accessToken };
+  }
+
+  // ── POST /api/v1/auth/change-email ────────────────────────────────────────
+  @Post('change-email')
+  @PerMinute(5)
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  async changeEmail(@CurrentUser() { id }: AuthenticatedUser, @Body() body: { password?: unknown; email?: unknown }) {
+    await this.accounts.sendEmailLink(id, body?.password, address(body?.email));
+    return { sent: true };
+  }
+
+  // ── POST /api/v1/auth/confirm-email-change ────────────────────────────────
+  @Post('confirm-email-change')
+  @PerMinute(10)
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  async confirmEmailChange(@CurrentUser() { id }: AuthenticatedUser, @Body() body: { token?: unknown }, @Req() req: Request) {
+    if (typeof body?.token !== 'string' || !body.token) throw new BadRequestException('token is required');
+    await this.accounts.confirmEmail(id, body.token);
+    await this.authService.logAuthEvent(id, 'email_change', req.ip);
+    return { changed: true };
   }
 }

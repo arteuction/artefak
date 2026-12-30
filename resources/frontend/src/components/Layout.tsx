@@ -74,9 +74,9 @@ export default function Layout() {
                     <div className="flex items-center gap-3 text-sm shrink-0">
                         {user ? (
                             <>
-                                <span className="text-[var(--color-text-muted)] hidden sm:block truncate max-w-[160px]">
+                                <NavLink to="/account" title="My account" className={(link) => `${navLinkClass(link)} truncate max-w-[160px]`}>
                                     {user.name}
-                                </span>
+                                </NavLink>
                                 <button
                                     onClick={handleLogout}
                                     className="text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"

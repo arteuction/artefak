@@ -2,6 +2,7 @@
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { AuthService } from './auth.service';
+import { AccountService } from './account.service';
 import { AuthController } from './auth.controller';
 import { PasswordResetService } from './password-reset.service';
 import { AuthorizationService } from './authorization.service';
@@ -24,13 +25,14 @@ import { GatewayModule } from '../realtime/gateway.module';
   providers: [
     AuthService,
     PasswordResetService,
+    AccountService,
     AuthorizationService,
     JwtStrategy,
     JwtRefreshStrategy,
     RolesGuard,
     EmailService,
   ],
-  exports: [AuthService, AuthorizationService, JwtStrategy, JwtRefreshStrategy, RolesGuard],
+  exports: [AuthService, AccountService, AuthorizationService, JwtStrategy, JwtRefreshStrategy, RolesGuard],
 })
 export class AuthModule {}
 

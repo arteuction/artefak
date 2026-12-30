@@ -6,7 +6,9 @@ import {
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
+import { AccountService } from '../auth/account.service';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { PerMinute } from '../common/rate-limit';
 import { ProfileService } from './profile.service';
 import { GovernanceService } from '../governance/governance.service';
 
@@ -18,12 +20,19 @@ export class ProfileController {
   constructor(
     private readonly profileService: ProfileService,
     private readonly governanceService: GovernanceService,
+    private readonly accounts: AccountService,
   ) {}
 
   @Get()
   @ApiOperation({ summary: 'Get authenticated user profile' })
   getProfile(@CurrentUser() user: AuthenticatedUser) {
     return this.profileService.getUser(user.id);
+  }
+
+  @Patch()
+  @ApiOperation({ summary: 'Change the own name' })
+  updateProfile(@CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
+    return this.profileService.updateUser(user.id, body);
   }
 
   @Get('bids')
@@ -146,9 +155,9 @@ export class ProfileController {
   @Post('erasure-request')
   @HttpCode(200)
   @ApiOperation({ summary: 'Request account data erasure (GDPR Art. 17)' })
-  requestErasure(
-    @CurrentUser() user: AuthenticatedUser,
-  ) {
+  @PerMinute(10)
+  async requestErasure(@CurrentUser() user: AuthenticatedUser, @Body() body?: { password?: unknown }) {
+    await this.accounts.confirm(user.id, body?.password);
     return this.governanceService.requestErasure(user.id);
   }
 

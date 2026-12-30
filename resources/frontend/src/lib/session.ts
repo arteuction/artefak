@@ -71,6 +71,23 @@ function refresh(): Promise<void> {
 const oneTabAtATime = (work: () => Promise<void>): Promise<void> =>
     navigator.locks ? navigator.locks.request('session-refresh', work) : work();
 
+/**
+ * Sends a request that ends every session and answers with a new one. While it runs, no tab may renew its token:
+ * the API no longer knows the old cookie, so that tab would sign everybody out here.
+ */
+export async function replaceSession(path: string, body: object): Promise<void> {
+    const token = await currentToken();
+    try {
+        await oneTabAtATime(async () => {
+            const { data } = await axios.post<{ access_token: string }>(`${API_BASE}${path}`, body, { withCredentials: true, headers: token ? { Authorization: `Bearer ${token}` } : {} });
+            setAccessToken(data.access_token);
+        });
+    } catch (error) {
+        if (isStatus(error, 401)) await refresh(); // the session has ended somewhere else: the page starts over
+        throw error;
+    }
+}
+
 /** The token to send, renewed when it is about to expire. Null for guests. */
 export async function currentToken(): Promise<string | null> {
     const missing = accessToken === null && hasSession();
