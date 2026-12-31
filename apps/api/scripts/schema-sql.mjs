@@ -16,6 +16,8 @@ import mariadb from 'mariadb';
 const FILE = new URL('../prisma/migrations/0_laravel_baseline/migration.sql', import.meta.url);
 /** Tables whose rows come from migrations. Laravel reads in `migrations` what it does not have to do again. */
 const WITH_ROWS = { migrations: 'id', split_profiles: 'id' };
+/** Laravel writes in these by itself, also while it migrates. */
+const OF_THE_FRAMEWORK = /^(pulse_\w+|cache|cache_locks|sessions|jobs|job_batches|failed_jobs)$/;
 const HEADER = `-- Everything that the Laravel migrations create, made by scripts/schema-sql.mjs. Do not edit by hand.
 -- A new database: npx prisma migrate deploy
 -- A database that Laravel has made, once before that: npx prisma migrate resolve --applied 0_laravel_baseline
@@ -41,7 +43,7 @@ async function schema() {
   const parts = [];
   for (const { name: table } of objects) {
     if (table === '_prisma_migrations') continue;
-    if (process.argv.length > 2 && !WITH_ROWS[table] && (await db.query(`SELECT 1 FROM ${name(table)} LIMIT 1`)).length)
+    if (process.argv.length > 2 && !WITH_ROWS[table] && !OF_THE_FRAMEWORK.test(table) && (await db.query(`SELECT 1 FROM ${name(table)} LIMIT 1`)).length)
       throw new Error(`The table ${table} has rows. If a migration makes them, add it to WITH_ROWS. Otherwise use an empty database.`);
     const [created] = await db.query(`SHOW CREATE TABLE ${name(table)}`);
     parts.push(`${created['Create Table'].replace(/ AUTO_INCREMENT=\d+/, '')};\n`);
