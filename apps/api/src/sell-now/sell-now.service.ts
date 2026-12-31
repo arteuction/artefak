@@ -4,7 +4,8 @@ import {
 import type { Prisma, sell_now_offers } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { appUrl } from '../common/public-urls';
-import { sellsLot } from '../art-lot/lot-rules';
+import { assertDirectSale, sellsLot } from '../art-lot/lot-rules';
+import { euro } from '../common/input';
 import { markLotSold } from '../art-lot/mark-lot-sold';
 import { declineUndecided, releaseOutbid } from '../auction/undecided-bids';
 import { appendDomainEvent } from '../settlement/append-domain-event';
@@ -20,7 +21,7 @@ export interface CreateSellNowOfferDto {
 
 interface LockedLot {
   id: bigint; status: string; consignor_id: bigint | null; consignment_id: bigint | null; gallery_id: bigint | null;
-  buy_now_price_cents: bigint | null; buy_now_expires_at: Date | null; currency: string;
+  buy_now_price_cents: bigint | null; buy_now_expires_at: Date | null; currency: string; split_profile_key: string;
 }
 
 const isStaff = (user: AuthenticatedUser) => user.role === 'admin' || user.role === 'operator';
@@ -40,6 +41,7 @@ export class SellNowService {
     return this.withLockedLot(BigInt(artLotId), async (tx, lot, now) => {
       if (lot.status !== 'active') throw new UnprocessableEntityException(`The lot is not available for offers (status: ${lot.status}).`);
       if (await sellsLot(tx, lot, buyerId)) throw new UnprocessableEntityException('You cannot make an offer for your own lot.');
+      assertDirectSale(lot);
       const active = await tx.sell_now_offers.findFirst({
         where: { art_lot_id: lot.id, buyer_id: BigInt(buyerId), status: { notIn: ['rejected', 'expired', 'closed'] } },
         select: { id: true },
@@ -216,6 +218,8 @@ export class SellNowService {
     });
     if (!offer) throw new NotFoundException(`Accepted offer ${offerId} not found`);
 
+    euro(offer.currency); // offers from before this rule
+
     // Reuse an open session, so that one offer cannot be paid twice.
     if (offer.stripe_checkout_session_id) {
       const open = await this.stripe.retrieveSession(offer.stripe_checkout_session_id);
@@ -282,6 +286,7 @@ export class SellNowService {
   private async sellLot(
     tx: Prisma.TransactionClient, lot: LockedLot, offer: sell_now_offers, price: bigint, idempotencyKey: string, now: Date,
   ): Promise<bigint[]> {
+    assertDirectSale({ currency: offer.currency, split_profile_key: lot.split_profile_key });
     const open = { art_lot_id: lot.id, status: { in: ['pending' as const, 'open' as const] } };
     if (await tx.bid.count({ where: { auction_item: open, status: 'accepted' } }))
       throw new UnprocessableEntityException('The lot already has bids in an auction.');
@@ -309,7 +314,7 @@ export class SellNowService {
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM auction_items WHERE art_lot_id = ${lotId} ORDER BY id FOR UPDATE`;
       const [lot] = await tx.$queryRaw<LockedLot[]>`
-        SELECT id, status, consignor_id, consignment_id, gallery_id, buy_now_price_cents, buy_now_expires_at, currency
+        SELECT id, status, consignor_id, consignment_id, gallery_id, buy_now_price_cents, buy_now_expires_at, currency, split_profile_key
         FROM art_lots WHERE id = ${lotId} FOR UPDATE
       `;
       if (!lot) throw new NotFoundException(`Art lot ${lotId} not found`);

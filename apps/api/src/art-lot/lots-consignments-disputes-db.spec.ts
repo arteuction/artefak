@@ -313,8 +313,8 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
       const id = await draft();
       await expect(consignments.approve(id, other)).rejects.toThrow(ForbiddenException);
       await expect(consignments.approve(id, sales)).rejects.toThrow(ForbiddenException);
-      await expect(consignments.requestChanges(id, curator, ' ')).rejects.toThrow(UnprocessableEntityException);
-      await consignments.requestChanges(id, curator, 'Please add photos');
+      await expect(consignments.requestChanges(id, curator, { reason: ' ' })).rejects.toThrow(UnprocessableEntityException);
+      await consignments.requestChanges(id, curator, { reason: 'Please add photos' });
       expect((await consignments.approve(id, curator)).status).toBe('active');
       await expect(consignments.activate(id, owner)).rejects.toThrow(UnprocessableEntityException);
       expect(await events('Consignment', id)).toEqual(['consignment.changes_requested', 'consignment.approved']);

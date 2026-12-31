@@ -147,7 +147,7 @@ const valid = await bcrypt.compare(password, normalizeBcryptHash(user.password))
 
 The full path to verify:
 
-1. POST `/api/v1/auctions/{id}/items/{itemId}/checkout-session` → Stripe creates session
+1. POST `/api/v1/sell-now-offers/{offer}/checkout-session` → Stripe creates session (auction bids pay with a reserved amount instead)
 2. Customer completes payment → Stripe sends `checkout.session.completed` to webhook endpoint
 3. `StripeWebhookController` verifies signature (`STRIPE_WEBHOOK_SECRET`)
 4. `WebhookHandlerService` deduplicates by `stripe_event_id` (unique constraint in `webhook_events`)

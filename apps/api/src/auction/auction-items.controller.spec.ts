@@ -5,7 +5,6 @@
  * AI2  POST /auction-items/:item/re-authorize    — 200 auth
  * AI3  POST /auction-items/:item/ship            — 200 auth
  * AI4  POST /auction-items/:item/confirm-delivery — 200 auth
- * AI5  POST /auction-items/:item/checkout-session — 201 winner creates checkout URL
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
@@ -34,14 +33,7 @@ class TestJwtStrategy extends PassportStrategy(Strategy, 'jwt') {
 }
 
 const mockService = {
-  getBidHistory: async () => [
-    { id: 1, amount_cents: 50000, status: 'accepted', bid_type: 'live', created_at: null },
-  ],
-  createCheckoutSession: async (_itemId: number, _userId: number, _body: Record<string, unknown>) => ({
-    checkout_url: 'https://checkout.stripe.com/test/cs_test123',
-    amount_cents: 25000,
-    currency: 'eur',
-  }),
+  getBidHistory: async (item: number, user: number) => ({ data: [{ id: 1, auction_item_id: item, amount_cents: 50000, status: 'accepted', created_at: null }], meta: { total: 1 }, user }),
 };
 
 const mockPayments = {
@@ -78,11 +70,11 @@ describe('Phase 0.3S — Auction items controller', () => {
 
   afterAll(async () => { await app.close(); });
 
-  it('AI1: GET /auction-items/:item/bid-history returns 200 (public)', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/auction-items/1/bid-history' });
+  it('AI1: bid-history needs a session and passes who asks', async () => {
+    expect((await app.inject({ method: 'GET', url: '/api/v1/auction-items/1/bid-history' })).statusCode).toBe(401);
+    const res = await app.inject({ method: 'GET', url: '/api/v1/auction-items/1/bid-history', headers: { authorization: `Bearer ${makeToken('buyer')}` } });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(Array.isArray(body)).toBe(true);
+    expect(res.json()).toMatchObject({ user: 1, data: [{ auction_item_id: 1 }] });
   });
 
   const post = (action: string, role: string, payload: object = {}) => app.inject({
@@ -107,16 +99,4 @@ describe('Phase 0.3S — Auction items controller', () => {
     expect(res.json()).toMatchObject({ winner_user_id: 1 });
   });
 
-  it('AI5: POST /auction-items/:item/checkout-session returns 201 with checkout_url', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/auction-items/1/checkout-session',
-      payload: { success_url: 'https://example.com/success', cancel_url: 'https://example.com/cancel' },
-      headers: { authorization: `Bearer ${makeToken('buyer')}`, 'content-type': 'application/json' },
-    });
-    expect(res.statusCode).toBe(201);
-    const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('checkout_url');
-    expect(body).toHaveProperty('amount_cents', 25000);
-    expect(body).toHaveProperty('currency', 'eur');
-  });
 });

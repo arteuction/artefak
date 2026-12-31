@@ -31,7 +31,7 @@ describeWithDb('Automatic bids on MariaDB', () => {
     if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
     await cleanup();
     payments = new BidPaymentService(db, stripe as any, new BidConcurrencyService(db, gateway as any));
-    auctions = new AuctionService(db, stripe as any);
+    auctions = new AuctionService(db);
     const user = async (key: string) => Number((await db.user.create({ data: { name: key, email: `${P}-${key}@test.invalid`, password: 'x' } as any })).id);
     seller = await user('seller'); ana = await user('ana'); bob = await user('bob'); eve = await user('eve');
     artworkId = (await db.artworks.create({

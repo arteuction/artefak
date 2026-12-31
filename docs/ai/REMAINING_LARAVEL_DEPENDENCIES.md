@@ -155,7 +155,7 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | # | Gap |
 |---|---|
 | G8 | Buying a paid book answers 503 until L2 is decided. The code is ready and tested with `library_80_10_10`: set `bookProfile` in `library.service.ts`, and add the profile to `split-profile.ts` if it is a new one. Free books work |
-| G9 | Auction checkout sessions require item status `won`, which does not exist, so the endpoint always refuses. Winning bids are paid by capture. Decide whether to remove it |
+| G9 | Auction checkout sessions required the item status `won`, which does not exist, so the endpoint always refused. Winning bids are paid by capture. Removed (Section M) |
 | G12 | Laravel and NestJS both take events from `domain_events`, and an event goes to the first one. Laravel marks events it has no handler for as done, among them `bid.placed`. Run one of them: `SCHEDULER_ENABLED=false` here, or stop `outbox:dispatch` there |
 
 ## Section H: Lot closing, transfers and payouts (2026-12-30)
@@ -467,3 +467,20 @@ Tested on MariaDB in `gallery/galleries-payouts-db.spec.ts` and `art-lot/lots-co
 - **The share of an artist from a sale of art is recorded, but nothing pays it out yet.**
 - **Watchlist**: every entry has the title and picture of what is watched. `subject` is `null` when it is not public any more, and what is not public cannot be added.
 - **Disputes** show the names of the person who opened it and of the one who works on it. A person has one open dispute of a kind about the same thing. Those of other people do not stand in the way.
+
+### Bids, lots, consents and reports
+
+Tested on MariaDB in `answers-db.spec.ts`.
+
+- **History of bids** (`GET /auction-items/{item}/bid-history`) needs a login. While the lot is open, people see their own bids, and all of them when it is decided. No list says which bids were automatic, because others would learn that the leader has a maximum.
+- **A win** is found by the winning bid too, because a lot that was closed by Laravel has no `winner_user_id`. The winner can then give the address for the delivery.
+- **A won lot has no payment page.** The route for one was removed. It asked for a status that does not exist, so it always refused. Bids are paid with a reserved amount.
+- **A lot whose split profile does not exist** cannot be put into an auction, and an auction with such a lot cannot be published or opened.
+- **Prices are in EUR only**, for lots, auctions and books, because only sales in euro can be settled. Staff can set an older book to EUR.
+- **Lots** keep the split profile. Only staff choose another one than the standard, and only for an auction, because offers and fixed prices are always divided by the standard profile. A lot of a consignment is made with `POST /consignments/{consignment}/create-lot` only.
+- **Offers for a lot** show the seller who made them, with the note. A buyer sees only their own.
+- **Consignments**: the public list was removed, because an agreement between an owner and a gallery is private. The parties, the gallery and the staff see it. `GET /ops/active-consignments` is for admins.
+- **Consents** are the proof under the GDPR. They keep the address of the visitor, the browser and the dates. Only an active version can be accepted. Asking twice to withdraw keeps the first date.
+- **Identity documents** cannot be sent with an application (422), because there is no private upload for them. Staff and the applicant see whether one was sent through Laravel (`has_id_document`), not where it is.
+- **Reports of the staff** have pages and a total. A transfer says for which sale and whom it is.
+- **Health** (`GET /health`): 503 when the database does not answer, so a container that can answer nothing gets no visitors. `APP_VERSION` names the build. No limit applies to monitors.

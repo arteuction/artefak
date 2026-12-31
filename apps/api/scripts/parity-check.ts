@@ -220,8 +220,6 @@ const NESTJS_ROUTES: string[] = [
   'GET /v1/governance/policies',
   'POST /v1/governance/policies/:governancePolicy/consent',
   'DELETE /v1/governance/policies/:governancePolicy/consent',
-  // Active consignments
-  'GET /v1/active-consignments',
   // Consignment transitions
   'POST /v1/consignments/:consignment/activate',
   'POST /v1/consignments/:consignment/approve',

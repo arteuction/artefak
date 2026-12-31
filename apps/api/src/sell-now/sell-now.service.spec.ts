@@ -28,7 +28,7 @@ const USER = { id: 1, email: 'u@test.invalid', role: 'buyer', emailVerifiedAt: n
 const STUB_OFFER = {
   id: BigInt(1), art_lot_id: BigInt(1), buyer_id: BigInt(10),
   offered_price_cents: BigInt(5000), counter_price_cents: null,
-  agreed_price_cents: null, currency: 'BGN', status: 'pending',
+  agreed_price_cents: null, currency: 'EUR', status: 'pending',
   notes: null, created_at: new Date(), updated_at: new Date(),
 };
 
@@ -86,7 +86,7 @@ describe('Phase 0.3V — SellNowService', () => {
   it('SN11: checkoutSession — accepted offer: returns the url of the payment page', async () => {
     const acceptedOffer = {
       ...STUB_OFFER, status: 'accepted', agreed_price_cents: BigInt(5000),
-      art_lots: { artworks: { title: 'Test Artwork' }, currency: 'BGN' },
+      art_lots: { artworks: { title: 'Test Artwork' }, currency: 'EUR' },
     };
     mockPrisma.sell_now_offers.findFirst.mockResolvedValueOnce(acceptedOffer);
     mockPrisma.sell_now_offers.updateMany.mockResolvedValueOnce({ count: 1 });

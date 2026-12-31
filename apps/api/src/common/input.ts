@@ -56,3 +56,9 @@ export function moment(value: unknown, field: string): Date {
   // A TIMESTAMP column of MariaDB ends in January 2038.
   return result && !isNaN(result.getTime()) && result.getUTCFullYear() >= 1971 && result.getUTCFullYear() < 2038 ? result : fail(`${field} must be a date and time (YYYY-MM-DDTHH:MM:SSZ).`);
 }
+
+/** Only sales in euro can be settled, so another currency is refused before anybody pays. */
+export function euro(value: unknown, field = 'currency'): 'EUR' {
+  if (value === undefined || value === null || value === 'EUR') return 'EUR';
+  throw new UnprocessableEntityException(`${field} must be EUR.`);
+}

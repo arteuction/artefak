@@ -4,7 +4,6 @@
  * PR1   getGalleryOffers    â€” stub always returns empty paged response
  * PR7   getMyArtworks       â€” delegates with correct pagination
  * PR8   getWonItems         â€” delegates with correct pagination
- * PR9   getUserBids         â€” delegates with correct pagination
  * PR10  removeFromWatchlist â€” entry not found: throws NotFoundException
  * PR11  removeFromWatchlist â€” entry found: deletes and returns { deleted: true }
  * PR12  getWatchlist        â€” returns watchlist entries
@@ -69,13 +68,6 @@ describe('Phase 0.3U â€” ProfileService', () => {
     const result = await svc.getWonItems(1, 1, 10);
     expect(result.meta.current_page).toBe(1);
     expect(result.meta.per_page).toBe(10);
-  });
-
-  it('PR9: getUserBids â€” delegates with correct pagination', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
-    const result = await svc.getUserBids(1, 3, 15);
-    expect(result.meta.current_page).toBe(3);
-    expect(result.meta.per_page).toBe(15);
   });
 
   it('PR10: removeFromWatchlist â€” entry not found: throws NotFoundException', async () => {

@@ -1,11 +1,11 @@
 import { randomUUID } from 'crypto';
 import { Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { flag, oneOf, optionalText, optionalWhole, text, whole } from '../common/input';
+import { euro, flag, oneOf, optionalText, optionalWhole, text, whole } from '../common/input';
 import { freshSlug } from '../common/slug';
 import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
-import { assertManages, findBook } from './book-access';
+import { assertManages, findBook, isLibraryStaff } from './book-access';
 
 type User = { id: number; role: string };
 type Json = Record<string, any>;
@@ -23,8 +23,7 @@ export class BookContentService {
     const ownerId = BigInt(whole(dto?.owner_id, 'owner_id', 1));
     const title = text(dto.title, 'title', 255);
     const data = bookFields(dto);
-    const currency = (optionalText(dto.currency, 'currency', 3) ?? 'EUR').toUpperCase();
-    if (!/^[A-Z]{3}$/.test(currency)) throw new UnprocessableEntityException('currency must have three letters.');
+    const currency = euro(dto.currency || undefined);
     if (!(await this.prisma.user.findUnique({ where: { id: ownerId }, select: { id: true } })))
       throw new UnprocessableEntityException('owner_id does not exist.');
     const now = new Date();
@@ -34,15 +33,18 @@ export class BookContentService {
   }
 
   async updateBook(key: string, dto: Json) {
-    const data = { ...bookFields(dto), ...(dto?.title === undefined ? {} : { title: text(dto.title, 'title', 255) }) };
+    // A book from before the rule can have another currency. Look at its price too when you change it.
+    const data = { ...bookFields(dto), ...(dto?.title === undefined ? {} : { title: text(dto.title, 'title', 255) }), ...(dto?.currency == null ? {} : { currency: euro(dto.currency) }) };
     const book = await findBook(this.prisma, key);
     return { data: await this.prisma.book.update({ where: { id: book.id }, data: { ...data, updated_at: new Date() } }) };
   }
 
   // ── Authors ────────────────────────────────────────────────────────────────
 
-  async authors(key: string) {
-    const book = await findBook(this.prisma, key, true);
+  /** Of a book that is not published only its owner and staff see them. */
+  async authors(key: string, user: User | null = null) {
+    let book = await findBook(this.prisma, key);
+    if (book.status !== 'published' && !(user && (isLibraryStaff(user.role) || book.owner_id === BigInt(user.id)))) book = await findBook(this.prisma, key, true);
     return { data: await this.prisma.bookAuthor.findMany({ where: { book_id: book.id }, orderBy: { sort_order: 'asc' }, include: AUTHOR }) };
   }
 

@@ -65,7 +65,7 @@ describeWithDb('What the website reads, on MariaDB', () => {
     if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
     await cleanup();
     artworks = new ArtworkService(db);
-    auctions = new AuctionService(db, {} as any); profile = new ProfileService(db);
+    auctions = new AuctionService(db); profile = new ProfileService(db);
 
     for (const [key, role] of [['artist', 'artist'], ['buyer', 'buyer'], ['rival', 'buyer']] as const)
       id[key] = (await db.user.create({ data: { name: `Name of ${key}`, email: `${P}-${key}@test.invalid`, password: 'x', role } as any })).id;

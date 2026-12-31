@@ -136,6 +136,24 @@ describeWithDb('Sell-now on MariaDB', () => {
     expect(await lotRow(lot.id)).toMatchObject({ status: 'sold' });
   });
 
+  it('sells nothing that could be charged but not settled as agreed', async () => {
+    for (const [field, message] of [[{ currency: 'USD' }, 'currency must be EUR.'], [{ split_profile_key: 'other_profile' }, 'can only be sold in an auction']] as const) {
+      const lot = await newLot({ buy_now_price_cents: 7000n, ...field });
+      await expect(offerOn(lot)).rejects.toThrow(message);
+      await expect(svc.purchaseAtFixedPrice(Number(lot.id), buyer.id)).rejects.toThrow(message);
+      // An offer from before the rule: nobody can accept it, and the lot stays for sale.
+      const old = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: BigInt(buyer.id), offered_price_cents: 5000n, currency: lot.currency, status: 'submitted' } });
+      await expect(svc.acceptOffer(Number(old.id), seller)).rejects.toThrow(message);
+      expect([(await offerRow(Number(old.id))).status, (await lotRow(lot.id)).status]).toEqual(['submitted', 'active']);
+      expect(await db.sell_now_offers.count({ where: { art_lot_id: lot.id } })).toBe(1);
+    }
+
+    // Accepted before the rule, in another currency: no payment page.
+    const lot = await newLot({ currency: 'USD', status: 'sold' });
+    const accepted = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: BigInt(buyer.id), offered_price_cents: 5000n, agreed_price_cents: 5000n, currency: 'USD', status: 'accepted' } });
+    await expect(svc.checkoutSession(Number(accepted.id), buyer.id)).rejects.toThrow('currency must be EUR.');
+  });
+
   it('refuses a purchase without a price, after the window, or of a missing lot', async () => {
     const free = await newLot();
     const late = await newLot({ buy_now_price_cents: 7000n, buy_now_expires_at: new Date(Date.now() - 864e5) });

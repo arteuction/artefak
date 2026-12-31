@@ -12,7 +12,7 @@ const STATUSES = ['draft', 'submitted', 'under_review', 'approved', 'rejected'] 
 /** Waits for the staff. */
 const OPEN = ['submitted', 'under_review'] as const;
 const FIELDS = {
-  id: true, status: true, portfolio_url: true, motivation: true, review_note: true, reviewed_at: true, version: true, created_at: true, artist_profile_id: true,
+  id: true, status: true, id_document_path: true, portfolio_url: true, motivation: true, review_note: true, reviewed_at: true, version: true, created_at: true, artist_profile_id: true,
   artist_profiles: { select: {
     id: true, display_name: true, slug: true, status: true, bio: true, website: true, instagram_handle: true,
     users_artist_profiles_user_idTousers: { select: { id: true, name: true, email: true, role: true, email_verified_at: true } },
@@ -22,8 +22,9 @@ const FIELDS = {
 const isStaff = (user: AuthenticatedUser) => user.role === 'admin' || user.role === 'operator';
 const refuse = (message: string): never => { throw new UnprocessableEntityException(message); };
 
-function view({ artist_profiles: { users_artist_profiles_user_idTousers: user, ...artist_profile }, ...application }: Prisma.artist_applicationsGetPayload<{ select: typeof FIELDS }>) {
-  return { ...application, artist_profile: { ...artist_profile, user } };
+/** Nobody gets the path of an identity document. Whoever sees the application learns whether there is one. */
+function view({ id_document_path, artist_profiles: { users_artist_profiles_user_idTousers: user, ...artist_profile }, ...application }: Prisma.artist_applicationsGetPayload<{ select: typeof FIELDS }>) {
+  return { ...application, has_id_document: id_document_path !== null, artist_profile: { ...artist_profile, user } };
 }
 
 /** How somebody becomes an artist: they describe themselves, send an application, and the staff decides. */
@@ -57,6 +58,7 @@ export class ArtistApplicationService {
 
   /** Again after a refusal. One application waits at a time. */
   async createApplication(userId: number, dto: Json = {}) {
+    if (dto?.id_document_path != null) refuse('id_document_path: identity documents cannot be sent here.');
     const fields = { portfolio_url: optionalUrl(dto?.portfolio_url, 'portfolio_url'), motivation: optionalText(dto?.motivation, 'motivation', 5000) };
     return this.prisma.$transaction(async (tx) => {
       const profile = await this.lockProfile(tx, { user_id: BigInt(userId) });

@@ -4,10 +4,12 @@ import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 import { declineUndecided, releaseOutbid, UNDECIDED } from '../auction/undecided-bids';
 import { FOR_SALE } from '../art-lot/mark-lot-sold';
 import { logged, loggedCreate } from '../common/activity-log';
-import { moment, oneOf, optionalText, optionalWhole, text, whole } from '../common/input';
+import { assertProfile } from '../art-lot/lot-rules';
+import { euro, moment, oneOf, optionalText, optionalWhole, text, whole } from '../common/input';
 import { containing, paged, searchText } from '../common/paged';
 import { freshSlug } from '../common/slug';
 import { PrismaService } from '../prisma.service';
+import { SPLIT_PROFILE_KEYS } from '../settlement/split-profile';
 import { StripeService } from '../stripe/stripe.service';
 
 type Json = Record<string, unknown>;
@@ -60,6 +62,7 @@ export class AuctionAdminService {
     const page = await paged(this.prisma.art_lots, {
       where: {
         status: { in: [...FOR_SALE] }, sale_mode: { in: [...AUCTION_MODES] }, currency: auction.currency,
+        split_profile_key: { in: SPLIT_PROFILE_KEYS },
         auction_items: { none: { OR: [{ auction_id: auction.id }, { status: { in: ['pending', 'open'] } }] } },
         ...(q && { artworks: { OR: [{ title: containing(q) }, { users: { name: containing(q) } }] } }),
       } satisfies Prisma.art_lotsWhereInput,
@@ -99,7 +102,7 @@ export class AuctionAdminService {
       if (next.ends_at <= next.starts_at) refuse('ends_at must be after starts_at.');
       if (next.currency && next.currency !== auction.currency && await tx.auctionItem.count({ where: { auction_id: auction.id } }))
         refuse('The currency cannot change once the auction has lots.');
-      if (next.status === 'published') await this.assertReady(tx, { id: auction.id, ends_at: next.ends_at, ruleset_id: next.ruleset_id === undefined ? auction.ruleset_id : next.ruleset_id });
+      if (next.status === 'published') await this.assertReady(tx, { id: auction.id, currency: next.currency ?? auction.currency, ends_at: next.ends_at, ruleset_id: next.ruleset_id === undefined ? auction.ruleset_id : next.ruleset_id });
       return save(tx, auction.id, next);
     }) };
   }
@@ -147,6 +150,7 @@ export class AuctionAdminService {
       if (!lot) return refuse(`The lot ${lotId} does not exist.`);
       if (!(FOR_SALE as readonly string[]).includes(lot.status)) refuse(`A lot with status '${lot.status}' cannot be sold in an auction. It must be catalogued first.`);
       if (!(AUCTION_MODES as readonly string[]).includes(lot.sale_mode)) refuse(`This lot is not for an auction (${lot.sale_mode}).`);
+      assertProfile(lot.split_profile_key);
       if (lot.currency !== auction.currency) refuse(`The prices of this lot are in ${lot.currency}, the auction is in ${auction.currency}.`);
       const other = await tx.auctionItem.findFirst({ where: { art_lot_id: lotId, status: { in: ['pending', 'open'] } }, select: { auction: { select: { title: true } } } });
       if (other) refuse(`This lot is already in the auction "${other.auction.title}".`);
@@ -190,23 +194,26 @@ export class AuctionAdminService {
       if (value !== null && !(await exists(BigInt(value)))) refuse(`${field} ${value} does not exist.`);
       return value === null ? null : BigInt(value);
     };
-    if (dto.currency != null && !/^[A-Z]{3}$/.test(String(dto.currency))) refuse('currency must have three letters.');
     return {
       title:       dto.title === undefined ? undefined : text(dto.title, 'title', 255),
       description: dto.description === undefined ? undefined : optionalText(dto.description, 'description', 5000),
-      currency:    dto.currency == null ? undefined : String(dto.currency),
+      currency:    dto.currency == null ? undefined : euro(dto.currency),
       venue_id:    await id('venue_id', (value) => this.prisma.venues.findUnique({ where: { id: value }, select: { id: true } })),
       ruleset_id:  await id('ruleset_id', (value) => this.prisma.auction_rulesets.findUnique({ where: { id: value }, select: { id: true } })),
     };
   }
 
   /** Somebody may have bought a lot, or the end may have passed, since it was prepared. */
-  private async assertReady(tx: Tx, auction: Pick<Auction, 'id' | 'ends_at' | 'ruleset_id'>): Promise<void> {
+  private async assertReady(tx: Tx, auction: Pick<Auction, 'id' | 'ends_at' | 'ruleset_id' | 'currency'>): Promise<void> {
     if (auction.ends_at <= new Date()) refuse('The end of this auction has passed already. Change it first.');
-    const items = await tx.auctionItem.findMany({ where: { auction_id: auction.id, status: 'pending' }, orderBy: { lot_number: 'asc' }, select: { lot_number: true, art_lots: { select: { status: true, reserve_price_cents: true } } } });
+    euro(auction.currency); // auctions from before this rule
+    const items = await tx.auctionItem.findMany({ where: { auction_id: auction.id, status: 'pending' }, orderBy: { lot_number: 'asc' }, select: { lot_number: true, art_lots: { select: { status: true, reserve_price_cents: true, currency: true, split_profile_key: true } } } });
     if (items.length === 0) refuse('Auction must have at least one pending item before publishing.');
     const gone = items.filter(({ art_lots }) => !(FOR_SALE as readonly string[]).includes(art_lots.status));
     if (gone.length > 0) refuse(`These lots can no longer be sold, remove them first: ${gone.map(({ lot_number, art_lots }) => `${lot_number} (${art_lots.status})`).join(', ')}.`);
+    // Lots that joined before addItem looked at this.
+    const unsettled = items.filter(({ art_lots: lot }) => lot.currency !== auction.currency || !SPLIT_PROFILE_KEYS.includes(lot.split_profile_key));
+    if (unsettled.length > 0) refuse(`The sale of these lots could not be settled, remove them first: ${unsettled.map(({ lot_number, art_lots: lot }) => `${lot_number} (${lot.currency}, ${lot.split_profile_key})`).join(', ')}.`);
     // The sellers were promised that they decide about a bid below their reserve price.
     const reserved = items.filter(({ art_lots }) => art_lots.reserve_price_cents);
     if (reserved.length > 0 && !(auction.ruleset_id && (await tx.auction_rulesets.findUnique({ where: { id: auction.ruleset_id } }))?.reserve_enabled))

@@ -135,9 +135,8 @@ describe('Phase 0.6 — AdminService', () => {
   });
 
   it('AS22: getTransferOutboxItem — found: returns item', async () => {
-    mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce({ id: BigInt(3), status: 'pending' });
-    const result = await svc.getTransferOutboxItem(3);
-    expect((result as any).id).toEqual(BigInt(3));
+    mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce({ id: 3n, status: 'pending', settlement_lines: { id: 7n, settlement_id: 9n } });
+    expect(await svc.getTransferOutboxItem(3)).toEqual({ id: 3n, status: 'pending', settlement_line: { id: 7n, settlement_id: 9n } });
   });
 
   it('AS23: getTransferOutboxItem — not found: throws NotFoundException', async () => {

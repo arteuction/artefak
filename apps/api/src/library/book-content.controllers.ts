@@ -4,6 +4,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { RolesGuard } from '../auth/roles.guard';
 import { BookContentService } from './book-content.service';
@@ -16,9 +17,9 @@ type Json = Record<string, any>;
 export class BookAuthorsController {
   constructor(private readonly content: BookContentService) {}
 
-  @Get(':book/authors')
+  @Get(':book/authors') @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List book authors' })
-  index(@Param('book') book: string) { return this.content.authors(book); }
+  index(@Param('book') book: string, @CurrentUser() user: AuthenticatedUser | null) { return this.content.authors(book, user); }
 
   @Post(':book/authors') @HttpCode(201) @UseGuards(JwtAuthGuard) @ApiBearerAuth()
   @ApiOperation({ summary: 'Add book author with a share of the author pool' })

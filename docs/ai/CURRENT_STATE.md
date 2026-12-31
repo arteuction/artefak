@@ -18,7 +18,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Field | Value |
 |---|---|
 | `origin/main` | `3d2f30bc`: PRs #50, #41, #34 and #32 were merged on 2026-12-31. No deployment was started in GitHub since |
-| Open pull requests, in this order | #72, #35 to #40, #42 to #49, #51 to #71, and the one with this file. Each is stacked on the one before. #72 is #33 again, which was merged into an old branch and not into `main` |
+| Open pull requests, in this order | #72, #35 to #40, #42 to #49, #51 to #71, #73, and the one with this file. Each is stacked on the one before. #72 is #33 again, which was merged into an old branch and not into `main` |
 | How to merge | From the lowest up. "Delete branch" after each merge, so that GitHub points the next pull request to `main` |
 | Workflows | `ci.yml`, `deploy.yml`, `security.yml`, `staging.yml` |
 

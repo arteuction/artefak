@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Delete, Param, Body, Req, UseGuards, HttpCode, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Param, Req, UseGuards, HttpCode, ParseIntPipe } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -24,10 +24,9 @@ export class GovernanceController {
   giveConsent(
     @CurrentUser() user: AuthenticatedUser,
     @Param('governancePolicy', ParseIntPipe) policyId: number,
-    @Body() _body: Record<string, unknown>,
-    @Req() req: { headers: Record<string, string> },
+    @Req() req: { ip: string; headers: Record<string, string> },
   ) {
-    return this.governanceService.giveConsent(user.id, policyId, req.headers['x-forwarded-for'], req.headers['user-agent']);
+    return this.governanceService.giveConsent(user.id, policyId, req.ip, req.headers['user-agent']);
   }
 
   @Delete('policies/:governancePolicy/consent')
