@@ -291,13 +291,12 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
   it('the watchlist uses the same rows as Laravel', async () => {
     const profile = new ProfileService(db);
     const artworkId = await newArtwork();
-    await profile.addToWatchlist(other.id, 'artwork', artworkId);
-    await profile.addToWatchlist(other.id, 'artwork', artworkId);
+    for (let i = 0; i < 2; i++) await profile.addToWatchlist(other.id, { subject_type: 'artwork', subject_id: artworkId });
     expect(await db.watchlist.findMany({ where: { user_id: BigInt(other.id) } })).toMatchObject([{ subject_type: 'App\\Models\\Artwork' }]);
-    expect(await profile.getWatchlist(other.id)).toMatchObject([{ subject_type: 'artwork', subject_id: BigInt(artworkId) }]);
+    expect((await profile.getWatchlist(other.id)).data).toMatchObject([{ subject_type: 'artwork', subject_id: BigInt(artworkId) }]);
     await profile.unwatch(other.id, 'artwork', artworkId);
-    expect(await profile.getWatchlist(other.id)).toEqual([]);
-    await expect(profile.addToWatchlist(other.id, 'user', 1)).rejects.toThrow(UnprocessableEntityException);
+    expect((await profile.getWatchlist(other.id)).data).toEqual([]);
+    await expect(profile.addToWatchlist(other.id, { subject_type: 'user', subject_id: 1 })).rejects.toThrow(UnprocessableEntityException);
   });
 
   describe('consignments', () => {
@@ -347,24 +346,34 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
     it('is about exactly one existing subject, once', async () => {
       const lot = await draftLot();
       const base = { type: 'title_dispute', description: 'x' };
-      for (const bad of [base, { ...base, art_lot_id: 999_999_999 }, { ...base, art_lot_id: Number(lot), auction_item_id: 1 }, { ...base, type: 'boredom', art_lot_id: Number(lot) }])
+      for (const bad of [{}, { ...base, art_lot_id: 'x' }, { ...base, description: 5, art_lot_id: Number(lot) }, base, { ...base, art_lot_id: 999_999_999 }, { ...base, art_lot_id: Number(lot), auction_item_id: 1 }, { ...base, type: 'boredom', art_lot_id: Number(lot) }])
         await expect(disputes.createDispute(other.id, bad)).rejects.toThrow(UnprocessableEntityException);
       await open(lot);
       await expect(open(lot)).rejects.toThrow(UnprocessableEntityException);
+
+      // The dispute of a stranger does not stop the buyer, and a double click opens one.
+      const about = { type: 'payment_dispute', description: 'x', art_lot_id: Number(await draftLot()) };
+      await disputes.createDispute(other.id, about);
+      const twice = await Promise.allSettled([disputes.createDispute(owner.id, about), disputes.createDispute(owner.id, about)]);
+      expect(twice.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
     });
 
     it('takes evidence from the opener, is assigned and resolved by staff, and then closed', async () => {
       const id = await open();
       await expect(disputes.attachEvidence(id, owner.id, owner.role, { type: 'photo' })).rejects.toThrow(ForbiddenException);
-      await disputes.attachEvidence(id, other.id, other.role, { type: 'photo', document_path: 'a.jpg' });
-      await expect(disputes.assignDispute(id, 'buyer', admin.id)).rejects.toThrow(ForbiddenException);
-      await expect(disputes.assignDispute(id, 'admin', 999_999_999)).rejects.toThrow(UnprocessableEntityException);
-      expect((await disputes.assignDispute(id, 'admin', admin.id)).status).toBe('under_review');
+      await disputes.attachEvidence(id, other.id, other.role, { type: 'photo', document_path: 'a.jpg', notes: '' });
+      for (const bad of [{}, { type: 'photo', notes: 123 }, { type: 'photo', document_path: 'x'.repeat(501) }]) await expect(disputes.attachEvidence(id, other.id, other.role, bad)).rejects.toThrow(UnprocessableEntityException);
+      await expect(disputes.assignDispute(id, 'buyer', { user_id: admin.id })).rejects.toThrow(ForbiddenException);
+      await expect(disputes.assignDispute(id, 'admin', { user_id: 999_999_999 })).rejects.toThrow(UnprocessableEntityException);
+      expect((await disputes.assignDispute(id, 'admin', { user_id: admin.id })).status).toBe('under_review');
       await expect(disputes.resolveDispute(id, other.id, 'buyer', { outcome: 'resolved', resolution: 'x' })).rejects.toThrow(ForbiddenException);
       await disputes.resolveDispute(id, admin.id, 'admin', { outcome: 'dismissed', resolution: 'No proof' });
       expect(await disputes.getDispute(id, other.id, 'buyer')).toMatchObject({
-        status: 'dismissed', resolved_by: BigInt(admin.id), evidence: [{ type: 'photo', document_path: 'a.jpg' }],
+        status: 'dismissed', resolved_by: BigInt(admin.id), evidence: [{ type: 'photo', document_path: 'a.jpg', notes: null }],
+        opener: { id: BigInt(other.id), name: expect.any(String) }, assignee: { id: BigInt(admin.id), name: expect.any(String) },
       });
+      expect((await disputes.listDisputes(other.id, 'buyer', { status: 'dismissed' })).data.find((row) => row.id === BigInt(id))).toMatchObject({ resolution: 'No proof', ownership_transfer_id: null });
+      expect((await disputes.listDisputes(owner.id, 'buyer')).data.map((row) => row.id)).not.toContain(BigInt(id));
       await expect(disputes.attachEvidence(id, other.id, 'buyer', { type: 'photo' })).rejects.toThrow(UnprocessableEntityException);
       expect(await events('Dispute', id)).toEqual(['dispute.opened', 'dispute.assigned', 'dispute.dismissed']);
     });

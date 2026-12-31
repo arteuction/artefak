@@ -90,22 +90,6 @@ describe('Phase 0.3U â€” ProfileService', () => {
     expect(mockPrisma.watchlist.deleteMany).toHaveBeenCalled();
   });
 
-  it('PR12: getWatchlist — returns watchlist entries', async () => {
-    mockPrisma.watchlist.findMany.mockResolvedValueOnce([{ id: BigInt(1), subject_type: 'artwork', subject_id: BigInt(5) }]);
-    const result = await svc.getWatchlist(10);
-    expect(result).toHaveLength(1);
-    expect(result[0].subject_type).toBe('artwork');
-  });
-
-  it('PR13: addToWatchlist — upserts and returns entry', async () => {
-    const entry = { id: BigInt(2), subject_type: 'art_lot', subject_id: BigInt(3), created_at: new Date() };
-    mockPrisma.art_lots.findUnique.mockResolvedValueOnce({ id: BigInt(5) });
-    mockPrisma.watchlist.upsert.mockResolvedValueOnce(entry);
-    const result = await svc.addToWatchlist(10, 'art_lot', 3);
-    expect(result.subject_type).toBe('art_lot');
-    expect(mockPrisma.watchlist.upsert).toHaveBeenCalled();
-  });
-
   it('PR14: getUserCollections — returns paged public collections', async () => {
     mockPrisma.$transaction.mockResolvedValueOnce([[{ id: BigInt(1), title: 'My Coll', visibility: 'public', _count: { collection_artworks: 2 } }], 1]);
     const result = await svc.getUserCollections(10);

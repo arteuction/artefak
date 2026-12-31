@@ -10,7 +10,7 @@ export interface SaleArtist { id: bigint | number; name: string }
 export function saleRecipients(result: SettlementResult, artist: SaleArtist | null | undefined): RecipientLine[] {
   const none = { legalEntityId: null, userId: null, entityEik: null, stripeAccountId: null };
   return [
-    { ...none, type: 'artist', legalEntityId: artist ? Number(artist.id) : null,
+    { ...none, type: 'artist', legalEntityId: artist ? Number(artist.id) : null, userId: artist ? Number(artist.id) : null,
       entityName: artist?.name ?? 'Unknown Artist', entityRole: 'artist',
       amount: result.artist, weight: result.artistBps },
     { ...none, type: 'fund', entityName: 'ArtMetro Social Fund', entityRole: 'fund',

@@ -13,13 +13,13 @@ Items not verified again on this date are marked **carried over**; do not treat 
 Laravel owns the schema (116 migrations). Prisma has three migrations: `0_laravel_baseline` (empty, marks the Laravel schema), `20261103000001_add_outbox_lease_columns` and `20261230000001_add_refresh_tokens`. They need the Laravel schema first.
 Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and gates: `LARAVEL_EXIT_PLAN.md`. Remaining work: `REMAINING_LARAVEL_DEPENDENCIES.md`.
 
-## Git facts (2026-12-30)
+## Git facts (2026-12-31)
 
 | Field | Value |
 |---|---|
-| `origin/main` | `00d9505e`, the merge of PR #31. Nothing below is merged |
-| Open pull requests, in this order | #32, #33, #35 to #40, #42 to #49, #51 to #70, and the one with this file. Each is stacked on the one before |
-| Open pull requests to `main` directly | #34, #41 and #50. Their security check fails until #32 is merged |
+| `origin/main` | `3d2f30bc`: PRs #50, #41, #34 and #32 were merged on 2026-12-31. No deployment was started in GitHub since |
+| Open pull requests, in this order | #72, #35 to #40, #42 to #49, #51 to #71, and the one with this file. Each is stacked on the one before. #72 is #33 again, which was merged into an old branch and not into `main` |
+| How to merge | From the lowest up. "Delete branch" after each merge, so that GitHub points the next pull request to `main` |
 | Workflows | `ci.yml`, `deploy.yml`, `security.yml`, `staging.yml` |
 
 ## NestJS implementation (2026-12-30)

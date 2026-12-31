@@ -7,18 +7,7 @@ import { collectionsPage } from '../collection/collection.service';
 import { ARTWORK_FIELDS, artworkView, imageCopies } from '../artwork/artwork-view';
 import { refundedLots } from '../art-lot/lot-rules';
 import { PrismaService } from '../prisma.service';
-
-/** Laravel stores the model class as the type. Both applications read the same rows. */
-const SUBJECT_CLASSES: Record<string, string> = {
-  artwork: 'App\\Models\\Artwork', auction_item: 'App\\Models\\AuctionItem', art_lot: 'App\\Models\\ArtLot',
-};
-const SUBJECT_NAMES = Object.fromEntries(Object.entries(SUBJECT_CLASSES).map(([name, cls]) => [cls, name]));
-
-function watchedClass(subjectType: string): string {
-  if (!Object.hasOwn(SUBJECT_CLASSES, subjectType))
-    throw new UnprocessableEntityException(`subject_type must be one of: ${Object.keys(SUBJECT_CLASSES).join(', ')}.`);
-  return SUBJECT_CLASSES[subjectType];
-}
+import { watch, watchedClass, watchlistPage } from './watchlist';
 
 /** What an artist says about themselves. Fields that are not sent stay as they are. */
 function artistProfileInput(dto: Record<string, unknown>) {
@@ -50,33 +39,12 @@ export class ProfileService {
     return this.getUser(userId);
   }
 
-  async getWatchlist(userId: number) {
-    const rows = await this.prisma.watchlist.findMany({
-      where: { user_id: BigInt(userId) },
-      select: { id: true, subject_type: true, subject_id: true, created_at: true },
-      orderBy: [{ created_at: 'desc' }],
-    });
-    return rows.map((row) => ({ ...row, subject_type: SUBJECT_NAMES[row.subject_type] ?? row.subject_type }));
+  getWatchlist(userId: number, query: Record<string, unknown> = {}) {
+    return watchlistPage(this.prisma, userId, query);
   }
 
-  async addToWatchlist(userId: number, subjectType: string, subjectId: number) {
-    const type = watchedClass(subjectType);
-    if (!Number.isSafeInteger(subjectId)) throw new UnprocessableEntityException('subject_id is required.');
-    const query = { where: { id: BigInt(subjectId) }, select: { id: true } };
-    const subject = subjectType === 'artwork' ? await this.prisma.artworks.findUnique(query)
-      : subjectType === 'art_lot' ? await this.prisma.art_lots.findUnique(query)
-      : await this.prisma.auctionItem.findUnique(query);
-    if (!subject) throw new NotFoundException(`${subjectType} ${subjectId} not found`);
-
-    const key = { user_id: BigInt(userId), subject_type: type, subject_id: BigInt(subjectId) };
-    const now = new Date();
-    const row = await this.prisma.watchlist.upsert({
-      where: { user_id_subject_type_subject_id: key },
-      create: { ...key, created_at: now, updated_at: now },
-      update: {},
-      select: { id: true, subject_type: true, subject_id: true, created_at: true },
-    });
-    return { ...row, subject_type: subjectType };
+  async addToWatchlist(userId: number, dto: Record<string, unknown> = {}) {
+    return watch(this.prisma, userId, dto.subject_type, dto.subject_id);
   }
 
   /** Removing something that is not on the list is fine, as in Laravel. */

@@ -169,10 +169,10 @@ describeWithDb('Admin pages on MariaDB', () => {
     expect((await panel.disputes({ q: `${P} nobody` })).data).toEqual([]);
 
     const disputes = new DisputeService(db);
-    const types = async (filter: object) => (await disputes.listDisputes(Number(ana), 'artist', 1, 20, filter)).data.map(({ type }) => type);
+    const types = async (filter: object) => (await disputes.listDisputes(Number(ana), 'artist', filter as Record<string, unknown>)).data.map(({ type }) => type);
     expect(await types({ status: 'open' })).toEqual(['title_dispute']);
     expect(await types({ type: 'other' })).toEqual(['other']);
-    expect((await disputes.listDisputes(Number(boss), 'buyer', 1, 20, { type: 'other' })).data).toEqual([]);
+    expect((await disputes.listDisputes(Number(boss), 'buyer', { type: 'other' })).data).toEqual([]);
   });
 
   it('does not overwrite a role that a colleague has just changed', async () => {
