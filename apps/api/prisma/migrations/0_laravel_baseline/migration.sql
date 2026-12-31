@@ -1,4 +1,1925 @@
--- Baseline: the initial schema is created by the Laravel migrations, not by Prisma.
--- Intentionally empty. On a database Prisma has not managed yet, run once:
---   npx prisma migrate resolve --applied 0_laravel_baseline
--- and then `npx prisma migrate deploy`. Without it deploy fails with P3005.
+-- Everything that the Laravel migrations create, made by scripts/schema-sql.mjs. Do not edit by hand.
+-- A new database: npx prisma migrate deploy
+-- A database that Laravel has made, once before that: npx prisma migrate resolve --applied 0_laravel_baseline
+-- (without it deploy stops with P3005).
+
+SET FOREIGN_KEY_CHECKS = 0;
+
+CREATE TABLE `activity_log` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `log_name` varchar(255) DEFAULT NULL,
+  `description` text NOT NULL,
+  `subject_type` varchar(255) DEFAULT NULL,
+  `subject_id` bigint(20) unsigned DEFAULT NULL,
+  `event` varchar(255) DEFAULT NULL,
+  `causer_type` varchar(255) DEFAULT NULL,
+  `causer_id` bigint(20) unsigned DEFAULT NULL,
+  `attribute_changes` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`attribute_changes`)),
+  `properties` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`properties`)),
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `subject` (`subject_type`,`subject_id`),
+  KEY `causer` (`causer_type`,`causer_id`),
+  KEY `activity_log_log_name_index` (`log_name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `admin_audit_log` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `actor_id` bigint(20) unsigned NOT NULL,
+  `subject_type` varchar(255) NOT NULL,
+  `subject_id` bigint(20) unsigned NOT NULL,
+  `action` varchar(80) NOT NULL,
+  `payload` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`payload`)),
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `admin_audit_log_subject_type_subject_id_index` (`subject_type`,`subject_id`),
+  KEY `admin_audit_log_actor_id_created_at_index` (`actor_id`,`created_at`),
+  KEY `admin_audit_log_action_index` (`action`),
+  CONSTRAINT `admin_audit_log_actor_id_foreign` FOREIGN KEY (`actor_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `api_clients` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(255) NOT NULL,
+  `key_hash` varchar(64) NOT NULL,
+  `key_prefix` varchar(12) NOT NULL,
+  `user_id` bigint(20) unsigned DEFAULT NULL,
+  `institution_id` bigint(20) unsigned DEFAULT NULL,
+  `scopes` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT '[]' CHECK (json_valid(`scopes`)),
+  `rate_limit_per_minute` smallint(5) unsigned DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `last_used_at` timestamp NULL DEFAULT NULL,
+  `expires_at` timestamp NULL DEFAULT NULL,
+  `deleted_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `api_clients_key_hash_unique` (`key_hash`),
+  KEY `api_clients_user_id_foreign` (`user_id`),
+  KEY `api_clients_institution_id_foreign` (`institution_id`),
+  KEY `api_clients_is_active_index` (`is_active`),
+  CONSTRAINT `api_clients_institution_id_foreign` FOREIGN KEY (`institution_id`) REFERENCES `institutions` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `api_clients_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artist_applications` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `artist_profile_id` bigint(20) unsigned NOT NULL,
+  `status` enum('draft','submitted','under_review','approved','rejected') NOT NULL DEFAULT 'draft',
+  `id_document_path` varchar(500) DEFAULT NULL,
+  `portfolio_url` varchar(500) DEFAULT NULL,
+  `motivation` text DEFAULT NULL,
+  `reviewed_by` bigint(20) unsigned DEFAULT NULL,
+  `reviewed_at` timestamp NULL DEFAULT NULL,
+  `review_note` text DEFAULT NULL,
+  `version` smallint(5) unsigned NOT NULL DEFAULT 1,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `artist_applications_reviewed_by_foreign` (`reviewed_by`),
+  KEY `artist_applications_artist_profile_id_status_index` (`artist_profile_id`,`status`),
+  KEY `artist_applications_status_index` (`status`),
+  CONSTRAINT `artist_applications_artist_profile_id_foreign` FOREIGN KEY (`artist_profile_id`) REFERENCES `artist_profiles` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `artist_applications_reviewed_by_foreign` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artist_profiles` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `display_name` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `bio` text DEFAULT NULL,
+  `website` varchar(500) DEFAULT NULL,
+  `instagram_handle` varchar(60) DEFAULT NULL,
+  `status` enum('pending','under_review','approved','rejected','suspended') NOT NULL DEFAULT 'pending',
+  `reviewed_by` bigint(20) unsigned DEFAULT NULL,
+  `reviewed_at` timestamp NULL DEFAULT NULL,
+  `review_note` text DEFAULT NULL,
+  `terms_accepted_at` timestamp NULL DEFAULT NULL,
+  `terms_version` varchar(20) DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  `deleted_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `artist_profiles_user_id_unique` (`user_id`),
+  UNIQUE KEY `artist_profiles_slug_unique` (`slug`),
+  KEY `artist_profiles_reviewed_by_foreign` (`reviewed_by`),
+  KEY `artist_profiles_status_index` (`status`),
+  CONSTRAINT `artist_profiles_reviewed_by_foreign` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `artist_profiles_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artmetro_artifacts` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `exhibition_id` bigint(20) unsigned NOT NULL,
+  `sellable_type` varchar(255) DEFAULT NULL,
+  `sellable_id` bigint(20) unsigned DEFAULT NULL,
+  `art_lot_id` bigint(20) unsigned DEFAULT NULL,
+  `title` varchar(255) NOT NULL,
+  `description` text DEFAULT NULL,
+  `ar_model_url` varchar(500) DEFAULT NULL,
+  `qr_token` varchar(64) NOT NULL,
+  `qr_version` tinyint(3) unsigned NOT NULL DEFAULT 1,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `sort_order` smallint(5) unsigned NOT NULL DEFAULT 0,
+  `deleted_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `artmetro_artifacts_qr_token_unique` (`qr_token`),
+  KEY `artmetro_artifacts_sellable_index` (`sellable_type`,`sellable_id`),
+  KEY `artmetro_artifacts_exhibition_id_is_active_sort_order_index` (`exhibition_id`,`is_active`,`sort_order`),
+  KEY `artmetro_artifacts_art_lot_id_foreign` (`art_lot_id`),
+  CONSTRAINT `artmetro_artifacts_art_lot_id_foreign` FOREIGN KEY (`art_lot_id`) REFERENCES `art_lots` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `artmetro_artifacts_exhibition_id_foreign` FOREIGN KEY (`exhibition_id`) REFERENCES `exhibitions` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artmetro_artifact_scans` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `artifact_id` bigint(20) unsigned NOT NULL,
+  `user_id` bigint(20) unsigned DEFAULT NULL,
+  `referrer` varchar(500) DEFAULT NULL,
+  `campaign` varchar(120) DEFAULT NULL,
+  `locale` varchar(10) DEFAULT NULL,
+  `ip_address` varchar(45) DEFAULT NULL,
+  `user_agent` varchar(500) DEFAULT NULL,
+  `scanned_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `artmetro_artifact_scans_user_id_foreign` (`user_id`),
+  KEY `artmetro_artifact_scans_artifact_id_scanned_at_index` (`artifact_id`,`scanned_at`),
+  KEY `artmetro_artifact_scans_campaign_scanned_at_index` (`campaign`,`scanned_at`),
+  CONSTRAINT `artmetro_artifact_scans_artifact_id_foreign` FOREIGN KEY (`artifact_id`) REFERENCES `artmetro_artifacts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `artmetro_artifact_scans_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artmetro_exhibition_sdg` (
+  `exhibition_id` bigint(20) unsigned NOT NULL,
+  `sdg_number` tinyint(3) unsigned NOT NULL,
+  PRIMARY KEY (`exhibition_id`,`sdg_number`),
+  CONSTRAINT `artmetro_exhibition_sdg_exhibition_id_foreign` FOREIGN KEY (`exhibition_id`) REFERENCES `exhibitions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artmetro_routes` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `title` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `description` text DEFAULT NULL,
+  `difficulty` enum('easy','moderate','challenging') NOT NULL DEFAULT 'easy',
+  `walking_distance_km` decimal(5,2) DEFAULT NULL,
+  `accessible` tinyint(1) NOT NULL DEFAULT 0,
+  `is_published` tinyint(1) NOT NULL DEFAULT 0,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `artmetro_routes_slug_unique` (`slug`),
+  KEY `artmetro_routes_is_published_difficulty_index` (`is_published`,`difficulty`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artmetro_route_stops` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `route_id` bigint(20) unsigned NOT NULL,
+  `venue_id` bigint(20) unsigned NOT NULL,
+  `sort_order` smallint(5) unsigned NOT NULL DEFAULT 0,
+  `notes` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `artmetro_route_stops_route_id_venue_id_unique` (`route_id`,`venue_id`),
+  KEY `artmetro_route_stops_venue_id_foreign` (`venue_id`),
+  KEY `artmetro_route_stops_route_id_sort_order_index` (`route_id`,`sort_order`),
+  CONSTRAINT `artmetro_route_stops_route_id_foreign` FOREIGN KEY (`route_id`) REFERENCES `artmetro_routes` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `artmetro_route_stops_venue_id_foreign` FOREIGN KEY (`venue_id`) REFERENCES `venues` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artmetro_visits` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `artifact_id` bigint(20) unsigned NOT NULL,
+  `user_id` bigint(20) unsigned DEFAULT NULL,
+  `time_on_page_seconds` smallint(5) unsigned NOT NULL DEFAULT 0,
+  `video_watched` tinyint(1) NOT NULL DEFAULT 0,
+  `ar_launched` tinyint(1) NOT NULL DEFAULT 0,
+  `bid_clicked` tinyint(1) NOT NULL DEFAULT 0,
+  `session_id` varchar(64) DEFAULT NULL,
+  `visited_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `artmetro_visits_user_id_foreign` (`user_id`),
+  KEY `artmetro_visits_artifact_id_visited_at_index` (`artifact_id`,`visited_at`),
+  KEY `artmetro_visits_session_id_index` (`session_id`),
+  CONSTRAINT `artmetro_visits_artifact_id_foreign` FOREIGN KEY (`artifact_id`) REFERENCES `artmetro_artifacts` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `artmetro_visits_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artworks` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `title` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `medium` enum('painting','sculpture','photography','digital','nft','mixed','other') NOT NULL DEFAULT 'painting',
+  `dimensions` varchar(255) DEFAULT NULL,
+  `year_created` year(4) DEFAULT NULL,
+  `description` text DEFAULT NULL,
+  `provenance` varchar(255) DEFAULT NULL,
+  `license_spdx` varchar(100) DEFAULT NULL,
+  `resale_royalty_bps` smallint(5) unsigned DEFAULT NULL,
+  `rights_statement` varchar(512) DEFAULT NULL,
+  `is_original` tinyint(1) NOT NULL DEFAULT 1,
+  `edition_number` smallint(5) unsigned DEFAULT NULL,
+  `edition_total` smallint(5) unsigned DEFAULT NULL,
+  `ar_model_url` varchar(500) DEFAULT NULL,
+  `primary_image_key` varchar(500) DEFAULT NULL,
+  `primary_image_status` enum('pending','confirmed','processing') DEFAULT NULL,
+  `image_derivatives` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`image_derivatives`)),
+  `status` enum('draft','listed','in_auction','sold','archived') NOT NULL DEFAULT 'draft',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  `deleted_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `artworks_slug_unique` (`slug`),
+  KEY `artworks_user_id_status_index` (`user_id`,`status`),
+  FULLTEXT KEY `artworks_fulltext` (`title`,`description`),
+  CONSTRAINT `artworks_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artwork_evidence` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `artwork_id` bigint(20) unsigned NOT NULL,
+  `type` enum('authenticity','provenance','condition','ownership','certificate','exhibition_history','restoration') NOT NULL,
+  `issuer` varchar(200) DEFAULT NULL,
+  `issued_at` date DEFAULT NULL,
+  `document_path` varchar(500) DEFAULT NULL,
+  `verification_status` enum('pending','verified','rejected') NOT NULL DEFAULT 'pending',
+  `visibility` enum('public','restricted','sensitive') NOT NULL DEFAULT 'restricted',
+  `notes` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `artwork_evidence_artwork_id_type_index` (`artwork_id`,`type`),
+  KEY `artwork_evidence_artwork_id_visibility_index` (`artwork_id`,`visibility`),
+  CONSTRAINT `artwork_evidence_artwork_id_foreign` FOREIGN KEY (`artwork_id`) REFERENCES `artworks` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artwork_revisions` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `artwork_id` bigint(20) unsigned NOT NULL,
+  `version` smallint(5) unsigned NOT NULL,
+  `title` varchar(255) NOT NULL,
+  `year_created` smallint(5) unsigned DEFAULT NULL,
+  `medium` varchar(200) DEFAULT NULL,
+  `dimensions_notes` varchar(200) DEFAULT NULL,
+  `description` text DEFAULT NULL,
+  `edition_info` varchar(100) DEFAULT NULL,
+  `revised_by` bigint(20) unsigned NOT NULL,
+  `reason` enum('initial','correction','restoration_documented','attribution_updated','provenance_expanded','certificate_added') NOT NULL DEFAULT 'initial',
+  `status` enum('draft','active','superseded') NOT NULL DEFAULT 'draft',
+  `effective_from` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `artwork_revisions_artwork_id_version_unique` (`artwork_id`,`version`),
+  KEY `artwork_revisions_revised_by_foreign` (`revised_by`),
+  KEY `artwork_revisions_artwork_id_status_index` (`artwork_id`,`status`),
+  CONSTRAINT `artwork_revisions_artwork_id_foreign` FOREIGN KEY (`artwork_id`) REFERENCES `artworks` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `artwork_revisions_revised_by_foreign` FOREIGN KEY (`revised_by`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `artwork_sdg_claims` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `artwork_id` bigint(20) unsigned NOT NULL,
+  `sdg_number` tinyint(3) unsigned NOT NULL,
+  `rationale` text NOT NULL,
+  `evidence` text DEFAULT NULL,
+  `status` enum('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+  `reviewed_by` bigint(20) unsigned DEFAULT NULL,
+  `reviewed_at` timestamp NULL DEFAULT NULL,
+  `review_note` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `artwork_sdg_claims_artwork_id_sdg_number_unique` (`artwork_id`,`sdg_number`),
+  KEY `artwork_sdg_claims_reviewed_by_foreign` (`reviewed_by`),
+  KEY `artwork_sdg_claims_artwork_id_status_index` (`artwork_id`,`status`),
+  KEY `artwork_sdg_claims_status_index` (`status`),
+  CONSTRAINT `artwork_sdg_claims_artwork_id_foreign` FOREIGN KEY (`artwork_id`) REFERENCES `artworks` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `artwork_sdg_claims_reviewed_by_foreign` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `art_lots` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `artwork_id` bigint(20) unsigned NOT NULL,
+  `consignor_id` bigint(20) unsigned DEFAULT NULL,
+  `gallery_id` bigint(20) unsigned DEFAULT NULL,
+  `consignment_id` bigint(20) unsigned DEFAULT NULL,
+  `artwork_revision_id` bigint(20) unsigned DEFAULT NULL,
+  `sale_mode` enum('auction','sell_now','gallery','private','hybrid') NOT NULL DEFAULT 'auction',
+  `status` enum('draft','submitted','verification','approved','catalogued','scheduled','active','sold','unsold','archived') NOT NULL DEFAULT 'draft',
+  `reserve_price_cents` bigint(20) unsigned DEFAULT NULL,
+  `starting_bid_cents` bigint(20) unsigned DEFAULT NULL,
+  `buy_now_price_cents` bigint(20) unsigned DEFAULT NULL,
+  `buy_now_expires_at` timestamp NULL DEFAULT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `split_profile_key` varchar(64) NOT NULL DEFAULT 'social_pilot_45_45_10',
+  `estimate_low_cents` bigint(20) unsigned DEFAULT NULL,
+  `estimate_high_cents` bigint(20) unsigned DEFAULT NULL,
+  `published_at` timestamp NULL DEFAULT NULL,
+  `closed_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `art_lots_consignor_id_foreign` (`consignor_id`),
+  KEY `art_lots_artwork_id_status_index` (`artwork_id`,`status`),
+  KEY `art_lots_sale_mode_index` (`sale_mode`),
+  KEY `art_lots_gallery_id_foreign` (`gallery_id`),
+  KEY `art_lots_consignment_id_foreign` (`consignment_id`),
+  KEY `art_lots_artwork_revision_id_foreign` (`artwork_revision_id`),
+  CONSTRAINT `art_lots_artwork_id_foreign` FOREIGN KEY (`artwork_id`) REFERENCES `artworks` (`id`),
+  CONSTRAINT `art_lots_artwork_revision_id_foreign` FOREIGN KEY (`artwork_revision_id`) REFERENCES `artwork_revisions` (`id`),
+  CONSTRAINT `art_lots_consignment_id_foreign` FOREIGN KEY (`consignment_id`) REFERENCES `consignments` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `art_lots_consignor_id_foreign` FOREIGN KEY (`consignor_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `art_lots_gallery_id_foreign` FOREIGN KEY (`gallery_id`) REFERENCES `galleries` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `auctions` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `title` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `venue_id` bigint(20) unsigned DEFAULT NULL,
+  `ruleset_id` bigint(20) unsigned DEFAULT NULL,
+  `starts_at` timestamp NOT NULL,
+  `ends_at` timestamp NOT NULL,
+  `status` enum('draft','published','live','closed','canceled') NOT NULL DEFAULT 'draft',
+  `currency` varchar(3) NOT NULL DEFAULT 'EUR',
+  `description` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `auctions_slug_unique` (`slug`),
+  KEY `auctions_venue_id_foreign` (`venue_id`),
+  KEY `auctions_status_starts_at_index` (`status`,`starts_at`),
+  KEY `auctions_ruleset_id_foreign` (`ruleset_id`),
+  CONSTRAINT `auctions_ruleset_id_foreign` FOREIGN KEY (`ruleset_id`) REFERENCES `auction_rulesets` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `auctions_venue_id_foreign` FOREIGN KEY (`venue_id`) REFERENCES `venues` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `auction_fulfillments` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `auction_item_id` bigint(20) unsigned NOT NULL,
+  `winner_user_id` bigint(20) unsigned NOT NULL,
+  `shipping_name` varchar(200) NOT NULL,
+  `shipping_line1` varchar(255) NOT NULL,
+  `shipping_line2` varchar(255) DEFAULT NULL,
+  `shipping_city` varchar(100) NOT NULL,
+  `shipping_postal_code` varchar(20) NOT NULL,
+  `shipping_country` char(2) NOT NULL,
+  `carrier` varchar(100) DEFAULT NULL,
+  `tracking_number` varchar(200) DEFAULT NULL,
+  `shipped_at` timestamp NULL DEFAULT NULL,
+  `delivered_at` timestamp NULL DEFAULT NULL,
+  `notes` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `auction_fulfillments_auction_item_id_unique` (`auction_item_id`),
+  KEY `auction_fulfillments_winner_user_id_foreign` (`winner_user_id`),
+  CONSTRAINT `auction_fulfillments_auction_item_id_foreign` FOREIGN KEY (`auction_item_id`) REFERENCES `auction_items` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `auction_fulfillments_winner_user_id_foreign` FOREIGN KEY (`winner_user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `auction_items` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `auction_id` bigint(20) unsigned NOT NULL,
+  `art_lot_id` bigint(20) unsigned NOT NULL,
+  `lot_number` smallint(5) unsigned NOT NULL,
+  `bid_increment_cents` bigint(20) unsigned DEFAULT NULL,
+  `status` enum('pending','open','reserve_not_met','sold','passed','canceled') NOT NULL DEFAULT 'pending',
+  `winning_bid_id` bigint(20) unsigned DEFAULT NULL,
+  `winner_user_id` bigint(20) unsigned DEFAULT NULL,
+  `payment_deadline` timestamp NULL DEFAULT NULL,
+  `fulfillment_status` enum('none','awaiting_payment','paid','preparing','shipped','delivered','payment_failed','returned') NOT NULL DEFAULT 'none',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `auction_items_auction_id_lot_number_unique` (`auction_id`,`lot_number`),
+  UNIQUE KEY `auction_items_auction_id_art_lot_id_unique` (`auction_id`,`art_lot_id`),
+  KEY `auction_items_status_index` (`status`),
+  KEY `auction_items_winning_bid_id_index` (`winning_bid_id`),
+  KEY `auction_items_fulfillment_status_index` (`fulfillment_status`),
+  KEY `auction_items_winner_user_id_foreign` (`winner_user_id`),
+  KEY `auction_items_art_lot_id_index` (`art_lot_id`),
+  CONSTRAINT `auction_items_art_lot_id_foreign` FOREIGN KEY (`art_lot_id`) REFERENCES `art_lots` (`id`),
+  CONSTRAINT `auction_items_auction_id_foreign` FOREIGN KEY (`auction_id`) REFERENCES `auctions` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `auction_items_winner_user_id_foreign` FOREIGN KEY (`winner_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `auction_items_winning_bid_id_foreign` FOREIGN KEY (`winning_bid_id`) REFERENCES `bids` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `auction_rulesets` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(255) NOT NULL,
+  `default_bid_increment_cents` bigint(20) unsigned NOT NULL DEFAULT 1000,
+  `anti_sniping_seconds` smallint(5) unsigned NOT NULL DEFAULT 120,
+  `extension_seconds` smallint(5) unsigned NOT NULL DEFAULT 120,
+  `proxy_bid_enabled` tinyint(1) NOT NULL DEFAULT 0,
+  `reserve_enabled` tinyint(1) NOT NULL DEFAULT 1,
+  `counter_offer_enabled` tinyint(1) NOT NULL DEFAULT 0,
+  `seller_approval_required` tinyint(1) NOT NULL DEFAULT 0,
+  `tie_policy` enum('first_wins','last_wins','admin_decides') NOT NULL DEFAULT 'first_wins',
+  `max_bid_policy` enum('disabled','enabled','required') NOT NULL DEFAULT 'disabled',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `bids` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `auction_item_id` bigint(20) unsigned NOT NULL,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `amount_cents` bigint(20) unsigned NOT NULL,
+  `status` enum('pending','accepted','outbid','retracted','won') NOT NULL DEFAULT 'pending',
+  `stripe_payment_intent_id` varchar(100) DEFAULT NULL,
+  `authorization_expires_at` timestamp NULL DEFAULT NULL,
+  `payment_status` enum('authorized','authorization_expired','captured','canceled','failed') DEFAULT NULL,
+  `ip_address` varchar(45) DEFAULT NULL,
+  `bid_type` enum('live','pre_bid','proxy','kiosk','mobile','admin_override') NOT NULL DEFAULT 'live',
+  `max_bid_id` bigint(20) unsigned DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `bids_auction_item_id_amount_cents_index` (`auction_item_id`,`amount_cents`),
+  KEY `bids_user_id_status_index` (`user_id`,`status`),
+  KEY `bids_stripe_payment_intent_id_index` (`stripe_payment_intent_id`),
+  KEY `bids_max_bid_id_foreign` (`max_bid_id`),
+  KEY `bids_auth_expires_payment_status_index` (`authorization_expires_at`,`payment_status`),
+  CONSTRAINT `bids_auction_item_id_foreign` FOREIGN KEY (`auction_item_id`) REFERENCES `auction_items` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `bids_max_bid_id_foreign` FOREIGN KEY (`max_bid_id`) REFERENCES `max_bids` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `bids_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `books` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `owner_id` bigint(20) unsigned NOT NULL,
+  `title` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `description` text DEFAULT NULL,
+  `short_description` text DEFAULT NULL,
+  `isbn` varchar(20) DEFAULT NULL,
+  `publisher` varchar(200) DEFAULT NULL,
+  `language` varchar(10) DEFAULT NULL,
+  `edition` varchar(50) DEFAULT NULL,
+  `page_count` smallint(5) unsigned DEFAULT NULL,
+  `publication_year` year(4) DEFAULT NULL,
+  `country_origin` varchar(60) DEFAULT NULL,
+  `price_cents` int(10) unsigned NOT NULL DEFAULT 0,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `is_free` tinyint(1) NOT NULL DEFAULT 0,
+  `preview_pages` smallint(5) unsigned NOT NULL DEFAULT 0,
+  `external_url` varchar(500) DEFAULT NULL,
+  `embed_code` text DEFAULT NULL,
+  `access_password` varchar(255) DEFAULT NULL,
+  `status` enum('draft','pending_review','published','rejected','unpublished') NOT NULL DEFAULT 'draft',
+  `reviewed_by` bigint(20) unsigned DEFAULT NULL,
+  `reviewed_at` timestamp NULL DEFAULT NULL,
+  `review_note` text DEFAULT NULL,
+  `is_featured` tinyint(1) NOT NULL DEFAULT 0,
+  `avg_rating` decimal(3,2) DEFAULT NULL,
+  `review_count` int(10) unsigned NOT NULL DEFAULT 0,
+  `current_file_version` bigint(20) unsigned DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  `deleted_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `books_slug_unique` (`slug`),
+  KEY `books_reviewed_by_foreign` (`reviewed_by`),
+  KEY `books_status_is_featured_index` (`status`,`is_featured`),
+  KEY `books_owner_id_index` (`owner_id`),
+  KEY `books_isbn_index` (`isbn`),
+  KEY `books_avg_rating_index` (`avg_rating`),
+  CONSTRAINT `books_owner_id_foreign` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `books_reviewed_by_foreign` FOREIGN KEY (`reviewed_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `book_authors` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `book_id` bigint(20) unsigned NOT NULL,
+  `author_id` bigint(20) unsigned NOT NULL,
+  `share_bps` smallint(5) unsigned NOT NULL,
+  `sort_order` tinyint(3) unsigned NOT NULL DEFAULT 0,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `book_authors_book_id_author_id_unique` (`book_id`,`author_id`),
+  KEY `book_authors_author_id_foreign` (`author_id`),
+  KEY `book_authors_book_id_index` (`book_id`),
+  CONSTRAINT `book_authors_author_id_foreign` FOREIGN KEY (`author_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `book_authors_book_id_foreign` FOREIGN KEY (`book_id`) REFERENCES `books` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `book_categories` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `slug` varchar(100) NOT NULL,
+  `name` varchar(150) NOT NULL,
+  `description` text DEFAULT NULL,
+  `parent_id` bigint(20) unsigned DEFAULT NULL,
+  `sort_order` smallint(5) unsigned NOT NULL DEFAULT 0,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `book_categories_slug_unique` (`slug`),
+  KEY `book_categories_parent_id_is_active_sort_order_index` (`parent_id`,`is_active`,`sort_order`),
+  CONSTRAINT `book_categories_parent_id_foreign` FOREIGN KEY (`parent_id`) REFERENCES `book_categories` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `book_category_book` (
+  `book_id` bigint(20) unsigned NOT NULL,
+  `book_category_id` bigint(20) unsigned NOT NULL,
+  PRIMARY KEY (`book_id`,`book_category_id`),
+  KEY `book_category_book_book_category_id_foreign` (`book_category_id`),
+  CONSTRAINT `book_category_book_book_category_id_foreign` FOREIGN KEY (`book_category_id`) REFERENCES `book_categories` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `book_category_book_book_id_foreign` FOREIGN KEY (`book_id`) REFERENCES `books` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `book_entitlements` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `book_id` bigint(20) unsigned NOT NULL,
+  `book_purchase_id` bigint(20) unsigned DEFAULT NULL,
+  `source` enum('paid','free','promotional','admin') NOT NULL DEFAULT 'paid',
+  `file_version` smallint(5) unsigned DEFAULT NULL,
+  `granted_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `revoked_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `book_entitlements_user_id_book_id_source_unique` (`user_id`,`book_id`,`source`),
+  KEY `book_entitlements_book_purchase_id_foreign` (`book_purchase_id`),
+  KEY `book_entitlements_user_id_book_id_revoked_at_index` (`user_id`,`book_id`,`revoked_at`),
+  KEY `book_entitlements_book_id_source_index` (`book_id`,`source`),
+  CONSTRAINT `book_entitlements_book_id_foreign` FOREIGN KEY (`book_id`) REFERENCES `books` (`id`),
+  CONSTRAINT `book_entitlements_book_purchase_id_foreign` FOREIGN KEY (`book_purchase_id`) REFERENCES `book_purchases` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `book_entitlements_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `book_files` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `book_id` bigint(20) unsigned NOT NULL,
+  `uploaded_by` bigint(20) unsigned NOT NULL,
+  `version` smallint(5) unsigned NOT NULL DEFAULT 1,
+  `disk` varchar(20) NOT NULL DEFAULT 's3',
+  `path` varchar(500) NOT NULL,
+  `filename` varchar(255) NOT NULL,
+  `mime` varchar(100) NOT NULL,
+  `size_bytes` bigint(20) unsigned NOT NULL,
+  `sha256` char(64) NOT NULL,
+  `type` enum('full','preview','audio_preview','cover') NOT NULL DEFAULT 'full',
+  `status` enum('processing','published','rejected') NOT NULL DEFAULT 'processing',
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `book_files_book_id_type_version_unique` (`book_id`,`type`,`version`),
+  KEY `book_files_uploaded_by_foreign` (`uploaded_by`),
+  KEY `book_files_book_id_type_status_index` (`book_id`,`type`,`status`),
+  KEY `book_files_sha256_index` (`sha256`),
+  CONSTRAINT `book_files_book_id_foreign` FOREIGN KEY (`book_id`) REFERENCES `books` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `book_files_uploaded_by_foreign` FOREIGN KEY (`uploaded_by`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `book_purchases` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `buyer_id` bigint(20) unsigned NOT NULL,
+  `book_id` bigint(20) unsigned NOT NULL,
+  `status` enum('pending','paid','partially_refunded','refunded','disputed','failed') NOT NULL DEFAULT 'pending',
+  `price_cents` int(10) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `gross_cents` int(10) unsigned NOT NULL,
+  `tax_cents` int(10) unsigned NOT NULL DEFAULT 0,
+  `fee_cents` int(10) unsigned NOT NULL DEFAULT 0,
+  `split_base_cents` int(10) unsigned NOT NULL,
+  `profile_key` varchar(60) NOT NULL,
+  `profile_version` smallint(5) unsigned NOT NULL,
+  `author_bps` smallint(5) unsigned NOT NULL,
+  `fund_bps` smallint(5) unsigned NOT NULL,
+  `ops_bps` smallint(5) unsigned NOT NULL,
+  `stripe_checkout_session_id` varchar(100) DEFAULT NULL,
+  `stripe_payment_intent_id` varchar(100) DEFAULT NULL,
+  `idempotency_key` varchar(100) NOT NULL,
+  `paid_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  `refunded_cents` int(10) unsigned NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `book_purchases_idempotency_key_unique` (`idempotency_key`),
+  UNIQUE KEY `book_purchases_stripe_checkout_session_id_unique` (`stripe_checkout_session_id`),
+  UNIQUE KEY `book_purchases_stripe_payment_intent_id_unique` (`stripe_payment_intent_id`),
+  KEY `book_purchases_buyer_id_book_id_index` (`buyer_id`,`book_id`),
+  KEY `book_purchases_book_id_status_index` (`book_id`,`status`),
+  KEY `book_purchases_status_index` (`status`),
+  CONSTRAINT `book_purchases_book_id_foreign` FOREIGN KEY (`book_id`) REFERENCES `books` (`id`),
+  CONSTRAINT `book_purchases_buyer_id_foreign` FOREIGN KEY (`buyer_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `book_reviews` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `book_id` bigint(20) unsigned NOT NULL,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `rating` tinyint(3) unsigned NOT NULL,
+  `headline` varchar(200) DEFAULT NULL,
+  `body` text DEFAULT NULL,
+  `is_approved` tinyint(1) NOT NULL DEFAULT 0,
+  `approved_by` bigint(20) unsigned DEFAULT NULL,
+  `approved_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  `deleted_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `book_reviews_book_id_user_id_unique` (`book_id`,`user_id`),
+  KEY `book_reviews_user_id_foreign` (`user_id`),
+  KEY `book_reviews_approved_by_foreign` (`approved_by`),
+  KEY `book_reviews_book_id_is_approved_index` (`book_id`,`is_approved`),
+  CONSTRAINT `book_reviews_approved_by_foreign` FOREIGN KEY (`approved_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `book_reviews_book_id_foreign` FOREIGN KEY (`book_id`) REFERENCES `books` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `book_reviews_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `cache` (
+  `key` varchar(255) NOT NULL,
+  `value` mediumtext NOT NULL,
+  `expiration` bigint(20) NOT NULL,
+  PRIMARY KEY (`key`),
+  KEY `cache_expiration_index` (`expiration`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `cache_locks` (
+  `key` varchar(255) NOT NULL,
+  `owner` varchar(255) NOT NULL,
+  `expiration` bigint(20) NOT NULL,
+  PRIMARY KEY (`key`),
+  KEY `cache_locks_expiration_index` (`expiration`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `collections` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `owner_id` bigint(20) unsigned NOT NULL,
+  `title` varchar(200) NOT NULL,
+  `slug` varchar(220) NOT NULL,
+  `description` text DEFAULT NULL,
+  `cover_image_url` varchar(500) DEFAULT NULL,
+  `visibility` varchar(20) NOT NULL DEFAULT 'private',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `collections_slug_unique` (`slug`),
+  KEY `collections_owner_id_visibility_index` (`owner_id`,`visibility`),
+  CONSTRAINT `collections_owner_id_foreign` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `collection_artworks` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `collection_id` bigint(20) unsigned NOT NULL,
+  `artwork_id` bigint(20) unsigned NOT NULL,
+  `position` smallint(5) unsigned NOT NULL DEFAULT 0,
+  `note` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `collection_artworks_unique` (`collection_id`,`artwork_id`),
+  KEY `collection_artworks_artwork_id_foreign` (`artwork_id`),
+  KEY `collection_artworks_collection_id_index` (`collection_id`),
+  CONSTRAINT `collection_artworks_artwork_id_foreign` FOREIGN KEY (`artwork_id`) REFERENCES `artworks` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `collection_artworks_collection_id_foreign` FOREIGN KEY (`collection_id`) REFERENCES `collections` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `condition_reports` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `artwork_id` bigint(20) unsigned NOT NULL,
+  `inspector_id` bigint(20) unsigned DEFAULT NULL,
+  `version` smallint(5) unsigned NOT NULL DEFAULT 1,
+  `surface` enum('excellent','minor_wear','visible_wear','damage') NOT NULL DEFAULT 'excellent',
+  `frame` enum('original','replacement','none') NOT NULL DEFAULT 'none',
+  `signature_status` enum('verified','present','not_present') NOT NULL DEFAULT 'not_present',
+  `certificate_available` tinyint(1) NOT NULL DEFAULT 0,
+  `provenance_status` enum('complete','partial','unknown') NOT NULL DEFAULT 'unknown',
+  `restoration` enum('none','documented','undocumented') NOT NULL DEFAULT 'none',
+  `notes` text DEFAULT NULL,
+  `status` enum('draft','final') NOT NULL DEFAULT 'draft',
+  `valid_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `condition_reports_artwork_id_version_unique` (`artwork_id`,`version`),
+  KEY `condition_reports_inspector_id_foreign` (`inspector_id`),
+  KEY `condition_reports_artwork_id_status_index` (`artwork_id`,`status`),
+  CONSTRAINT `condition_reports_artwork_id_foreign` FOREIGN KEY (`artwork_id`) REFERENCES `artworks` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `condition_reports_inspector_id_foreign` FOREIGN KEY (`inspector_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `connected_account_payouts` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `stripe_payout_id` varchar(64) NOT NULL,
+  `stripe_account_id` varchar(64) NOT NULL,
+  `stripe_event_id` varchar(64) NOT NULL,
+  `amount_cents` bigint(20) unsigned NOT NULL,
+  `currency` char(3) NOT NULL,
+  `status` enum('paid','failed','canceled') NOT NULL,
+  `failure_code` varchar(64) DEFAULT NULL,
+  `failure_message` text DEFAULT NULL,
+  `arrival_date` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `connected_account_payouts_stripe_payout_id_unique` (`stripe_payout_id`),
+  KEY `connected_account_payouts_stripe_account_id_index` (`stripe_account_id`),
+  KEY `connected_account_payouts_stripe_event_id_index` (`stripe_event_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `consignments` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `artwork_id` bigint(20) unsigned NOT NULL,
+  `owner_id` bigint(20) unsigned NOT NULL,
+  `consignor_id` bigint(20) unsigned NOT NULL,
+  `gallery_id` bigint(20) unsigned DEFAULT NULL,
+  `commission_bps` smallint(5) unsigned NOT NULL DEFAULT 0,
+  `status` enum('draft','active','expired','terminated','completed') NOT NULL DEFAULT 'draft',
+  `starts_at` timestamp NULL DEFAULT NULL,
+  `ends_at` timestamp NULL DEFAULT NULL,
+  `notes` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `consignments_gallery_id_foreign` (`gallery_id`),
+  KEY `consignments_artwork_id_status_index` (`artwork_id`,`status`),
+  KEY `consignments_owner_id_status_index` (`owner_id`,`status`),
+  KEY `consignments_consignor_id_index` (`consignor_id`),
+  CONSTRAINT `consignments_artwork_id_foreign` FOREIGN KEY (`artwork_id`) REFERENCES `artworks` (`id`),
+  CONSTRAINT `consignments_consignor_id_foreign` FOREIGN KEY (`consignor_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `consignments_gallery_id_foreign` FOREIGN KEY (`gallery_id`) REFERENCES `galleries` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `consignments_owner_id_foreign` FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `consumer_inbox` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `consumer` varchar(60) NOT NULL,
+  `domain_event_id` bigint(20) unsigned NOT NULL,
+  `event_type` varchar(100) NOT NULL,
+  `processed_at` timestamp NOT NULL,
+  `result` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `inbox_consumer_event_unique` (`consumer`,`domain_event_id`),
+  KEY `consumer_inbox_consumer_index` (`consumer`),
+  KEY `consumer_inbox_domain_event_id_index` (`domain_event_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `disputes` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `type` varchar(40) NOT NULL,
+  `description` text NOT NULL,
+  `opened_by` bigint(20) unsigned NOT NULL,
+  `art_lot_id` bigint(20) unsigned DEFAULT NULL,
+  `auction_item_id` bigint(20) unsigned DEFAULT NULL,
+  `sell_now_offer_id` bigint(20) unsigned DEFAULT NULL,
+  `ownership_transfer_id` bigint(20) unsigned DEFAULT NULL,
+  `assigned_to` bigint(20) unsigned DEFAULT NULL,
+  `status` varchar(20) NOT NULL DEFAULT 'open',
+  `resolution` text DEFAULT NULL,
+  `resolved_at` timestamp NULL DEFAULT NULL,
+  `resolved_by` bigint(20) unsigned DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `disputes_opened_by_index` (`opened_by`),
+  KEY `disputes_status_index` (`status`),
+  KEY `disputes_art_lot_id_index` (`art_lot_id`),
+  KEY `disputes_auction_item_id_index` (`auction_item_id`),
+  KEY `disputes_assigned_to_index` (`assigned_to`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `dispute_escalations` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `dispute_id` bigint(20) unsigned NOT NULL,
+  `escalated_by` bigint(20) unsigned NOT NULL,
+  `assigned_to` bigint(20) unsigned DEFAULT NULL,
+  `level` tinyint(3) unsigned NOT NULL DEFAULT 1,
+  `reason` text DEFAULT NULL,
+  `outcome` enum('pending','resolved','dismissed','referred_external') NOT NULL DEFAULT 'pending',
+  `outcome_notes` text DEFAULT NULL,
+  `resolved_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `dispute_escalations_escalated_by_foreign` (`escalated_by`),
+  KEY `dispute_escalations_assigned_to_foreign` (`assigned_to`),
+  KEY `dispute_escalations_dispute_id_outcome_index` (`dispute_id`,`outcome`),
+  CONSTRAINT `dispute_escalations_assigned_to_foreign` FOREIGN KEY (`assigned_to`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `dispute_escalations_dispute_id_foreign` FOREIGN KEY (`dispute_id`) REFERENCES `disputes` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `dispute_escalations_escalated_by_foreign` FOREIGN KEY (`escalated_by`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `dispute_evidence` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `dispute_id` bigint(20) unsigned NOT NULL,
+  `submitted_by` bigint(20) unsigned NOT NULL,
+  `type` varchar(30) NOT NULL,
+  `document_path` varchar(500) DEFAULT NULL,
+  `notes` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `dispute_evidence_dispute_id_index` (`dispute_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `domain_events` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `aggregate_type` varchar(100) NOT NULL,
+  `aggregate_id` bigint(20) unsigned NOT NULL,
+  `event_type` varchar(100) NOT NULL,
+  `event_version` tinyint(3) unsigned NOT NULL DEFAULT 1,
+  `payload` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`payload`)),
+  `idempotency_key` varchar(100) NOT NULL,
+  `status` enum('pending','processing','dispatched','failed') NOT NULL DEFAULT 'pending',
+  `attempt` tinyint(3) unsigned NOT NULL DEFAULT 0,
+  `last_error` text DEFAULT NULL,
+  `next_attempt_at` timestamp NULL DEFAULT NULL,
+  `processing_started_at` timestamp NULL DEFAULT NULL,
+  `dispatched_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `domain_events_idempotency_key_unique` (`idempotency_key`),
+  KEY `de_aggregate_idx` (`aggregate_type`,`aggregate_id`),
+  KEY `de_dispatch_queue_idx` (`status`,`next_attempt_at`),
+  KEY `domain_events_event_type_index` (`event_type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `donations` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `donation_recipient_id` bigint(20) unsigned NOT NULL,
+  `impact_project_id` bigint(20) unsigned DEFAULT NULL,
+  `donor_id` bigint(20) unsigned NOT NULL,
+  `art_lot_id` bigint(20) unsigned DEFAULT NULL,
+  `auction_item_id` bigint(20) unsigned DEFAULT NULL,
+  `sell_now_offer_id` bigint(20) unsigned DEFAULT NULL,
+  `donated_cents` bigint(20) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `eligibility_basis` varchar(60) NOT NULL,
+  `deduction_bps` smallint(5) unsigned NOT NULL,
+  `max_deductible_cents` bigint(20) unsigned NOT NULL,
+  `type` enum('donation','reversal') NOT NULL DEFAULT 'donation',
+  `status` enum('pending','confirmed','reversed') NOT NULL DEFAULT 'pending',
+  `reverses_donation_id` bigint(20) unsigned DEFAULT NULL,
+  `idempotency_key` varchar(100) NOT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `donations_idempotency_key_unique` (`idempotency_key`),
+  KEY `donations_auction_item_id_foreign` (`auction_item_id`),
+  KEY `donations_sell_now_offer_id_foreign` (`sell_now_offer_id`),
+  KEY `donations_reverses_donation_id_foreign` (`reverses_donation_id`),
+  KEY `donations_donation_recipient_id_status_index` (`donation_recipient_id`,`status`),
+  KEY `donations_donor_id_status_index` (`donor_id`,`status`),
+  KEY `donations_art_lot_id_status_index` (`art_lot_id`,`status`),
+  KEY `donations_impact_project_id_index` (`impact_project_id`),
+  CONSTRAINT `donations_art_lot_id_foreign` FOREIGN KEY (`art_lot_id`) REFERENCES `art_lots` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `donations_auction_item_id_foreign` FOREIGN KEY (`auction_item_id`) REFERENCES `auction_items` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `donations_donation_recipient_id_foreign` FOREIGN KEY (`donation_recipient_id`) REFERENCES `donation_recipients` (`id`),
+  CONSTRAINT `donations_donor_id_foreign` FOREIGN KEY (`donor_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `donations_impact_project_id_foreign` FOREIGN KEY (`impact_project_id`) REFERENCES `impact_projects` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `donations_reverses_donation_id_foreign` FOREIGN KEY (`reverses_donation_id`) REFERENCES `donations` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `donations_sell_now_offer_id_foreign` FOREIGN KEY (`sell_now_offer_id`) REFERENCES `sell_now_offers` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `donation_recipients` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(255) NOT NULL,
+  `eik` varchar(20) NOT NULL,
+  `legal_type` enum('ngo','nhi','municipality','state','religious','other') NOT NULL,
+  `eligibility_basis` enum('ZKPO_ART31_1','ZKPO_ART31_3_PATRONAGE','ZKPO_ART31_2_NHI_CHILD_TREATMENT','ZKPO_ART31_2_ASSISTED_REPRODUCTION') NOT NULL,
+  `deduction_bps` smallint(5) unsigned NOT NULL,
+  `stripe_account_id` varchar(100) DEFAULT NULL,
+  `status` enum('active','inactive','suspended') NOT NULL DEFAULT 'active',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `donation_recipients_eik_unique` (`eik`),
+  KEY `donation_recipients_status_eligibility_basis_index` (`status`,`eligibility_basis`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `donor_fiscal_years` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `donor_id` bigint(20) unsigned NOT NULL,
+  `fiscal_year` smallint(6) NOT NULL,
+  `eligibility_basis` varchar(60) NOT NULL,
+  `aggregate_donated_cents` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `aggregate_max_deductible_cents` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `donation_count` int(10) unsigned NOT NULL DEFAULT 0,
+  `positive_profit_cents` bigint(20) unsigned DEFAULT NULL,
+  `profit_ceiling_cents` bigint(20) unsigned DEFAULT NULL,
+  `recognized_deductible_cents` bigint(20) unsigned DEFAULT NULL,
+  `assessment_status` enum('pending','assessed','reviewed') NOT NULL DEFAULT 'pending',
+  `assessed_at` timestamp NULL DEFAULT NULL,
+  `reviewed_at` timestamp NULL DEFAULT NULL,
+  `reviewed_by_note` varchar(500) DEFAULT NULL,
+  `documentation_status` varchar(20) NOT NULL DEFAULT 'incomplete',
+  `documentation_submitted_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `donor_fy_basis_unique` (`donor_id`,`fiscal_year`,`eligibility_basis`),
+  KEY `donor_fiscal_years_donor_id_index` (`donor_id`),
+  KEY `donor_fiscal_years_fiscal_year_index` (`fiscal_year`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `evidence` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `subject_type` varchar(255) NOT NULL,
+  `subject_id` bigint(20) unsigned NOT NULL,
+  `type` varchar(30) NOT NULL,
+  `subtype` varchar(60) DEFAULT NULL,
+  `document_path` varchar(500) DEFAULT NULL,
+  `document_mime` varchar(100) DEFAULT NULL,
+  `issuer` varchar(200) DEFAULT NULL,
+  `issued_at` date DEFAULT NULL,
+  `verification_status` varchar(20) NOT NULL DEFAULT 'pending',
+  `verified_at` timestamp NULL DEFAULT NULL,
+  `verified_by` bigint(20) unsigned DEFAULT NULL,
+  `impact_project_id` bigint(20) unsigned DEFAULT NULL,
+  `notes` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `evidence_subject_type_subject_id_index` (`subject_type`,`subject_id`),
+  KEY `evidence_type_index` (`type`),
+  KEY `evidence_verification_status_index` (`verification_status`),
+  KEY `evidence_impact_project_id_index` (`impact_project_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `exhibitions` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `title` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `venue_id` bigint(20) unsigned NOT NULL,
+  `auction_id` bigint(20) unsigned DEFAULT NULL,
+  `starts_at` timestamp NOT NULL,
+  `ends_at` timestamp NOT NULL,
+  `description` text DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `exhibitions_slug_unique` (`slug`),
+  KEY `exhibitions_venue_id_starts_at_ends_at_index` (`venue_id`,`starts_at`,`ends_at`),
+  KEY `exhibitions_auction_id_index` (`auction_id`),
+  CONSTRAINT `exhibitions_auction_id_foreign` FOREIGN KEY (`auction_id`) REFERENCES `auctions` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `exhibitions_venue_id_foreign` FOREIGN KEY (`venue_id`) REFERENCES `venues` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `failed_jobs` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `uuid` varchar(255) NOT NULL,
+  `connection` varchar(255) NOT NULL,
+  `queue` varchar(255) NOT NULL,
+  `payload` longtext NOT NULL,
+  `exception` longtext NOT NULL,
+  `failed_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `failed_jobs_uuid_unique` (`uuid`),
+  KEY `failed_jobs_connection_queue_failed_at_index` (`connection`,`queue`,`failed_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `galleries` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `type` enum('private','public','institutional','online') NOT NULL DEFAULT 'private',
+  `venue_id` bigint(20) unsigned DEFAULT NULL,
+  `website` varchar(255) DEFAULT NULL,
+  `contact_email` varchar(255) DEFAULT NULL,
+  `legal_name` varchar(255) DEFAULT NULL,
+  `eik` varchar(20) DEFAULT NULL,
+  `stripe_account_id` varchar(100) DEFAULT NULL,
+  `status` enum('active','inactive','suspended') NOT NULL DEFAULT 'active',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `galleries_slug_unique` (`slug`),
+  KEY `galleries_venue_id_foreign` (`venue_id`),
+  KEY `galleries_status_type_index` (`status`,`type`),
+  CONSTRAINT `galleries_venue_id_foreign` FOREIGN KEY (`venue_id`) REFERENCES `venues` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `gallery_staff` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `gallery_id` bigint(20) unsigned NOT NULL,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `role` varchar(30) NOT NULL,
+  `status` varchar(20) NOT NULL DEFAULT 'active',
+  `invited_at` timestamp NULL DEFAULT NULL,
+  `accepted_at` timestamp NULL DEFAULT NULL,
+  `invited_by` bigint(20) unsigned DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `gallery_staff_role_unique` (`gallery_id`,`user_id`,`role`),
+  KEY `gallery_staff_invited_by_foreign` (`invited_by`),
+  KEY `gallery_staff_gallery_id_status_index` (`gallery_id`,`status`),
+  KEY `gallery_staff_user_id_status_index` (`user_id`,`status`),
+  CONSTRAINT `gallery_staff_gallery_id_foreign` FOREIGN KEY (`gallery_id`) REFERENCES `galleries` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `gallery_staff_invited_by_foreign` FOREIGN KEY (`invited_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `gallery_staff_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `geo_localities` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `geo_municipality_id` bigint(20) unsigned NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `ekatte` varchar(10) NOT NULL,
+  `type` varchar(20) NOT NULL DEFAULT 'village',
+  `latitude` decimal(10,7) DEFAULT NULL,
+  `longitude` decimal(10,7) DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `geo_localities_slug_unique` (`slug`),
+  UNIQUE KEY `geo_localities_ekatte_unique` (`ekatte`),
+  KEY `geo_localities_geo_municipality_id_index` (`geo_municipality_id`),
+  KEY `geo_localities_lat_lng_index` (`latitude`,`longitude`),
+  CONSTRAINT `geo_localities_geo_municipality_id_foreign` FOREIGN KEY (`geo_municipality_id`) REFERENCES `geo_municipalities` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `geo_municipalities` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `geo_region_id` bigint(20) unsigned NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `code` varchar(10) NOT NULL,
+  `latitude` decimal(10,7) DEFAULT NULL,
+  `longitude` decimal(10,7) DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `geo_municipalities_slug_unique` (`slug`),
+  UNIQUE KEY `geo_municipalities_code_unique` (`code`),
+  KEY `geo_municipalities_geo_region_id_index` (`geo_region_id`),
+  CONSTRAINT `geo_municipalities_geo_region_id_foreign` FOREIGN KEY (`geo_region_id`) REFERENCES `geo_regions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `geo_regions` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `code` varchar(10) NOT NULL,
+  `latitude` decimal(10,7) DEFAULT NULL,
+  `longitude` decimal(10,7) DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `geo_regions_slug_unique` (`slug`),
+  UNIQUE KEY `geo_regions_code_unique` (`code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `governance_policies` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `type` enum('terms_of_service','privacy_policy','cookie_policy','seller_agreement') NOT NULL,
+  `version` varchar(20) NOT NULL,
+  `effective_from` date NOT NULL,
+  `content_url` text DEFAULT NULL,
+  `content_text` longtext DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 0,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `governance_policies_type_version_unique` (`type`,`version`),
+  KEY `governance_policies_type_is_active_index` (`type`,`is_active`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `impact_events` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `artwork_sdg_claim_id` bigint(20) unsigned NOT NULL,
+  `sdg_number` tinyint(3) unsigned NOT NULL,
+  `metric` enum('sale_amount_eur','donation_amount_eur','audience_reach','artworks_exhibited','artworks_sold','books_sold','donors_count') NOT NULL,
+  `magnitude` bigint(20) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `type` enum('event','reversal') NOT NULL DEFAULT 'event',
+  `art_lot_id` bigint(20) unsigned DEFAULT NULL,
+  `donation_id` bigint(20) unsigned DEFAULT NULL,
+  `auction_item_id` bigint(20) unsigned DEFAULT NULL,
+  `sell_now_offer_id` bigint(20) unsigned DEFAULT NULL,
+  `reverses_impact_event_id` bigint(20) unsigned DEFAULT NULL,
+  `idempotency_key` varchar(100) NOT NULL,
+  `note` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `impact_events_idempotency_key_unique` (`idempotency_key`),
+  KEY `impact_events_art_lot_id_foreign` (`art_lot_id`),
+  KEY `impact_events_donation_id_foreign` (`donation_id`),
+  KEY `impact_events_auction_item_id_foreign` (`auction_item_id`),
+  KEY `impact_events_sell_now_offer_id_foreign` (`sell_now_offer_id`),
+  KEY `impact_events_reverses_impact_event_id_foreign` (`reverses_impact_event_id`),
+  KEY `impact_events_sdg_number_metric_index` (`sdg_number`,`metric`),
+  KEY `impact_events_artwork_sdg_claim_id_type_index` (`artwork_sdg_claim_id`,`type`),
+  CONSTRAINT `impact_events_art_lot_id_foreign` FOREIGN KEY (`art_lot_id`) REFERENCES `art_lots` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `impact_events_artwork_sdg_claim_id_foreign` FOREIGN KEY (`artwork_sdg_claim_id`) REFERENCES `artwork_sdg_claims` (`id`),
+  CONSTRAINT `impact_events_auction_item_id_foreign` FOREIGN KEY (`auction_item_id`) REFERENCES `auction_items` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `impact_events_donation_id_foreign` FOREIGN KEY (`donation_id`) REFERENCES `donations` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `impact_events_reverses_impact_event_id_foreign` FOREIGN KEY (`reverses_impact_event_id`) REFERENCES `impact_events` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `impact_events_sell_now_offer_id_foreign` FOREIGN KEY (`sell_now_offer_id`) REFERENCES `sell_now_offers` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `impact_evidence` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `impact_event_id` bigint(20) unsigned NOT NULL,
+  `uploaded_by` bigint(20) unsigned NOT NULL,
+  `type` enum('report','photo','certification','url','other') NOT NULL,
+  `url` varchar(1024) NOT NULL,
+  `description` varchar(512) DEFAULT NULL,
+  `deleted_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `impact_evidence_uploaded_by_foreign` (`uploaded_by`),
+  KEY `impact_evidence_impact_event_id_index` (`impact_event_id`),
+  CONSTRAINT `impact_evidence_impact_event_id_foreign` FOREIGN KEY (`impact_event_id`) REFERENCES `impact_events` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `impact_evidence_uploaded_by_foreign` FOREIGN KEY (`uploaded_by`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `impact_projects` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `title` varchar(200) NOT NULL,
+  `slug` varchar(200) NOT NULL,
+  `description` text DEFAULT NULL,
+  `sdg_number` tinyint(3) unsigned DEFAULT NULL,
+  `funding_target_cents` bigint(20) unsigned DEFAULT NULL,
+  `funding_actual_cents` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `currency` varchar(3) NOT NULL DEFAULT 'EUR',
+  `status` varchar(20) NOT NULL DEFAULT 'planned',
+  `starts_on` date DEFAULT NULL,
+  `ends_on` date DEFAULT NULL,
+  `partners` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`partners`)),
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `impact_projects_slug_unique` (`slug`),
+  KEY `impact_projects_status_index` (`status`),
+  KEY `impact_projects_sdg_number_index` (`sdg_number`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `impact_project_partners` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `impact_project_id` bigint(20) unsigned NOT NULL,
+  `organization_name` varchar(200) NOT NULL,
+  `organization_type` varchar(60) DEFAULT NULL,
+  `role` varchar(30) NOT NULL,
+  `url` varchar(500) DEFAULT NULL,
+  `started_on` date DEFAULT NULL,
+  `ended_on` date DEFAULT NULL,
+  `status` varchar(20) NOT NULL DEFAULT 'active',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `impact_project_partners_impact_project_id_index` (`impact_project_id`),
+  KEY `impact_project_partners_organization_name_index` (`organization_name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `institutions` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(255) NOT NULL,
+  `slug` varchar(100) NOT NULL,
+  `type` enum('museum','gallery','university','foundation','other') NOT NULL DEFAULT 'other',
+  `country_code` varchar(2) DEFAULT NULL,
+  `website_url` varchar(512) DEFAULT NULL,
+  `api_endpoint` varchar(512) DEFAULT NULL,
+  `europeana_provider_id` varchar(255) DEFAULT NULL,
+  `contact_email` varchar(255) DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `deleted_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `institutions_slug_unique` (`slug`),
+  UNIQUE KEY `institutions_europeana_provider_id_unique` (`europeana_provider_id`),
+  KEY `institutions_type_index` (`type`),
+  KEY `institutions_is_active_index` (`is_active`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `institution_artworks` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `institution_id` bigint(20) unsigned NOT NULL,
+  `artwork_id` bigint(20) unsigned NOT NULL,
+  `relationship` enum('loan','deposit','permanent_transfer','exhibition') NOT NULL DEFAULT 'loan',
+  `start_date` date DEFAULT NULL,
+  `end_date` date DEFAULT NULL,
+  `notes` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `inst_aw_rel_unique` (`institution_id`,`artwork_id`,`relationship`,`start_date`),
+  KEY `institution_artworks_artwork_id_foreign` (`artwork_id`),
+  CONSTRAINT `institution_artworks_artwork_id_foreign` FOREIGN KEY (`artwork_id`) REFERENCES `artworks` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `institution_artworks_institution_id_foreign` FOREIGN KEY (`institution_id`) REFERENCES `institutions` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `jobs` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `queue` varchar(255) NOT NULL,
+  `payload` longtext NOT NULL,
+  `attempts` smallint(5) unsigned NOT NULL,
+  `reserved_at` int(10) unsigned DEFAULT NULL,
+  `available_at` int(10) unsigned NOT NULL,
+  `created_at` int(10) unsigned NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `jobs_queue_index` (`queue`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `job_batches` (
+  `id` varchar(255) NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `total_jobs` int(11) NOT NULL,
+  `pending_jobs` int(11) NOT NULL,
+  `failed_jobs` int(11) NOT NULL,
+  `failed_job_ids` longtext NOT NULL,
+  `options` mediumtext DEFAULT NULL,
+  `cancelled_at` int(11) DEFAULT NULL,
+  `created_at` int(11) NOT NULL,
+  `finished_at` int(11) DEFAULT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `ledger_entries` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `settlement_id` bigint(20) unsigned NOT NULL,
+  `settlement_line_id` bigint(20) unsigned DEFAULT NULL,
+  `refund_line_id` bigint(20) unsigned DEFAULT NULL,
+  `type` enum('credit','debit') NOT NULL,
+  `amount_cents` int(10) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `note` varchar(200) DEFAULT NULL,
+  `idempotency_key` varchar(255) NOT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `ledger_idempotency_key_unique` (`idempotency_key`),
+  UNIQUE KEY `ledger_refund_line_unique` (`refund_line_id`),
+  KEY `ledger_entries_settlement_id_foreign` (`settlement_id`),
+  KEY `ledger_settlement_line_idx` (`settlement_line_id`),
+  CONSTRAINT `ledger_entries_refund_line_id_foreign` FOREIGN KEY (`refund_line_id`) REFERENCES `refund_lines` (`id`),
+  CONSTRAINT `ledger_entries_settlement_id_foreign` FOREIGN KEY (`settlement_id`) REFERENCES `settlements` (`id`),
+  CONSTRAINT `ledger_entries_settlement_line_id_foreign` FOREIGN KEY (`settlement_line_id`) REFERENCES `settlement_lines` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `max_bids` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `auction_item_id` bigint(20) unsigned NOT NULL,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `ceiling_cents` bigint(20) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `status` enum('active','cancelled','exhausted') NOT NULL DEFAULT 'active',
+  `cancelled_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `max_bids_auction_item_id_user_id_status_unique` (`auction_item_id`,`user_id`,`status`),
+  KEY `max_bids_user_id_foreign` (`user_id`),
+  KEY `max_bids_auction_item_id_status_index` (`auction_item_id`,`status`),
+  CONSTRAINT `max_bids_auction_item_id_foreign` FOREIGN KEY (`auction_item_id`) REFERENCES `auction_items` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `max_bids_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `metro_lines` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `code` varchar(5) NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `color` varchar(10) NOT NULL DEFAULT '#000000',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `metro_lines_code_unique` (`code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `metro_stops` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `code` varchar(10) NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `latitude` decimal(10,7) NOT NULL,
+  `longitude` decimal(10,7) NOT NULL,
+  `geo_locality_id` bigint(20) unsigned DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `metro_stops_code_unique` (`code`),
+  KEY `metro_stops_geo_locality_id_foreign` (`geo_locality_id`),
+  KEY `metro_stops_lat_lng_index` (`latitude`,`longitude`),
+  CONSTRAINT `metro_stops_geo_locality_id_foreign` FOREIGN KEY (`geo_locality_id`) REFERENCES `geo_localities` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `metro_stop_displays` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `metro_stop_id` bigint(20) unsigned NOT NULL,
+  `exhibition_id` bigint(20) unsigned NOT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `metro_stop_displays_metro_stop_id_exhibition_id_unique` (`metro_stop_id`,`exhibition_id`),
+  KEY `metro_stop_displays_exhibition_id_is_active_index` (`exhibition_id`,`is_active`),
+  CONSTRAINT `metro_stop_displays_exhibition_id_foreign` FOREIGN KEY (`exhibition_id`) REFERENCES `exhibitions` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `metro_stop_displays_metro_stop_id_foreign` FOREIGN KEY (`metro_stop_id`) REFERENCES `metro_stops` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `metro_stop_lines` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `metro_stop_id` bigint(20) unsigned NOT NULL,
+  `metro_line_id` bigint(20) unsigned NOT NULL,
+  `sort_order` smallint(5) unsigned NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `metro_stop_lines_metro_stop_id_metro_line_id_unique` (`metro_stop_id`,`metro_line_id`),
+  KEY `metro_stop_lines_metro_line_id_sort_order_index` (`metro_line_id`,`sort_order`),
+  CONSTRAINT `metro_stop_lines_metro_line_id_foreign` FOREIGN KEY (`metro_line_id`) REFERENCES `metro_lines` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `metro_stop_lines_metro_stop_id_foreign` FOREIGN KEY (`metro_stop_id`) REFERENCES `metro_stops` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `migrations` (
+  `id` int(10) unsigned NOT NULL AUTO_INCREMENT,
+  `migration` varchar(255) NOT NULL,
+  `batch` int(11) NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `notification_records` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `idempotency_key` varchar(128) NOT NULL,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `type` varchar(100) NOT NULL,
+  `channel` varchar(20) NOT NULL DEFAULT 'mail',
+  `status` enum('queued','sent','failed') NOT NULL DEFAULT 'queued',
+  `error` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `notification_records_idempotency_key_unique` (`idempotency_key`),
+  KEY `notification_records_user_id_type_index` (`user_id`,`type`),
+  CONSTRAINT `notification_records_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `ownership_transfers` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `art_lot_id` bigint(20) unsigned NOT NULL,
+  `from_user_id` bigint(20) unsigned DEFAULT NULL,
+  `to_user_id` bigint(20) unsigned NOT NULL,
+  `auction_item_id` bigint(20) unsigned DEFAULT NULL,
+  `sell_now_offer_id` bigint(20) unsigned DEFAULT NULL,
+  `transfer_price_cents` bigint(20) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `channel` enum('auction','sell_now','private','gift','inheritance') NOT NULL DEFAULT 'auction',
+  `transferred_at` timestamp NOT NULL,
+  `notes` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `ownership_transfers_from_user_id_foreign` (`from_user_id`),
+  KEY `ownership_transfers_auction_item_id_foreign` (`auction_item_id`),
+  KEY `ownership_transfers_sell_now_offer_id_foreign` (`sell_now_offer_id`),
+  KEY `ownership_transfers_art_lot_id_index` (`art_lot_id`),
+  KEY `ownership_transfers_to_user_id_index` (`to_user_id`),
+  KEY `ownership_transfers_transferred_at_index` (`transferred_at`),
+  CONSTRAINT `ownership_transfers_art_lot_id_foreign` FOREIGN KEY (`art_lot_id`) REFERENCES `art_lots` (`id`),
+  CONSTRAINT `ownership_transfers_auction_item_id_foreign` FOREIGN KEY (`auction_item_id`) REFERENCES `auction_items` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `ownership_transfers_from_user_id_foreign` FOREIGN KEY (`from_user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `ownership_transfers_sell_now_offer_id_foreign` FOREIGN KEY (`sell_now_offer_id`) REFERENCES `sell_now_offers` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `ownership_transfers_to_user_id_foreign` FOREIGN KEY (`to_user_id`) REFERENCES `users` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `password_reset_tokens` (
+  `email` varchar(255) NOT NULL,
+  `token` varchar(255) NOT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`email`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `personal_access_tokens` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `tokenable_type` varchar(255) NOT NULL,
+  `tokenable_id` bigint(20) unsigned NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `token` varchar(64) NOT NULL,
+  `abilities` text DEFAULT NULL,
+  `last_used_at` timestamp NULL DEFAULT NULL,
+  `expires_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `personal_access_tokens_token_unique` (`token`),
+  KEY `personal_access_tokens_tokenable_type_tokenable_id_index` (`tokenable_type`,`tokenable_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `pulse_aggregates` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `bucket` int(10) unsigned NOT NULL,
+  `period` mediumint(8) unsigned NOT NULL,
+  `type` varchar(255) NOT NULL,
+  `key` mediumtext NOT NULL,
+  `key_hash` binary(16) GENERATED ALWAYS AS (unhex(md5(`key`))) VIRTUAL,
+  `aggregate` varchar(255) NOT NULL,
+  `value` decimal(20,2) NOT NULL,
+  `count` int(10) unsigned DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `pulse_aggregates_bucket_period_type_aggregate_key_hash_unique` (`bucket`,`period`,`type`,`aggregate`,`key_hash`),
+  KEY `pulse_aggregates_period_bucket_index` (`period`,`bucket`),
+  KEY `pulse_aggregates_type_index` (`type`),
+  KEY `pulse_aggregates_period_type_aggregate_bucket_index` (`period`,`type`,`aggregate`,`bucket`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `pulse_entries` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `timestamp` int(10) unsigned NOT NULL,
+  `type` varchar(255) NOT NULL,
+  `key` mediumtext NOT NULL,
+  `key_hash` binary(16) GENERATED ALWAYS AS (unhex(md5(`key`))) VIRTUAL,
+  `value` bigint(20) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `pulse_entries_timestamp_index` (`timestamp`),
+  KEY `pulse_entries_type_index` (`type`),
+  KEY `pulse_entries_key_hash_index` (`key_hash`),
+  KEY `pulse_entries_timestamp_type_key_hash_value_index` (`timestamp`,`type`,`key_hash`,`value`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `pulse_values` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `timestamp` int(10) unsigned NOT NULL,
+  `type` varchar(255) NOT NULL,
+  `key` mediumtext NOT NULL,
+  `key_hash` binary(16) GENERATED ALWAYS AS (unhex(md5(`key`))) VIRTUAL,
+  `value` mediumtext NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `pulse_values_type_key_hash_unique` (`type`,`key_hash`),
+  KEY `pulse_values_timestamp_index` (`timestamp`),
+  KEY `pulse_values_type_index` (`type`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `reconciliation_mismatches` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `reconciliation_run_id` bigint(20) unsigned NOT NULL,
+  `check_type` enum('payment','refund','transfer','payout') NOT NULL,
+  `stripe_transaction_id` varchar(100) DEFAULT NULL,
+  `internal_reference` varchar(100) DEFAULT NULL,
+  `stripe_amount_cents` bigint(20) DEFAULT NULL,
+  `internal_amount_cents` bigint(20) DEFAULT NULL,
+  `delta_cents` bigint(20) NOT NULL,
+  `description` varchar(500) DEFAULT NULL,
+  `resolution_status` enum('open','investigating','resolved','suppressed') NOT NULL DEFAULT 'open',
+  `resolution_notes` text DEFAULT NULL,
+  `resolved_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `reconciliation_mismatches_reconciliation_run_id_check_type_index` (`reconciliation_run_id`,`check_type`),
+  KEY `reconciliation_mismatches_resolution_status_index` (`resolution_status`),
+  KEY `reconciliation_mismatches_stripe_transaction_id_index` (`stripe_transaction_id`),
+  CONSTRAINT `reconciliation_mismatches_reconciliation_run_id_foreign` FOREIGN KEY (`reconciliation_run_id`) REFERENCES `reconciliation_runs` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `reconciliation_runs` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `period_start` date NOT NULL,
+  `period_end` date NOT NULL,
+  `internal_gross_cents` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `internal_transfer_cents` bigint(20) unsigned NOT NULL DEFAULT 0,
+  `internal_settlement_count` int(10) unsigned NOT NULL DEFAULT 0,
+  `stripe_received_cents` bigint(20) unsigned DEFAULT NULL,
+  `stripe_transferred_cents` bigint(20) unsigned DEFAULT NULL,
+  `delta_received_cents` bigint(20) DEFAULT NULL,
+  `delta_transferred_cents` bigint(20) DEFAULT NULL,
+  `mismatch_count` int(10) unsigned NOT NULL DEFAULT 0,
+  `status` varchar(20) NOT NULL DEFAULT 'running',
+  `notes` text DEFAULT NULL,
+  `run_by` bigint(20) unsigned DEFAULT NULL,
+  `completed_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `reconciliation_runs_status_index` (`status`),
+  KEY `reconciliation_runs_period_start_period_end_index` (`period_start`,`period_end`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `refunds` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `stripe_refund_id` varchar(255) NOT NULL,
+  `stripe_charge_id` varchar(255) DEFAULT NULL,
+  `settlement_id` bigint(20) unsigned NOT NULL,
+  `amount_cents` int(10) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `is_partial` tinyint(1) NOT NULL DEFAULT 0,
+  `refund_status` enum('pending','succeeded','failed','canceled') NOT NULL DEFAULT 'pending',
+  `reconciliation_status` enum('not_required','pending','completed','manual_intervention') NOT NULL DEFAULT 'pending',
+  `reason` varchar(60) DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `refunds_stripe_refund_id_unique` (`stripe_refund_id`),
+  KEY `refunds_settlement_id_foreign` (`settlement_id`),
+  KEY `refunds_stripe_charge_id_index` (`stripe_charge_id`),
+  CONSTRAINT `refunds_settlement_id_foreign` FOREIGN KEY (`settlement_id`) REFERENCES `settlements` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `refund_lines` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `refund_id` bigint(20) unsigned NOT NULL,
+  `settlement_line_id` bigint(20) unsigned NOT NULL,
+  `amount_cents` int(10) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `recipient_type` enum('artist','fund','ops','author','co_author') NOT NULL,
+  `status` enum('pending','reversed','failed') NOT NULL DEFAULT 'pending',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `refund_lines_unique` (`refund_id`,`settlement_line_id`),
+  KEY `refund_lines_settlement_line_id_foreign` (`settlement_line_id`),
+  CONSTRAINT `refund_lines_refund_id_foreign` FOREIGN KEY (`refund_id`) REFERENCES `refunds` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `refund_lines_settlement_line_id_foreign` FOREIGN KEY (`settlement_line_id`) REFERENCES `settlement_lines` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `reserves` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `auction_item_id` bigint(20) unsigned NOT NULL,
+  `reserve_price_cents` bigint(20) unsigned NOT NULL,
+  `highest_bid_cents` bigint(20) unsigned NOT NULL,
+  `status` enum('not_reached','waived','approved','counter_offered','declined') NOT NULL DEFAULT 'not_reached',
+  `decided_by` bigint(20) unsigned DEFAULT NULL,
+  `decided_at` timestamp NULL DEFAULT NULL,
+  `counter_offer_cents` bigint(20) unsigned DEFAULT NULL,
+  `counter_offer_expires_at` timestamp NULL DEFAULT NULL,
+  `notes` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `reserves_auction_item_id_unique` (`auction_item_id`),
+  KEY `reserves_decided_by_foreign` (`decided_by`),
+  KEY `reserves_status_index` (`status`),
+  CONSTRAINT `reserves_auction_item_id_foreign` FOREIGN KEY (`auction_item_id`) REFERENCES `auction_items` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `reserves_decided_by_foreign` FOREIGN KEY (`decided_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `sell_now_offers` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `art_lot_id` bigint(20) unsigned NOT NULL,
+  `buyer_id` bigint(20) unsigned NOT NULL,
+  `gallery_id` bigint(20) unsigned DEFAULT NULL,
+  `offered_price_cents` bigint(20) unsigned NOT NULL,
+  `counter_price_cents` bigint(20) unsigned DEFAULT NULL,
+  `agreed_price_cents` bigint(20) unsigned DEFAULT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `status` enum('submitted','countered','accepted','rejected','expired','paid','delivered','closed') NOT NULL DEFAULT 'submitted',
+  `expires_at` timestamp NULL DEFAULT NULL,
+  `notes` text DEFAULT NULL,
+  `stripe_checkout_session_id` varchar(100) DEFAULT NULL,
+  `stripe_payment_intent_id` varchar(100) DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `sell_now_offers_stripe_checkout_session_id_unique` (`stripe_checkout_session_id`),
+  UNIQUE KEY `sell_now_offers_stripe_payment_intent_id_unique` (`stripe_payment_intent_id`),
+  KEY `sell_now_offers_gallery_id_foreign` (`gallery_id`),
+  KEY `sell_now_offers_art_lot_id_status_index` (`art_lot_id`,`status`),
+  KEY `sell_now_offers_buyer_id_status_index` (`buyer_id`,`status`),
+  CONSTRAINT `sell_now_offers_art_lot_id_foreign` FOREIGN KEY (`art_lot_id`) REFERENCES `art_lots` (`id`),
+  CONSTRAINT `sell_now_offers_buyer_id_foreign` FOREIGN KEY (`buyer_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `sell_now_offers_gallery_id_foreign` FOREIGN KEY (`gallery_id`) REFERENCES `galleries` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `sessions` (
+  `id` varchar(255) NOT NULL,
+  `user_id` bigint(20) unsigned DEFAULT NULL,
+  `ip_address` varchar(45) DEFAULT NULL,
+  `user_agent` text DEFAULT NULL,
+  `payload` longtext NOT NULL,
+  `last_activity` int(11) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `sessions_user_id_index` (`user_id`),
+  KEY `sessions_last_activity_index` (`last_activity`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `settlements` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `stripe_payment_intent_id` varchar(255) NOT NULL,
+  `stripe_event_id` varchar(255) NOT NULL,
+  `auction_id` bigint(20) unsigned DEFAULT NULL,
+  `book_purchase_id` bigint(20) unsigned DEFAULT NULL,
+  `gross_cents` int(10) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `profile_key` varchar(60) NOT NULL,
+  `profile_version` smallint(5) unsigned NOT NULL,
+  `artist_bps` smallint(5) unsigned NOT NULL,
+  `fund_bps` smallint(5) unsigned NOT NULL,
+  `ops_bps` smallint(5) unsigned NOT NULL,
+  `artist_cents` int(10) unsigned NOT NULL,
+  `fund_cents` int(10) unsigned NOT NULL,
+  `ops_cents` int(10) unsigned NOT NULL,
+  `status` enum('pending','completed','refunded','partially_refunded') NOT NULL DEFAULT 'pending',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `settlements_stripe_payment_intent_id_unique` (`stripe_payment_intent_id`),
+  KEY `settlements_stripe_event_id_index` (`stripe_event_id`),
+  KEY `settlements_auction_id_index` (`auction_id`),
+  KEY `settlements_book_purchase_id_index` (`book_purchase_id`),
+  KEY `settlements_status_index` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `settlement_lines` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `settlement_id` bigint(20) unsigned NOT NULL,
+  `recipient_type` enum('artist','fund','ops','author','co_author') NOT NULL,
+  `legal_entity_id` bigint(20) unsigned DEFAULT NULL,
+  `user_id` bigint(20) unsigned DEFAULT NULL,
+  `entity_name` varchar(200) DEFAULT NULL,
+  `entity_eik` varchar(20) DEFAULT NULL,
+  `entity_role` varchar(60) DEFAULT NULL,
+  `stripe_account_id` varchar(255) DEFAULT NULL,
+  `stripe_transfer_id` varchar(255) DEFAULT NULL,
+  `amount_cents` int(10) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `weight` int(10) unsigned NOT NULL DEFAULT 1,
+  `status` enum('pending','processing','transferred','reversal_pending','reversed','canceled') NOT NULL DEFAULT 'pending',
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `settlement_lines_unique_recipient` (`settlement_id`,`recipient_type`,`legal_entity_id`),
+  UNIQUE KEY `settlement_lines_stripe_transfer_id_unique` (`stripe_transfer_id`),
+  KEY `settlement_lines_legal_entity_id_index` (`legal_entity_id`),
+  KEY `settlement_lines_user_status_idx` (`user_id`,`status`),
+  CONSTRAINT `settlement_lines_settlement_id_foreign` FOREIGN KEY (`settlement_id`) REFERENCES `settlements` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `settlement_lines_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `split_profiles` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `profile_key` varchar(60) NOT NULL,
+  `version` smallint(5) unsigned NOT NULL,
+  `artist_bps` smallint(5) unsigned NOT NULL,
+  `fund_bps` smallint(5) unsigned NOT NULL,
+  `ops_bps` smallint(5) unsigned NOT NULL,
+  `description` text DEFAULT NULL,
+  `status` varchar(20) NOT NULL DEFAULT 'active',
+  `effective_from` timestamp NOT NULL,
+  `effective_until` timestamp NULL DEFAULT NULL,
+  `created_by` bigint(20) unsigned DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `split_profiles_key_version_unique` (`profile_key`,`version`),
+  KEY `split_profiles_status_index` (`status`),
+  KEY `split_profiles_profile_key_index` (`profile_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `transfer_outbox` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `settlement_line_id` bigint(20) unsigned NOT NULL,
+  `stripe_account_id` varchar(255) NOT NULL,
+  `amount_cents` int(10) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `stripe_idempotency_key` varchar(255) NOT NULL,
+  `status` enum('pending','processing','dispatched','canceled','failed') NOT NULL DEFAULT 'pending',
+  `attempt` tinyint(3) unsigned NOT NULL DEFAULT 0,
+  `last_error` text DEFAULT NULL,
+  `next_attempt_at` timestamp NULL DEFAULT NULL,
+  `processing_started_at` timestamp NULL DEFAULT NULL,
+  `stripe_transfer_id` varchar(255) DEFAULT NULL,
+  `dispatched_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `outbox_line_attempt_unique` (`settlement_line_id`,`attempt`),
+  UNIQUE KEY `transfer_outbox_stripe_idempotency_key_unique` (`stripe_idempotency_key`),
+  KEY `transfer_outbox_next_attempt_at_index` (`next_attempt_at`),
+  CONSTRAINT `transfer_outbox_settlement_line_id_foreign` FOREIGN KEY (`settlement_line_id`) REFERENCES `settlement_lines` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `transfer_reversal_orders` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `refund_line_id` bigint(20) unsigned NOT NULL,
+  `stripe_transfer_id` varchar(255) NOT NULL,
+  `amount_cents` int(10) unsigned NOT NULL,
+  `currency` char(3) NOT NULL DEFAULT 'EUR',
+  `idempotency_key` varchar(255) NOT NULL,
+  `status` enum('pending','processing','reversed','failed') NOT NULL DEFAULT 'pending',
+  `attempt` tinyint(3) unsigned NOT NULL DEFAULT 0,
+  `last_error` text DEFAULT NULL,
+  `next_attempt_at` timestamp NULL DEFAULT NULL,
+  `processing_started_at` timestamp NULL DEFAULT NULL,
+  `stripe_reversal_id` varchar(255) DEFAULT NULL,
+  `reversed_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `tro_refund_line_unique` (`refund_line_id`),
+  UNIQUE KEY `transfer_reversal_orders_idempotency_key_unique` (`idempotency_key`),
+  KEY `transfer_reversal_orders_next_attempt_at_index` (`next_attempt_at`),
+  CONSTRAINT `transfer_reversal_orders_refund_line_id_foreign` FOREIGN KEY (`refund_line_id`) REFERENCES `refund_lines` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `users` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(255) NOT NULL,
+  `email` varchar(255) NOT NULL,
+  `role` enum('buyer','artist','admin','operator','curator') NOT NULL DEFAULT 'buyer',
+  `email_verified_at` timestamp NULL DEFAULT NULL,
+  `password` varchar(255) NOT NULL,
+  `remember_token` varchar(100) DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `users_email_unique` (`email`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `user_consents` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `governance_policy_id` bigint(20) unsigned NOT NULL,
+  `consented_at` timestamp NOT NULL,
+  `ip_address` varchar(45) DEFAULT NULL,
+  `user_agent` varchar(512) DEFAULT NULL,
+  `withdrawn_at` timestamp NULL DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `user_consents_user_id_governance_policy_id_unique` (`user_id`,`governance_policy_id`),
+  KEY `user_consents_governance_policy_id_foreign` (`governance_policy_id`),
+  KEY `user_consents_user_id_consented_at_index` (`user_id`,`consented_at`),
+  CONSTRAINT `user_consents_governance_policy_id_foreign` FOREIGN KEY (`governance_policy_id`) REFERENCES `governance_policies` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `user_consents_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `venues` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(255) NOT NULL,
+  `slug` varchar(255) NOT NULL,
+  `type` enum('state','private','commercial','metro') NOT NULL DEFAULT 'private',
+  `geo_locality_id` bigint(20) unsigned NOT NULL,
+  `metro_stop_id` bigint(20) unsigned DEFAULT NULL,
+  `address` varchar(255) DEFAULT NULL,
+  `latitude` decimal(10,7) DEFAULT NULL,
+  `longitude` decimal(10,7) DEFAULT NULL,
+  `phone` varchar(30) DEFAULT NULL,
+  `email` varchar(120) DEFAULT NULL,
+  `website` varchar(255) DEFAULT NULL,
+  `opening_hours` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`opening_hours`)),
+  `description` text DEFAULT NULL,
+  `is_active` tinyint(1) NOT NULL DEFAULT 1,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `venues_slug_unique` (`slug`),
+  KEY `venues_metro_stop_id_foreign` (`metro_stop_id`),
+  KEY `venues_geo_locality_id_is_active_index` (`geo_locality_id`,`is_active`),
+  KEY `venues_latitude_longitude_index` (`latitude`,`longitude`),
+  CONSTRAINT `venues_geo_locality_id_foreign` FOREIGN KEY (`geo_locality_id`) REFERENCES `geo_localities` (`id`),
+  CONSTRAINT `venues_metro_stop_id_foreign` FOREIGN KEY (`metro_stop_id`) REFERENCES `metro_stops` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `watchlist` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `user_id` bigint(20) unsigned NOT NULL,
+  `subject_type` varchar(100) NOT NULL,
+  `subject_id` bigint(20) unsigned NOT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `watchlist_user_subject_unique` (`user_id`,`subject_type`,`subject_id`),
+  KEY `watchlist_subject_type_subject_id_index` (`subject_type`,`subject_id`),
+  CONSTRAINT `watchlist_user_id_foreign` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `webhook_events` (
+  `id` bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+  `stripe_event_id` varchar(255) NOT NULL,
+  `type` varchar(255) NOT NULL,
+  `payload` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL CHECK (json_valid(`payload`)),
+  `status` enum('received','processing','processed','failed') NOT NULL DEFAULT 'received',
+  `error` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT NULL,
+  `updated_at` timestamp NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `webhook_events_stripe_event_id_unique` (`stripe_event_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+INSERT INTO `migrations` (`id`, `migration`, `batch`) VALUES
+  (1, '0001_01_01_000000_create_users_table', 1),
+  (2, '0001_01_01_000001_create_cache_table', 1),
+  (3, '0001_01_01_000002_create_jobs_table', 1),
+  (4, '2026_08_07_000001_create_settlements_table', 1),
+  (5, '2026_08_07_000002_create_settlement_lines_table', 1),
+  (6, '2026_08_07_000003_create_ledger_entries_table', 1),
+  (7, '2026_08_07_000004_create_transfer_outbox_table', 1),
+  (8, '2026_08_07_000005_alter_transfer_outbox_add_processing_canceled', 1),
+  (9, '2026_08_07_000006_alter_settlement_lines_add_reversal_statuses', 1),
+  (10, '2026_08_07_000007_create_refunds_table', 1),
+  (11, '2026_08_07_000008_create_refund_lines_table', 1),
+  (12, '2026_08_07_000009_create_transfer_reversal_orders_table', 1),
+  (13, '2026_08_07_000010_alter_settlement_lines_add_processing_status', 1),
+  (14, '2026_08_07_000011_fix_ledger_entries_unique_constraint', 1),
+  (15, '2026_08_07_000012_ledger_entries_add_idempotency_key', 1),
+  (16, '2026_08_07_000013_create_webhook_events_table', 1),
+  (17, '2026_08_12_000001_create_geo_regions_table', 1),
+  (18, '2026_08_12_000002_create_geo_municipalities_table', 1),
+  (19, '2026_08_12_000003_create_geo_localities_table', 1),
+  (20, '2026_08_12_000004_create_metro_tables', 1),
+  (21, '2026_08_12_000005_create_venues_table', 1),
+  (22, '2026_08_12_000006_create_exhibitions_table', 1),
+  (23, '2026_08_12_000007_create_metro_stop_displays_table', 1),
+  (24, '2026_08_12_000008_create_artworks_table', 1),
+  (25, '2026_08_12_000009_create_auctions_table', 1),
+  (26, '2026_08_12_000010_create_auction_items_table', 1),
+  (27, '2026_08_12_000011_create_bids_table', 1),
+  (28, '2026_08_12_000012_create_artmetro_artifacts_table', 1),
+  (29, '2026_08_12_000013_create_artmetro_artifact_scans_table', 1),
+  (30, '2026_08_12_000014_create_artmetro_visits_table', 1),
+  (31, '2026_08_12_000015_create_artmetro_routes_table', 1),
+  (32, '2026_08_12_000016_create_artmetro_route_stops_table', 1),
+  (33, '2026_08_12_000017_create_artmetro_exhibition_sdg_table', 1),
+  (34, '2026_08_12_000018_create_personal_access_tokens_table', 1),
+  (35, '2026_08_12_000019_create_artist_profiles_table', 1),
+  (36, '2026_08_12_000020_create_artist_applications_table', 1),
+  (37, '2026_08_12_000021_create_artwork_sdg_claims_table', 1),
+  (38, '2026_08_12_000022_create_admin_audit_log_table', 1),
+  (39, '2026_08_12_000023_add_role_to_users_table', 1),
+  (40, '2026_08_12_000024_create_books_table', 1),
+  (41, '2026_08_12_000025_create_book_authors_table', 1),
+  (42, '2026_08_12_000026_create_book_files_table', 1),
+  (43, '2026_08_12_000027_create_book_purchases_table', 1),
+  (44, '2026_08_12_000028_create_book_entitlements_table', 1),
+  (45, '2026_08_12_000029_settlements_add_book_purchase_id', 1),
+  (46, '2026_08_12_000030_auction_items_add_fulfillment', 1),
+  (47, '2026_08_12_000031_create_auction_fulfillments_table', 1),
+  (48, '2026_08_12_000032_create_art_lots_table', 1),
+  (49, '2026_08_12_000033_create_condition_reports_table', 1),
+  (50, '2026_08_12_000034_create_artwork_evidence_table', 1),
+  (51, '2026_08_12_000035_alter_auction_items_use_art_lot', 1),
+  (52, '2026_08_12_000036_art_lots_add_split_profile', 1),
+  (53, '2026_08_12_000037_create_auction_rulesets_table', 1),
+  (54, '2026_08_12_000038_auctions_add_ruleset_id', 1),
+  (55, '2026_08_12_000039_auction_items_bid_increment_nullable', 1),
+  (56, '2026_08_12_000040_create_max_bids_table', 1),
+  (57, '2026_08_12_000041_bids_add_type_and_max_bid_id', 1),
+  (58, '2026_08_12_000042_auction_items_add_reserve_not_met_status', 1),
+  (59, '2026_08_12_000043_create_reserves_table', 1),
+  (60, '2026_08_12_000044_create_galleries_table', 1),
+  (61, '2026_08_12_000045_art_lots_add_gallery_id', 1),
+  (62, '2026_08_12_000046_create_sell_now_offers_table', 1),
+  (63, '2026_08_12_000047_create_donation_recipients_table', 1),
+  (64, '2026_08_12_000048_create_donations_table', 1),
+  (65, '2026_08_12_000049_create_impact_events_table', 1),
+  (66, '2026_08_12_000050_create_ownership_transfers_table', 1),
+  (67, '2026_08_12_000051_auction_items_add_winner_user_id', 1),
+  (68, '2026_08_12_000052_create_consignments_table', 1),
+  (69, '2026_08_12_000053_create_artwork_revisions_table', 1),
+  (70, '2026_08_12_000054_art_lots_add_consignment_and_revision', 1),
+  (71, '2026_08_12_000055_create_domain_events_table', 1),
+  (72, '2026_08_12_000056_domain_events_add_event_version', 1),
+  (73, '2026_08_12_000057_create_consumer_inbox_table', 1),
+  (74, '2026_08_12_000058_create_donor_fiscal_years_table', 1),
+  (75, '2026_08_12_000059_create_impact_projects_table', 1),
+  (76, '2026_08_12_000060_create_evidence_table', 1),
+  (77, '2026_08_12_000061_settlement_lines_add_author_recipient_type', 1),
+  (78, '2026_08_12_000062_create_disputes_table', 1),
+  (79, '2026_08_12_000063_create_dispute_evidence_table', 1),
+  (80, '2026_08_12_000064_create_reconciliation_runs_table', 1),
+  (81, '2026_08_12_000065_create_split_profiles_table', 1),
+  (82, '2026_08_12_000066_seed_canonical_split_profiles', 1),
+  (83, '2026_08_12_000067_create_impact_project_partners_table', 1),
+  (84, '2026_08_12_000068_create_gallery_staff_table', 1),
+  (85, '2026_08_12_000069_create_collections_table', 1),
+  (86, '2026_08_12_000070_settlement_lines_add_user_id', 1),
+  (87, '2026_08_12_000071_art_lots_add_hybrid_and_buy_now', 1),
+  (88, '2026_08_12_000072_create_watchlist_table', 1),
+  (89, '2026_08_12_000073_donations_add_impact_project_id', 1),
+  (90, '2026_08_12_000074_artmetro_artifacts_add_art_lot_id', 1),
+  (91, '2026_08_12_000075_create_connected_account_payouts_table', 1),
+  (92, '2026_08_12_000076_create_notification_records_table', 1),
+  (93, '2026_08_12_000077_add_fulltext_index_to_artworks_table', 1),
+  (94, '2026_08_12_000078_donor_fiscal_years_add_assessment_columns', 1),
+  (95, '2026_08_12_000079_bids_add_authorization_expires_at', 1),
+  (96, '2026_08_12_000080_artwork_evidence_add_visibility', 1),
+  (97, '2026_08_12_000081_create_reconciliation_mismatches_table', 1),
+  (98, '2026_08_12_000082_reconciliation_runs_add_mismatch_count', 1),
+  (99, '2026_08_12_000085_artworks_add_primary_image', 1),
+  (100, '2026_10_09_220310_create_activity_log_table', 1),
+  (101, '2026_10_09_223107_create_pulse_tables', 1),
+  (102, '2026_10_10_000086_artworks_add_image_derivatives', 1),
+  (103, '2026_10_10_054527_add_stripe_columns_to_sell_now_offers_table', 1),
+  (104, '2026_10_10_061505_add_rights_to_artworks_table', 1),
+  (105, '2026_10_10_061707_create_impact_evidence_table', 1),
+  (106, '2026_10_10_061950_create_institutions_table', 1),
+  (107, '2026_10_10_062122_create_api_clients_table', 1),
+  (108, '2026_10_10_062625_create_governance_policies_table', 1),
+  (109, '2026_10_10_062632_create_user_consents_table', 1),
+  (110, '2026_10_10_062720_create_dispute_escalations_table', 1),
+  (111, '2026_10_14_000001_add_missing_performance_indexes', 1),
+  (112, '2026_10_14_000002_refund_lines_add_author_recipient_type', 1),
+  (113, '2026_10_29_000001_create_book_categories_table', 1),
+  (114, '2026_10_29_000002_create_book_reviews_table', 1),
+  (115, '2026_10_29_000003_books_add_embed_and_external_url', 1),
+  (116, '2026_10_30_000001_expand_users_role_enum', 1);
+
+INSERT INTO `split_profiles` (`id`, `profile_key`, `version`, `artist_bps`, `fund_bps`, `ops_bps`, `description`, `status`, `effective_from`, `effective_until`, `created_by`, `created_at`, `updated_at`) VALUES
+  (1, 'social_pilot_45_45_10', 1, 4500, 4500, 1000, 'ArteUction phygital auction — equal artist/fund split. Artist 45%, Impact Fund 45%, Operations 10%.', 'active', CURRENT_TIMESTAMP, NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP),
+  (2, 'library_80_10_10', 1, 8000, 1000, 1000, 'Artefak digital library — author-first marketplace. Author 80%, SDG Fund 10%, Operations 10%.', 'active', CURRENT_TIMESTAMP, NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+
+SET FOREIGN_KEY_CHECKS = 1;

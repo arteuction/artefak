@@ -22,6 +22,8 @@ An upload is private until the API has opened it. This happens in the request th
 
 ## Settings of the bucket
 
+`node dist/commands/prepare-storage.js` in the image of the API makes the bucket and these settings. It keeps those that exist already.
+
 - **Public reading only for `artworks/*/images/derivatives/*`.** Originals, `quarantine/` and `books/` must stay private. The API sets no ACL, because new buckets do not accept one.
 - **CORS:** allow `PUT` from the address of the website, with the header `content-type`.
 - **Lifecycle:** delete what stays in `quarantine/` and `books/staging/` for more than a day. These are uploads that nobody confirmed.
@@ -30,7 +32,7 @@ An upload is private until the API has opened it. This happens in the request th
 
 ## Not verified
 
-- The tests use a small local server. No upload has reached a real bucket, so its answer to a wrong size or type is not verified.
+- CI uploads an image from outside to an S3 server of its own (Versity) with these settings. No upload has reached a bucket of a cloud provider, and the answer to a wrong size or type is not verified.
 - An image that was replaced stays in the storage. Nothing deletes it yet.
 - There is no virus scan. Browsers get only the new WebP copies, never the uploaded bytes, except the artist and the staff.
 - One picture of 65 million pixels needs up to 500 MB of memory in the worst case. Common photos need far less.

@@ -1,57 +1,158 @@
-# NestJS API staging environment
-# Run alongside the shared infrastructure services (MariaDB, Redis, MinIO)
-# from the main docker-compose.yml.
+# The whole platform without Laravel, on one computer: website, API, database, files and mail.
 #
-# Usage (start infrastructure first, then the NestJS API):
-#   docker compose -f docker-compose.yml up -d mariadb redis minio minio-init
-#   docker compose -f docker-compose.nestjs.yml up -d
+#   docker compose -f docker-compose.nestjs.yml up -d --build --wait website
+#   http://localhost:8080   the website
+#   http://localhost:8025   every message that the platform would send
 #
-# The NestJS app container connects to the same 'artefak' network
-# as the infrastructure services via the `external: true` network declaration.
+# The first admin: register on the website, then
+#   docker compose -f docker-compose.nestjs.yml exec api node dist/commands/first-admin.js <e-mail>
+#
+# Payments need test keys of Stripe. See STAGING_DEPLOYMENT_GUIDE.md.
+#
+# For trying out only. The passwords below are public, so everything listens on this computer alone (127.0.0.1).
+name: arteuction-nestjs
+
+x-storage: &storage
+  AWS_REGION: us-east-1
+  AWS_S3_BUCKET: arteuction
+  AWS_ACCESS_KEY_ID: arteuction-local
+  AWS_SECRET_ACCESS_KEY: arteuction-local-only
+  # The browser uploads to the address that the API signs, so both must use the same one.
+  # The API and the storage share one network (`shared`): localhost:9000 is the storage for both.
+  AWS_ENDPOINT_URL: http://localhost:9000
+  AWS_USE_PATH_STYLE_ENDPOINT: "true"
+  CORS_ORIGINS: http://localhost:8080
+
+x-database: &database
+  DATABASE_URL: mysql://arteuction:arteuction-local-only@mariadb:3306/arteuction
 
 services:
-
-  # ── NestJS API ────────────────────────────────────────────────────────────────
-  nestjs:
-    build:
-      context: apps/api
-      dockerfile: Dockerfile
-    env_file: apps/api/.env.staging
-    ports:
-      - "3000:3000"    # HTTP / REST
-      - "3001:3001"    # WebSocket (socket.io /bids namespace) — optional separate port
-    depends_on:
-      mariadb:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      minio:
-        condition: service_healthy
+  mariadb:
+    image: mariadb:11
     environment:
-      NODE_ENV: production
-      PORT: 3000
-      # DATABASE_URL, JWT_SECRET, STRIPE_SECRET_KEY, AWS_* etc. come from .env.staging
+      MARIADB_RANDOM_ROOT_PASSWORD: "1"
+      MARIADB_DATABASE: arteuction
+      MARIADB_USER: arteuction
+      MARIADB_PASSWORD: arteuction-local-only
+    volumes: [database:/var/lib/mysql]
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/v1/health"]
-      interval: 10s
+      test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
+      interval: 5s
       timeout: 5s
-      retries: 12
-      start_period: 30s
-    networks: [artefak]
+      retries: 30
 
-  # ── Stripe CLI (test-mode webhook forwarding to NestJS) ─────────────────────
-  stripe-nestjs:
-    image: stripe/stripe-cli:latest
-    command: >
-      listen
-        --api-key ${STRIPE_SECRET}
-        --forward-to http://nestjs:3000/api/v1/stripe/webhook
-        --events payment_intent.succeeded,payment_intent.payment_failed,charge.refunded,transfer.created,transfer.failed
-    env_file: apps/api/.env.staging
+  # Creates the tables, or updates them, and ends.
+  migrate:
+    build: { context: apps/api, target: migrate }
+    environment: *database
     depends_on:
-      - nestjs
-    networks: [artefak]
+      mariadb: { condition: service_healthy }
 
-networks:
-  artefak:
-    external: true
+  # Makes the secrets of this installation once. They stay in the volume.
+  secrets:
+    image: alpine:3
+    command:
+      - sh
+      - -c
+      - |
+        random() { head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9'; }
+        [ -s /secrets/jwt ] || random > /secrets/jwt
+        [ -s /secrets/webhook ] || echo "whsec_$$(random)" > /secrets/webhook
+    volumes: [secrets:/secrets]
+
+  # Does nothing. It holds the network that the API and the storage share, so that each of them can start again alone.
+  shared:
+    image: alpine:3
+    command: [sleep, infinity]
+    init: true
+    ports: ["127.0.0.1:9000:9000"] # of the storage
+    networks:
+      default: { aliases: [api] }
+    restart: unless-stopped
+
+  api:
+    build: { context: apps/api, target: runtime }
+    network_mode: service:shared
+    command:
+      - sh
+      - -c
+      - |
+        export JWT_SECRET="$$(cat /secrets/jwt)"
+        export STRIPE_WEBHOOK_SECRET="$${STRIPE_WEBHOOK_SECRET:-$$(cat /secrets/webhook)}"
+        exec node dist/main.js
+    environment:
+      <<: [*database, *storage]
+      APP_URL: http://localhost:8080
+      AWS_URL: http://localhost:9000/arteuction
+      TRUST_PROXY: uniquelocal
+      # Without a key of your own everything works except payments. The names are not those of Laravel, because
+      # Docker reads the .env of Laravel in this directory too, and its keys must never be used here.
+      STRIPE_SECRET_KEY: ${TEST_STRIPE_SECRET_KEY:-sk_test_not_set}
+      STRIPE_WEBHOOK_SECRET: ${TEST_STRIPE_WEBHOOK_SECRET:-}
+      MAIL_HOST: mail
+      MAIL_PORT: "1025"
+      MAIL_USERNAME: local
+      MAIL_PASSWORD: local
+    volumes: ["secrets:/secrets:ro"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      secrets: { condition: service_completed_successfully }
+      mail: { condition: service_started }
+    restart: unless-stopped
+
+  storage:
+    image: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158
+    command: [--port, ":9000", --health, /health, posix, /data]
+    environment:
+      ROOT_ACCESS_KEY: arteuction-local
+      ROOT_SECRET_KEY: arteuction-local-only
+    network_mode: service:shared
+    volumes: [files:/data]
+    restart: unless-stopped
+
+  # Creates the bucket with its settings, and ends.
+  prepare-storage:
+    build: { context: apps/api, target: runtime }
+    command: [node, dist/commands/prepare-storage.js]
+    environment: *storage
+    network_mode: service:shared
+    healthcheck: { disable: true }
+    depends_on:
+      storage: { condition: service_started }
+
+  mail:
+    image: axllent/mailpit:v1.27
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    ports: ["127.0.0.1:8025:8025"]
+
+  website:
+    build:
+      context: resources/frontend
+      args:
+        VITE_STRIPE_KEY: ${TEST_STRIPE_PUBLISHABLE_KEY:-}
+        VITE_STORAGE_URL: http://localhost:9000/arteuction
+    ports: ["127.0.0.1:8080:80"]
+    depends_on:
+      api: { condition: service_healthy }
+      prepare-storage: { condition: service_completed_successfully }
+    healthcheck:
+      test: [CMD, wget, -qO-, http://127.0.0.1/]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Passes the events of Stripe on: docker compose -f docker-compose.nestjs.yml --profile stripe up -d
+  stripe:
+    image: stripe/stripe-cli:latest
+    profiles: [stripe]
+    command: [listen, --forward-to, "http://api:3000/api/v1/stripe/webhook"]
+    environment:
+      STRIPE_API_KEY: ${TEST_STRIPE_SECRET_KEY:-}
+
+volumes:
+  database:
+  files:
+  secrets:

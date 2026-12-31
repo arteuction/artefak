@@ -32,7 +32,7 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Stripe webhooks | 30 days next to Laravel with the same events |
 | Settlement | Real past sales. 1,200 made-up cases give the same amounts as Laravel |
 | Scheduled work | 14 days next to Laravel. Several instances at once are tested, load is not |
-| Images and book files | A real bucket. Without its settings the API answers 503 and does not start in production |
+| Images and book files | The bucket of a cloud provider. CI uploads an image to an S3 server of its own (Section N). Without its settings the API answers 503 and does not start in production |
 | E-mail | A real mail server, and whether the e-mails arrive |
 | Realtime | Many visitors at once. After a lost connection the page reads the auction again |
 | Search | Real data. Laravel's `cursor` parameter is not carried over: Laravel never gives out a first cursor |
@@ -484,3 +484,16 @@ Tested on MariaDB in `answers-db.spec.ts`.
 - **Identity documents** cannot be sent with an application (422), because there is no private upload for them. Staff and the applicant see whether one was sent through Laravel (`has_id_document`), not where it is.
 - **Reports of the staff** have pages and a total. A transfer says for which sale and whom it is.
 - **Health** (`GET /health`): 503 when the database does not answer, so a container that can answer nothing gets no visitors. `APP_VERSION` names the build. No limit applies to monitors.
+
+## Section N: A new installation without Laravel (2026-12-31)
+
+`docker-compose.nestjs.yml` starts the website, the API, the database, files and mail without PHP. The CI job "A new installation without Laravel" does it for every pull request and uses the result from outside with `apps/api/scripts/check-installation.mjs`: pages, an account, the first admin, an image that is uploaded, checked and shown, and a message. `STAGING_DEPLOYMENT_GUIDE.md` says how to use it.
+
+- **The tables no longer need Laravel.** The first Prisma migration, `0_laravel_baseline`, was empty and now holds all tables that the Laravel migrations create. `prisma migrate deploy` makes a new database with it.
+- **Laravel still decides about the tables until it is retired.** Its migrations and the baseline must say the same, and CI compares them. After a new Laravel migration: make an empty database with `php artisan migrate`, then `node scripts/schema-sql.mjs --write` in `apps/api`. A database that is in use already also needs the same change as a new Prisma migration if it no longer gets Laravel migrations.
+- **A database that Laravel has made** needs `npx prisma migrate resolve --applied 0_laravel_baseline` once, before the first `deploy`. Without it `deploy` stops (P3005) and changes nothing. Where that was done before, nothing has to be repeated.
+- **All tests of the API in CI run on a database that only Prisma has made.**
+- **The first admin** of an empty installation: `node dist/commands/first-admin.js <e-mail>`. It refuses where there is an admin.
+- **The bucket**: `node dist/commands/prepare-storage.js` makes it with the settings that the API relies on.
+
+Not shown by this: payments (the check has no key of Stripe), a certificate and a real domain, a storage of a cloud provider, and moving existing data.

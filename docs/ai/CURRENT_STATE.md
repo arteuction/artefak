@@ -10,7 +10,7 @@ Items not verified again on this date are marked **carried over**; do not treat 
 | Laravel monolith (repo root) | **Production writer** for every domain | PHP 8.4 + 8.5 (CI matrix), MariaDB 11, Scramble OpenAPI 3.1.2 — *carried over from 2026-10-15* |
 | NestJS 12 + Prisma 7 (`apps/api`) | Migration target, **not serving production traffic** | 110 test files. In CI they run on a real MariaDB, and 12 of them (`*-db.spec.ts`) test nothing else. It has every route of Laravel; `/login`, `/logout` and `/register` moved under `/auth` |
 
-Laravel owns the schema (116 migrations). Prisma has three migrations: `0_laravel_baseline` (empty, marks the Laravel schema), `20261103000001_add_outbox_lease_columns` and `20261230000001_add_refresh_tokens`. They need the Laravel schema first.
+Laravel owns the schema (116 migrations). Prisma has three migrations: `0_laravel_baseline` (the same tables, for a new database without Laravel; CI compares both), `20261103000001_add_outbox_lease_columns` and `20261230000001_add_refresh_tokens`.
 Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and gates: `LARAVEL_EXIT_PLAN.md`. Remaining work: `REMAINING_LARAVEL_DEPENDENCIES.md`.
 
 ## Git facts (2026-12-31)
@@ -18,13 +18,13 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Field | Value |
 |---|---|
 | `origin/main` | `3d2f30bc`: PRs #50, #41, #34 and #32 were merged on 2026-12-31. No deployment was started in GitHub since |
-| Open pull requests, in this order | #72, #35 to #40, #42 to #49, #51 to #71, #73, and the one with this file. Each is stacked on the one before. #72 is #33 again, which was merged into an old branch and not into `main` |
+| Open pull requests, in this order | #72, #35 to #40, #42 to #49, #51 to #71, #73, #74, and the one with this file. Each is stacked on the one before. #72 is #33 again, which was merged into an old branch and not into `main` |
 | How to merge | From the lowest up. "Delete branch" after each merge, so that GitHub points the next pull request to `main` |
 | Workflows | `ci.yml`, `deploy.yml`, `security.yml`, `staging.yml` |
 
 ## NestJS implementation (2026-12-30)
 
-"Works" means: tested, where it matters on a real MariaDB in CI. Stripe, the storage and the mail server are **faked** in every test. Nothing here has served a real visitor.
+"Works" means: tested, where it matters on a real MariaDB in CI. Stripe, the storage and the mail server are **faked** in every test. Only the CI job for a new installation uses a storage and a mail server of its own. Nothing here has served a real visitor.
 
 | Capability | State in `apps/api/src` |
 |---|---|
@@ -40,6 +40,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Activity log, settlement statement (PDF) | Works |
 | Becoming an artist | A buyer describes themselves and applies, the staff decides, and an approval gives the role `artist`. Before, nobody could become an artist on the new website |
 | Pages for sellers | An artist puts a work up for sale, follows it, takes it back, and decides about a bid below the reserve price. No "buy now" button yet: buyers can only make offers |
+| A new installation without Laravel | `docker-compose.nestjs.yml`. CI starts it and uses it from outside. For trying out; a server needs its own settings |
 | Import of artworks from CSV | `node dist/commands/import-artworks.js` |
 | Answers 501 | The IIIF image service, and confirming a sell-now payment by hand |
 | Admin panel | Pages under `/admin` on the website for all eight Filament resources, and one for alerts and failed work. Admins only. Nobody has worked with them yet |
@@ -49,7 +50,7 @@ The website for NestJS is `resources/frontend`. It is not deployed. The live web
 
 ## Key unverified items
 
-- [ ] Real Stripe in test mode, a real S3 bucket, a real mail server: never tried with NestJS.
+- [ ] Real Stripe in test mode, the storage of a cloud provider, a real mail server: never tried with NestJS. CI uploads an image to an S3 server of its own.
 - [ ] Staging/production deployed commit — not verified from this machine.
 - [ ] Backup restoration and rollback — not rehearsed and recorded.
 - [ ] Playwright buyer-journey against a live stack — needs SPA + backend running.
