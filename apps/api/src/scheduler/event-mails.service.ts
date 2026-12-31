@@ -2,14 +2,13 @@ import { Injectable, Logger } from '@nestjs/common';
 import { nextBidCents } from '../auction/next-bid';
 import { isErased } from '../auth/erased-user';
 import { EmailService } from '../email/email.service';
+import { claimMail, sendClaimed } from '../email/mail-record';
 import { PrismaService } from '../prisma.service';
 
 export interface StoredEvent { id: bigint; event_type: string; aggregate_id: bigint; payload: string }
 interface Person { id: bigint; email: string }
 
 const PERSON = { select: { id: true, email: true } } as const;
-/** Shorter than the lease of an event, longer than sending can take. */
-const STALE_MS = 3 * 60_000;
 
 /** The e-mails that belong to domain events. */
 @Injectable()
@@ -111,33 +110,8 @@ export class EventMailsService {
     if (!this.email.enabled) return this.logger.warn(`E-mail is not configured: nothing sent for domain_event ${event.id} (${event.event_type})`);
 
     const key = `domain_event:${event.id}`;
-    const now = new Date();
-    const { count } = await this.prisma.notification_records.createMany({
-      data: { idempotency_key: key, user_id: person.id, type: event.event_type, created_at: now, updated_at: now }, skipDuplicates: true,
-    });
-    if (count === 0) {
-      const again = await this.prisma.notification_records.updateMany({
-        where: { idempotency_key: key, OR: [{ status: 'failed' }, { status: 'queued', updated_at: { lt: new Date(now.getTime() - STALE_MS) } }] },
-        data: { status: 'queued', error: null, updated_at: now },
-      });
-      if (again.count === 0) {
-        const record = await this.prisma.notification_records.findUnique({ where: { idempotency_key: key }, select: { status: true } });
-        if (record?.status === 'sent') return;
-        throw new Error('Another process is sending this e-mail.');
-      }
-    }
-
-    const record = (status: 'sent' | 'failed', error: string | null) =>
-      this.prisma.notification_records.updateMany({ where: { idempotency_key: key }, data: { status, error, updated_at: new Date() } });
-    try {
-      await send(person.email);
-    } catch (err) {
-      // The text of a mail server often repeats the address, and this one goes to the log.
-      const { code, responseCode } = err as { code?: string; responseCode?: number };
-      const reason = `The e-mail was not sent (${[code, responseCode].filter(Boolean).join(' ') || 'unknown error'}).`;
-      await record('failed', reason);
-      throw new Error(reason);
-    }
-    await record('sent', null);
+    const claim = await claimMail(this.prisma, key, person.id, event.event_type);
+    if (claim === 'busy') throw new Error('Another process is sending this e-mail.');
+    if (claim === 'mine') await sendClaimed(this.prisma, [key], () => send(person.email));
   }
 }

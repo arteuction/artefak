@@ -15,7 +15,7 @@ export const SALE_MODES = ['auction', 'sell_now', 'gallery', 'private', 'hybrid'
 export const PUBLIC_LOT_STATUSES = ['catalogued', 'scheduled', 'active', 'sold', 'unsold'] as const;
 const PRICES = ['reserve_price_cents', 'starting_bid_cents', 'buy_now_price_cents', 'estimate_low_cents', 'estimate_high_cents'] as const;
 
-const STANDARD_PROFILE = 'social_pilot_45_45_10';
+export const STANDARD_PROFILE = 'social_pilot_45_45_10';
 
 export const isStaffRole = (role: string): boolean => role === 'admin' || role === 'operator';
 

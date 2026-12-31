@@ -93,6 +93,7 @@ Use a header-based feature flag (e.g., `X-Backend: nestjs`) for shadow testing w
 For each domain, execute these steps in order. Do not skip steps.
 
 ### Pre-Cutover Checklist (all domains)
+- [ ] `node dist/commands/check-data.js` in `apps/api`, with the address of the production database, says "Nothing stands in the way of the move."
 - [ ] Stage 2 exit criteria met for this domain
 - [ ] Staging integration tests green for this domain
 - [ ] Response comparison (Laravel vs NestJS) shows zero diffs for 48 hours

@@ -6,6 +6,7 @@
  * Requires DATABASE_URL pointing to a migrated database named exactly arteuction_test.
  */
 import { jest } from '@jest/globals';
+import { processEvent, processOffer } from '../commands/process-event';
 import { PrismaService } from '../prisma.service';
 import { ConnectedPayoutService } from './connected-payout.service';
 import { CreateSettlement } from './create-settlement';
@@ -167,7 +168,66 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     const { row, session, pi } = await offer('paid');
     await deliver('checkout.session.completed', session);
     await settled(pi);
-    expect(row.status).toBe('paid');
+    // it was confirmed by hand, and a refund finds the sale by this number
+    expect((await db.sell_now_offers.findUnique({ where: { id: row.id } }))!.stripe_payment_intent_id).toBe(pi);
+    expect(email.sendPaymentConfirmation).not.toHaveBeenCalled();
+  });
+
+  it('sell-now: an event from months ago that counts as processed gives the settlement, and its refund too', async () => {
+    for (const status of ['paid', 'delivered', 'closed']) {
+      const { row, session, pi } = await offer(status);
+      const old = { created: 1_700_000_000 };
+      const [sale, paid, refund] = [
+        await store('checkout.session.completed', session, old), await store('payment_intent.succeeded', { id: pi }, old),
+        await store('charge.refunded', { id: `ch_${pi}`, payment_intent: pi, refunds: { data: [{ id: `re_${pi}`, amount: 33333, currency: 'eur', status: 'succeeded' }] } }, old),
+      ];
+      await db.webhook_events.updateMany({ where: { id: { in: [sale, paid, refund].map(BigInt) } }, data: { status: 'processed' } });
+      await expect(processEvent(db, handler, BigInt(sale))).rejects.toThrow('counts as processed');
+      expect(await processOffer(db, handler, row.id)).toEqual([`checkout.session.completed (${sale})`, `payment_intent.succeeded (${paid})`, `charge.refunded (${refund})`]);
+      expect((await settled(pi)).status).toBe('refunded');
+      expect((await db.sell_now_offers.findUnique({ where: { id: row.id } }))!.status).toBe(status);
+      // a second time changes nothing
+      await processOffer(db, handler, row.id);
+      expect(await db.refunds.count({ where: { stripe_refund_id: `re_${pi}` } })).toBe(1);
+      expect(await db.webhook_events.count({ where: { id: { in: [sale, paid, refund].map(BigInt) }, status: 'processed', error: null } })).toBe(3);
+    }
+  });
+
+  it('a stored event: nothing that takes money, nothing that is not there, and a failure stays visible', async () => {
+    const takes = await store('payment_intent.amount_capturable_updated', { id: `pi_${P}_x` });
+    await expect(processEvent(db, handler, BigInt(takes))).rejects.toThrow('would take the money');
+    expect(capture).not.toHaveBeenCalled();
+    await expect(processEvent(db, handler, 999_999_999n)).rejects.toThrow('There is no event');
+    await expect(processOffer(db, handler, (await offer('paid')).row.id)).rejects.toThrow('No stored event says');
+    const { row, session } = await offer('rejected');
+    await store('checkout.session.completed', session);
+    await expect(processOffer(db, handler, row.id)).rejects.toThrow('nothing was written');
+    const unknown = await store('payment_intent.succeeded', { id: `pi_${P}_unknown` });
+    await expect(processEvent(db, handler, BigInt(unknown))).rejects.toThrow('nothing was written');
+    const later = await store('checkout.session.completed', { ...session, payment_status: 'unpaid' });
+    expect(await processEvent(db, handler, BigInt(later))).toEqual([`checkout.session.completed (${later})`]);
+    const lost = await store('charge.refunded', { id: 'ch_lost', payment_intent: `pi_${P}_lost`, refunds: { data: [{ id: 're_lost', amount: 1, currency: 'eur', status: 'succeeded' }] } }, { created: 1_700_000_000 });
+    await expect(processEvent(db, handler, BigInt(lost))).rejects.toThrow(`pi_${P}_lost`);
+    expect((await db.webhook_events.findUnique({ where: { id: BigInt(lost) } }))!.status).toBe('failed');
+  });
+
+  it('a stored event that fails again stays as finished as it was', async () => {
+    const { row, session, pi } = await offer('paid', { currency: 'BGN' });
+    const id = await store('checkout.session.completed', session);
+    await db.webhook_events.update({ where: { id: BigInt(id) }, data: { status: 'processed' } });
+    await expect(processOffer(db, handler, row.id)).rejects.toThrow('EUR');
+    expect(await db.webhook_events.findUnique({ where: { id: BigInt(id) } })).toMatchObject({ status: 'processed', error: expect.stringContaining('EUR') });
+    expect(await db.settlements.count({ where: { stripe_payment_intent_id: pi } })).toBe(0);
+  });
+
+  it('book: its payment event books the sale, then the refund that came later', async () => {
+    const { row, pi } = await purchase([]);
+    await db.book_purchases.update({ where: { id: row.id }, data: { stripe_payment_intent_id: pi } });
+    const paid = await store('payment_intent.succeeded', { id: pi, amount_received: 1200, currency: 'eur' });
+    const back = await store('charge.refunded', { id: `ch_${pi}`, payment_intent: pi, refunds: { data: [{ id: `re_${pi}`, amount: 1001, currency: 'eur', status: 'succeeded' }] } });
+    await db.webhook_events.update({ where: { id: BigInt(back) }, data: { status: 'processed' } });
+    expect(await processEvent(db, handler, BigInt(paid))).toEqual([`payment_intent.succeeded (${paid})`, `charge.refunded (${back})`]);
+    expect((await settled(pi)).status).toBe('refunded');
   });
 
   it('sell-now: a different amount books nothing and the event can be retried', async () => {

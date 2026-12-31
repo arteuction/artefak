@@ -105,5 +105,10 @@ for (let i = 0; i < 20 && !link; i++) {
 }
 check(asked.status === 200 && link, 'the message with the link for a new password', asked.text);
 
+// The command that looks at a database before the move finds nothing in a new one
+let looked = '';
+try { looked = command('dist/commands/check-data.js'); } catch (error) { looked = `${error.stdout}${error.stderr}`; }
+check(looked.includes('Nothing stands in the way'), 'a look at the data', looked.trim());
+
 console.log(failures.length ? `\n${failures.length} failed.` : '\nThe installation works.');
 process.exitCode = failures.length ? 1 : 0;

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { api } from '@/lib/api';
+import { api, placeText } from '@/lib/api';
 import type { Auction, PaginatedResponse } from '@/lib/api';
 import { Badge, Button, EmptyState, Spinner } from '@/components/ui';
 import { useJsonLd } from '@/lib/useJsonLd';
@@ -49,6 +49,7 @@ export default function AuctionListPage() {
             eventStatus: 'https://schema.org/EventScheduled',
             ...(liveAuction.starts_at ? { startDate: liveAuction.starts_at } : {}),
             ...(liveAuction.ends_at ? { endDate: liveAuction.ends_at } : {}),
+            ...(liveAuction.venue ? { location: { '@type': 'Place', name: liveAuction.venue.name, address: placeText(liveAuction.venue) } } : {}),
         };
     }, [liveAuction]);
     useJsonLd(jsonLd);
@@ -89,6 +90,7 @@ export default function AuctionListPage() {
                                         {formatDateRange(auction.starts_at, auction.ends_at)}
                                     </p>
                                 )}
+                                {auction.venue && <p className="text-xs text-[var(--color-text-muted)] mt-0.5">{placeText(auction.venue)}</p>}
                             </div>
                             <div className="flex items-center gap-3">
                                 <Badge

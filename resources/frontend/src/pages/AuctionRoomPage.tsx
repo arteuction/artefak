@@ -1,7 +1,7 @@
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '@/lib/api';
+import { api, placeText } from '@/lib/api';
 import { onBidPlaced, onLotClosed, onRealtimeStatus, subscribeLot, unsubscribeLot } from '@/lib/echo';
 import type { BidPlacedEvent, LotClosedEvent, RealtimeStatus } from '@/lib/echo';
 import type { Auction, AuctionItem, AutomaticBidding, MyLot } from '@/lib/api';
@@ -227,7 +227,7 @@ export default function AuctionRoomPage() {
                 </span>
             </div>
 
-
+            {auction.venue && <p className="-mt-4 mb-6 text-sm text-[var(--color-text-muted)]">{placeText(auction.venue)}</p>}
 
             {(!auction.items || auction.items.length === 0) && (
                 <p className="text-[var(--color-text-muted)] text-sm">No lots in this auction yet.</p>

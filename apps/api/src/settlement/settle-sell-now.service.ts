@@ -47,7 +47,8 @@ export class SettleSellNowService {
         WHERE id = ${BigInt(p.offerId)} AND stripe_checkout_session_id = ${p.sessionId}
         FOR UPDATE
       `;
-      if (!offer || !['accepted', 'paid'].includes(offer.status)) {
+      // Delivered and closed: such an offer was paid, and its settlement can still be missing.
+      if (!offer || !['accepted', 'paid', 'delivered', 'closed'].includes(offer.status)) {
         this.logger.warn(`Sell-now offer ${p.offerId}: no payable offer for session ${p.sessionId}`);
         return null;
       }
@@ -74,7 +75,11 @@ export class SettleSellNowService {
         undefined, undefined, { status: 'completed', tx },
       );
 
-      if (offer.status === 'paid') return null;
+      if (offer.status !== 'accepted') {
+        // Confirmed by hand before the event came. Without the number nobody finds the refund of this sale.
+        if (!offer.stripe_payment_intent_id) await tx.sell_now_offers.update({ where: { id: offer.id }, data: { stripe_payment_intent_id: paymentIntentId, updated_at: new Date() } });
+        return null;
+      }
 
       await tx.sell_now_offers.update({
         where: { id: offer.id },

@@ -105,6 +105,12 @@ export class EmailService {
       : this.letter(to, 'Your profile as an artist is public', ['We have approved your application as an artist. Your profile is public now. Your account cannot add works yet. Please write to us if you want to sell here.', ...remark], { label: 'See your profile', path: '/dashboard/profile' });
   }
 
+  sendOperationalAlerts(to: string, messages: string[]): Promise<void> {
+    return this.letter(to, `ARTeuCtion needs you: ${messages.length === 1 ? 'one thing' : `${messages.length} things`} to look at`, [
+      ...messages, 'You get this once a day for as long as it stays so.',
+    ], { label: 'See what is open', path: '/admin/operations' });
+  }
+
   async sendPaymentConfirmation(to: string, artworkTitle: string, amountCents: number, currency: string): Promise<void> {
     const amount = moneyText(amountCents, currency);
     await this.send({

@@ -86,6 +86,7 @@ describeWithDb('What the website reads, on MariaDB', () => {
       const place = await tx.geo_localities.create({ data: { geo_municipality_id: 0n, name: 'Vidin', slug: `${P}-vidin`, ekatte: P } });
       const venue = await tx.venues.create({ data: { name: 'Hall', slug: `${P}-hall`, geo_locality_id: place.id, latitude: '43.9961600', longitude: '22.8679300', website: 'https://hall.example' } });
       id.venue = venue.id;
+      await tx.auction.update({ where: { slug: `${P}-live` }, data: { venue_id: venue.id } });
       const show = async (slug: string, ends: number) => (await tx.exhibitions.create({ data: { title: slug, slug: `${P}-${slug}`, venue_id: venue.id, starts_at: new Date(Date.now() - 5 * DAY), ends_at: new Date(Date.now() + ends) } })).id;
       const midnight = new Date().setUTCHours(0, 0, 0, 0) - Date.now(); // "until today", sent as a date without a time
       const [now, past] = [await show('now', midnight), await show('past', -DAY)];
@@ -187,6 +188,10 @@ describeWithDb('What the website reads, on MariaDB', () => {
     const slugs = async (query: object) => (await auctions.listAuctions({ perPage: 100, ...query })).data.map((a) => a.slug).filter((slug) => slug.startsWith(P));
     expect(await slugs({})).toEqual([`${P}-live`]);
     expect(await slugs({ status: 'closed' })).toEqual([`${P}-closed`]);
+    const venue = { id: id.venue, name: 'Hall', slug: `${P}-hall`, address: null, city: 'Vidin' };
+    const listed = async (query: object) => (await auctions.listAuctions({ perPage: 100, ...query })).data.find((a) => a.slug.startsWith(P));
+    expect([(await listed({}))!.venue, (await auctions.showAuction(`${P}-live`)).venue]).toEqual([venue, venue]);
+    expect([(await listed({ status: 'closed' }))!.venue, (await auctions.showAuction(`${P}-closed`)).venue]).toEqual([null, null]);
     await expect(slugs({ status: 'draft' })).rejects.toThrow(UnprocessableEntityException);
     await expect(auctions.showAuction(`${P}-draft`)).rejects.toThrow(NotFoundException);
   });

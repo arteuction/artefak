@@ -18,7 +18,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Field | Value |
 |---|---|
 | `origin/main` | `3d2f30bc`: PRs #50, #41, #34 and #32 were merged on 2026-12-31. No deployment was started in GitHub since |
-| Open pull requests, in this order | #72, #35 to #40, #42 to #49, #51 to #71, #73, #74, and the one with this file. Each is stacked on the one before. #72 is #33 again, which was merged into an old branch and not into `main` |
+| Open pull requests, in this order | #72, #35 to #40, #42 to #49, #51 to #71, #73 to #75, and the one with this file. Each is stacked on the one before. #72 is #33 again, which was merged into an old branch and not into `main` |
 | How to merge | From the lowest up. "Delete branch" after each merge, so that GitHub points the next pull request to `main` |
 | Workflows | `ci.yml`, `deploy.yml`, `security.yml`, `staging.yml` |
 
@@ -36,11 +36,12 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Images and book files | Signed uploads, checked images with public copies |
 | Search | Full-text index of MariaDB, the same as Laravel in production. No search server |
 | Realtime | Socket.io `BidGateway`; the website uses it |
-| E-mail | `nodemailer`. The same e-mails as Laravel |
+| E-mail | `nodemailer`. The same e-mails as Laravel, and one a day to the admins while something needs them |
 | Activity log, settlement statement (PDF) | Works |
 | Becoming an artist | A buyer describes themselves and applies, the staff decides, and an approval gives the role `artist`. Before, nobody could become an artist on the new website |
 | Pages for sellers | An artist puts a work up for sale, follows it, takes it back, and decides about a bid below the reserve price. No "buy now" button yet: buyers can only make offers |
 | A new installation without Laravel | `docker-compose.nestjs.yml`. CI starts it and uses it from outside. For trying out; a server needs its own settings |
+| Before the move | `node dist/commands/check-data.js` only reads an existing database and says what has to be done first. `process-event.js` processes a stored event from Stripe once more, for a sale without a settlement. Never used on production |
 | Import of artworks from CSV | `node dist/commands/import-artworks.js` |
 | Answers 501 | The IIIF image service, and confirming a sell-now payment by hand |
 | Admin panel | Pages under `/admin` on the website for all eight Filament resources, and one for alerts and failed work. Admins only. Nobody has worked with them yet |

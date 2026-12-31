@@ -12,6 +12,11 @@ export interface AuctionsQuery {
   perPage?: number;
 }
 
+/** Where an auction takes place. */
+const PLACE = { id: true, name: true, slug: true, address: true, geo_localities: { select: { name: true } } } satisfies Prisma.venuesSelect;
+const place = (venue: Prisma.venuesGetPayload<{ select: typeof PLACE }> | null) =>
+  venue && { id: venue.id, name: venue.name, slug: venue.slug, address: venue.address, city: venue.geo_localities.name };
+
 const PUBLIC_STATUSES = ['published', 'live', 'closed', 'canceled'] as const;
 
 @Injectable()
@@ -31,12 +36,13 @@ export class AuctionService {
         orderBy: [{ starts_at: status === 'closed' || status === 'canceled' ? 'desc' : 'asc' }, { id: 'asc' }],
         skip,
         take: perPage,
+        include: { venues: { select: PLACE } },
       }),
       this.prisma.auction.count({ where }),
     ]);
 
     return {
-      data,
+      data: data.map(({ venues, ...auction }) => ({ ...auction, venue: place(venues) })),
       meta: {
         current_page: page,
         last_page: Math.max(1, Math.ceil(total / perPage)),
@@ -64,8 +70,9 @@ export class AuctionService {
     const ruleset = auction.ruleset_id === null ? null : await this.prisma.auction_rulesets.findUnique({
       where: { id: auction.ruleset_id }, select: { proxy_bid_enabled: true, max_bid_policy: true, tie_policy: true },
     });
+    const venue = auction.venue_id === null ? null : await this.prisma.venues.findUnique({ where: { id: auction.venue_id }, select: PLACE });
     return {
-      ...auction, automatic_bidding: automaticBidding(ruleset),
+      ...auction, venue: place(venue), automatic_bidding: automaticBidding(ruleset),
       items: await this.publicItems({ auction_id: auction.id }, auction.currency),
     };
   }
