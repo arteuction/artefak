@@ -41,7 +41,7 @@ services:
       timeout: 5s
       retries: 30
 
-  # Creates the tables, or updates them, and ends.
+  # Creates the tables, or updates them, loads the places of Bulgaria into a new database, and ends.
   migrate:
     build: { context: apps/api, target: migrate }
     environment: *database

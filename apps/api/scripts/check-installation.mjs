@@ -70,6 +70,10 @@ const signedIn = await api('POST', 'auth/login', { email, password });
 token = signedIn.json?.access_token;
 check(signedIn.json?.user?.role === 'admin', 'the admin signs in', signedIn.text);
 
+// A venue needs a place, and an empty database has none by itself
+const venue = await api('POST', 'venues', { name: 'Installation check', geo_locality_id: 1 });
+check(venue.status === 201, 'a venue in one of the places', venue.text);
+
 // An artwork with an image
 const artwork = await api('POST', 'artworks', { title: 'Installation check' });
 const id = artwork.json?.data?.id ?? artwork.json?.id;

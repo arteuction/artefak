@@ -495,5 +495,6 @@ Tested on MariaDB in `answers-db.spec.ts`.
 - **All tests of the API in CI run on a database that only Prisma has made.**
 - **The first admin** of an empty installation: `node dist/commands/first-admin.js <e-mail>`. It refuses where there is an admin.
 - **The bucket**: `node dist/commands/prepare-storage.js` makes it with the settings that the API relies on.
+- **The places of Bulgaria**, which venues need: `node dist/commands/load-places.js`, once, with the data of Laravel's `GeoSeeder` (`apps/api/data/bg-geo.json`). The container that makes the tables does it. The lines and stops of the Sofia metro (`MetroSeeder`) are not loaded, because no route of NestJS reads them. Categories of books (`BookCategorySeeder`) are made by the staff.
 
 Not shown by this: payments (the check has no key of Stripe), a certificate and a real domain, a storage of a cloud provider, and moving existing data.

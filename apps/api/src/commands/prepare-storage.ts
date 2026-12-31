@@ -8,7 +8,7 @@
  */
 import {
   CreateBucketCommand, GetBucketCorsCommand, GetBucketLifecycleConfigurationCommand, GetBucketPolicyCommand, HeadBucketCommand,
-  PutBucketCorsCommand, PutBucketLifecycleConfigurationCommand, PutBucketPolicyCommand, S3Client,
+  PutBucketCorsCommand, PutBucketLifecycleConfigurationCommand, PutBucketPolicyCommand, PutPublicAccessBlockCommand, S3Client,
 } from '@aws-sdk/client-s3';
 
 type Send = (command: any) => Promise<any>;
@@ -25,36 +25,45 @@ export async function prepareStorage(
   send: Send, { bucket, region, origins, replace = false }: { bucket: string; region: string; origins: string[]; replace?: boolean }, say: (line: string) => void,
 ): Promise<void> {
   const Bucket = bucket;
+  let created = false;
   try {
     await send(new HeadBucketCommand({ Bucket }));
     say(`The bucket "${bucket}" exists.`);
   } catch (error) {
     if (status(error) !== 404) throw error; // for example 403: it belongs to somebody else
     await send(new CreateBucketCommand({ Bucket, ...(region !== 'us-east-1' && { CreateBucketConfiguration: { LocationConstraint: region as any } }) }));
+    created = true;
     say(`The bucket "${bucket}" was created.`);
   }
 
-  /** `optional`: small storages do not have this setting. Nothing becomes public without it. */
-  const setting = async (name: string, read: any, write: any, optional = false) => {
+  /** `without`: what it means when the storage does not have this setting (501). A setting that fails does not stop the others. */
+  const failed: string[] = [];
+  const setting = async (name: string, read: any, write: any, without?: string) => {
     try {
-      if (!replace) {
+      if (read && !replace) {
         const there = await send(read).then(() => true, (error) => { if (status(error) === 404) return false; throw error; });
         if (there) return say(`${name}: kept as it is. Compare it with S3_SECURITY_VALIDATION.md, or use --replace.`);
       }
       await send(write);
       say(`${name}: set.`);
     } catch (error) {
-      if (!optional || ![400, 405, 501].includes(status(error) ?? 0)) throw error;
-      say(`${name}: this storage cannot do it (${(error as Error).name}).`);
+      if (without && status(error) === 501) return say(`${name}: this storage does not have it. ${without}`);
+      failed.push(name);
+      say(`${name}: FAILED, ${(error as Error).name}: ${(error as Error).message}`);
     }
   };
+  // Amazon refuses every public policy until these two are off. Public ACLs stay blocked.
+  if (created || replace) await setting('Allowing a public policy', null, new PutPublicAccessBlockCommand({
+    Bucket, PublicAccessBlockConfiguration: { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: false, RestrictPublicBuckets: false },
+  }), 'It does not need it.');
   await setting('Public reading of the small copies', new GetBucketPolicyCommand({ Bucket }), new PutBucketPolicyCommand({ Bucket, Policy: policy(bucket) }));
   await setting('Uploads from the website', new GetBucketCorsCommand({ Bucket }), new PutBucketCorsCommand({
     Bucket, CORSConfiguration: { CORSRules: [{ AllowedOrigins: origins, AllowedMethods: ['PUT'], AllowedHeaders: ['content-type'], MaxAgeSeconds: 3600 }] },
-  }));
+  }), 'Allow the address of the website in the settings of the storage itself (MinIO: MINIO_API_CORS_ALLOW_ORIGIN).');
   await setting('Deleting uploads that nobody confirmed', new GetBucketLifecycleConfigurationCommand({ Bucket }), new PutBucketLifecycleConfigurationCommand({
     Bucket, LifecycleConfiguration: { Rules: ['quarantine/', 'books/staging/'].map((Prefix) => ({ ID: `old-${Prefix.replace(/\W+/g, '-')}`, Status: 'Enabled', Filter: { Prefix }, Expiration: { Days: 1 } })) },
-  }), true);
+  }), 'Delete old files in quarantine/ and books/staging/ in another way.');
+  if (failed.length) throw new Error(`Not set: ${failed.join(', ')}. See S3_SECURITY_VALIDATION.md.`);
 }
 
 async function main(): Promise<void> {

@@ -62,12 +62,12 @@ The publishable key becomes a part of the website when it is built, so `--build`
 
 | Image | Built with | Settings |
 |---|---|---|
-| Tables | `docker build --target migrate apps/api` | `DATABASE_URL`. Runs once before every new version of the API, then ends. |
+| Tables | `docker build --target migrate apps/api` | `DATABASE_URL`. Runs once before every new version of the API, then ends. It also loads the places of Bulgaria into a database that has none. |
 | API | `docker build apps/api` | `apps/api/.env.staging.example` |
 | Website | `docker build resources/frontend` with the arguments `VITE_STRIPE_KEY` and `VITE_STORAGE_URL` | `SITE_ADDRESS` (with a name, Caddy gets the certificate by itself; then `/data` needs a volume that stays) and `API_ADDRESS` |
 
 1. **Database:** MariaDB 11, empty. The first image creates the tables. For a database that Laravel has made, see `docs/ai/REMAINING_LARAVEL_DEPENDENCIES.md` first.
-2. **Files:** a bucket of an S3 storage. `node dist/commands/prepare-storage.js` in the image of the API gives it the settings from `S3_SECURITY_VALIDATION.md`. It keeps settings that exist already.
+2. **Files:** a bucket of an S3 storage. `node dist/commands/prepare-storage.js` in the image of the API gives it the settings from `S3_SECURITY_VALIDATION.md`. It keeps settings that exist already. A bucket of Amazon that you made yourself refuses the public policy until "Block public access" allows public policies: see `S3_SECURITY_VALIDATION.md`.
 3. **`TRUST_PROXY`:** the address of the website container. Without it all visitors share one limit for requests.
 4. **Stripe:** a webhook to `/api/v1/stripe/webhook`. Its secret goes into `STRIPE_WEBHOOK_SECRET`. A staging server uses test keys.
 5. **Only one of the two applications does the timed work** on the same database. `SCHEDULER_ENABLED=false` turns it off in the API.

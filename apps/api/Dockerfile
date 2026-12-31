@@ -13,9 +13,9 @@ COPY . .
 RUN DATABASE_URL=mysql://build:build@localhost:3306/build npx prisma generate
 RUN npm run build
 
-# docker build --target migrate: creates or updates the tables of DATABASE_URL, then ends.
+# docker build --target migrate: creates or updates the tables of DATABASE_URL, loads the places if there are none, then ends.
 FROM build AS migrate
-CMD ["npx", "prisma", "migrate", "deploy"]
+CMD ["sh", "-c", "npx prisma migrate deploy && node dist/commands/load-places.js"]
 
 FROM build AS production-modules
 RUN npm prune --omit=dev --legacy-peer-deps
@@ -30,6 +30,7 @@ RUN addgroup -S nestjs && adduser -S nestjs -G nestjs
 COPY --from=production-modules --chown=nestjs:nestjs /app/dist ./dist
 COPY --from=production-modules --chown=nestjs:nestjs /app/node_modules ./node_modules
 COPY --from=production-modules --chown=nestjs:nestjs /app/prisma ./prisma
+COPY --from=production-modules --chown=nestjs:nestjs /app/data ./data
 COPY --from=production-modules --chown=nestjs:nestjs /app/package.json ./package.json
 
 USER nestjs

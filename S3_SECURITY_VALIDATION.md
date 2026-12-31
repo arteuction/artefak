@@ -22,10 +22,11 @@ An upload is private until the API has opened it. This happens in the request th
 
 ## Settings of the bucket
 
-`node dist/commands/prepare-storage.js` in the image of the API makes the bucket and these settings. It keeps those that exist already.
+`node dist/commands/prepare-storage.js` in the image of the API makes the bucket and these settings. It keeps those that exist already, sets the rest also when one of them fails, and then ends with an error.
 
 - **Public reading only for `artworks/*/images/derivatives/*`.** Originals, `quarantine/` and `books/` must stay private. The API sets no ACL, because new buckets do not accept one.
-- **CORS:** allow `PUT` from the address of the website, with the header `content-type`.
+- **Block public access (Amazon):** `BlockPublicPolicy` and `RestrictPublicBuckets` off, or Amazon refuses the policy above. `BlockPublicAcls` and `IgnorePublicAcls` stay on. The command does this for a bucket that it makes, and with `--replace`. If the whole account blocks public access, only you can change that.
+- **CORS:** allow `PUT` from the address of the website, with the header `content-type`. MinIO has no such setting for one bucket. There it is `MINIO_API_CORS_ALLOW_ORIGIN` for the whole server.
 - **Lifecycle:** delete what stays in `quarantine/` and `books/staging/` for more than a day. These are uploads that nobody confirmed.
 - `AWS_URL` is the public address of the bucket or its CDN. The website needs the same address in `VITE_STORAGE_URL`.
 - MinIO and similar storages also need `AWS_ENDPOINT_URL` and `AWS_USE_PATH_STYLE_ENDPOINT=true`.

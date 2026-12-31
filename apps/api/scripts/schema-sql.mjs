@@ -41,6 +41,8 @@ async function schema() {
   const parts = [];
   for (const { name: table } of objects) {
     if (table === '_prisma_migrations') continue;
+    if (process.argv.length > 2 && !WITH_ROWS[table] && (await db.query(`SELECT 1 FROM ${name(table)} LIMIT 1`)).length)
+      throw new Error(`The table ${table} has rows. If a migration makes them, add it to WITH_ROWS. Otherwise use an empty database.`);
     const [created] = await db.query(`SHOW CREATE TABLE ${name(table)}`);
     parts.push(`${created['Create Table'].replace(/ AUTO_INCREMENT=\d+/, '')};\n`);
   }
