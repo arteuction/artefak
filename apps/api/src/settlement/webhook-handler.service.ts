@@ -173,6 +173,16 @@ export class WebhookHandlerService {
       return;
     }
 
+    // An offer that counts as paid since its checkout, although the money came only now and nothing was booked.
+    const booked = await this.prisma.settlements.findUnique({ where: { stripe_payment_intent_id: pi.id }, select: { id: true } });
+    const offer = booked ? null : await this.prisma.sell_now_offers.findFirst({
+      where: { stripe_payment_intent_id: pi.id, status: { in: ['paid', 'delivered', 'closed'] } }, select: { id: true, stripe_checkout_session_id: true },
+    });
+    if (offer?.stripe_checkout_session_id) await this.sellNow.execute({
+      offerId: Number(offer.id), sessionId: offer.stripe_checkout_session_id, paymentIntentId: pi.id,
+      stripeEventId: event.id, amountCents: Number(pi.amount_received ?? pi.amount),
+    });
+
     await this.prisma.settlements.updateMany({
       where: { stripe_payment_intent_id: pi.id, status: 'pending' },
       data:  { status: 'completed', updated_at: new Date() },
@@ -216,7 +226,10 @@ export class WebhookHandlerService {
       this.logger.warn(`charge.refunded ${event.id} has no payment_intent — ignored`);
       return;
     }
-    for (const refund of charge.refunds?.data ?? await this.stripe.listRefunds(charge.id))
+    // A refund that waited then can be over now, and only Stripe knows that.
+    const listed: any[] | undefined = charge.refunds?.data;
+    const waits = listed?.some((refund) => refund.status === 'pending' || refund.status === 'requires_action');
+    for (const refund of listed && !waits ? listed : await this.stripe.listRefunds(charge.id))
       await this.handleRefund({ ...refund, charge: charge.id }, charge.payment_intent, event.id);
   }
 

@@ -23,6 +23,11 @@ const UNKNOWN_PROFILE = `BINARY split_profile_key NOT IN (${list(SPLIT_PROFILE_K
 /** A payment without a settlement: nobody has written down whose money it is. */
 const NOT_BOOKED = (payment: string) => `NOT EXISTS (SELECT 1 FROM settlements s WHERE s.stripe_payment_intent_id = ${payment})`;
 const BOOK_IT = 'The money came, and nobody has written down whose it is. See Section O of docs/ai/REMAINING_LARAVEL_DEPENDENCIES.md.';
+const OFFERS_NOT_BOOKED = `SELECT o.id FROM sell_now_offers o WHERE o.status IN ('paid', 'delivered', 'closed') AND o.stripe_payment_intent_id IS NOT NULL AND ${NOT_BOOKED('o.stripe_payment_intent_id')}`;
+/** Only sales in EUR can be settled, and a checkout can be complete before the money comes. */
+const CAN_BE_BOOKED = `BINARY o.currency = 'EUR' AND EXISTS (SELECT 1 FROM webhook_events w
+      WHERE (w.type = 'payment_intent.succeeded' AND JSON_VALUE(w.payload, '$.data.object.id') = o.stripe_payment_intent_id)
+         OR (w.type LIKE 'checkout.session.%' AND JSON_VALUE(w.payload, '$.data.object.payment_status') = 'paid' AND JSON_VALUE(w.payload, '$.data.object.id') = o.stripe_checkout_session_id))`;
 /** What Stripe has told about our own payments, not about those of a connected account. */
 const STRIPE_SAYS = (type: string, payment: string) => `
       (SELECT id, JSON_VALUE(payload, '${payment}') AS payment, CAST(COALESCE(JSON_VALUE(payload, '$.data.object.amount_refunded'), '0') AS UNSIGNED) AS refunded
@@ -44,8 +49,8 @@ const checks = (marks: boolean): { check: string; blocks: boolean; sql: string; 
   { check: 'lots that are open for bids and could not be settled', blocks: true, sql: `
       SELECT i.id FROM auction_items i JOIN auctions a ON a.id = i.auction_id JOIN art_lots l ON l.id = i.art_lot_id WHERE i.status = 'open' AND (${NOT_EUR('a.currency')} OR ${UNKNOWN_PROFILE})`,
     todo: 'The auction is not in EUR, or the split profile does not exist. The winner would pay, and nobody could divide the money. Stop this auction before it closes.' },
-  { check: 'paid offers without a settlement', blocks: true, sql: `SELECT o.id FROM sell_now_offers o WHERE o.status IN ('paid', 'delivered', 'closed') AND o.stripe_payment_intent_id IS NOT NULL AND NOT ${NOT_EUR('o.currency')} AND ${NOT_BOOKED('o.stripe_payment_intent_id')}`, todo: `${BOOK_IT} "node dist/commands/process-event.js --offer <number>" does it.` },
-  { check: 'paid offers without a settlement that are not in EUR', blocks: false, sql: `SELECT o.id FROM sell_now_offers o WHERE o.status IN ('paid', 'delivered', 'closed') AND o.stripe_payment_intent_id IS NOT NULL AND ${NOT_EUR('o.currency')} AND ${NOT_BOOKED('o.stripe_payment_intent_id')}`, todo: 'The money came, and only sales in EUR can be settled. Somebody has to divide it by hand.' },
+  { check: 'paid offers without a settlement', blocks: true, sql: `${OFFERS_NOT_BOOKED} AND ${CAN_BE_BOOKED}`, todo: `${BOOK_IT} "node dist/commands/process-event.js --offer <number>" does it.` },
+  { check: 'paid offers without a settlement that no command can write', blocks: false, sql: `${OFFERS_NOT_BOOKED} AND NOT (${CAN_BE_BOOKED})`, todo: 'They are not in EUR, or no stored event says that the money came. Look in Stripe. When it came, somebody has to divide it by hand.' },
   { check: 'paid bids without a settlement', blocks: false, sql: `SELECT b.id FROM bids b WHERE b.payment_status = 'captured' AND ${NOT_BOOKED('b.stripe_payment_intent_id')}`, todo: BOOK_IT },
   // A purchase gets the number of its payment when the checkout is done, so 'pending' with a number counts too.
   { check: 'paid books without a settlement', blocks: false, sql: `SELECT p.id FROM book_purchases p WHERE p.status <> 'failed' AND (p.status <> 'pending' OR p.stripe_payment_intent_id IS NOT NULL) AND ${NOT_BOOKED('p.stripe_payment_intent_id')}`, todo: `${BOOK_IT} "node dist/commands/process-event.js <number> --again" with the event of its checkout does it, when the split profile of the purchase exists. The reader has no access before that.` },
@@ -60,7 +65,7 @@ const checks = (marks: boolean): { check: string; blocks: boolean; sql: string; 
       SELECT e.id FROM ${STRIPE_SAYS('charge.refunded', '$.data.object.payment_intent')} e JOIN settlements s ON s.stripe_payment_intent_id = e.payment
       WHERE e.refunded > (SELECT COALESCE(SUM(r.amount_cents), 0) FROM refunds r WHERE r.settlement_id = s.id)`,
     todo: 'The parts of this sale still count as money of the artist and the fund. Use "node dist/commands/process-event.js <number> --again".' },
-  { check: 'refunds that have been waiting for days', blocks: false, sql: `SELECT id FROM refunds WHERE refund_status = 'pending' AND created_at < NOW() - INTERVAL 10 DAY`, todo: 'They are not taken from the shares. Look in Stripe. When the money went back, use "node dist/commands/process-event.js <number> --again" with the last event about this refund.' },
+  { check: 'refunds that have been waiting for days', blocks: false, sql: `SELECT id FROM refunds WHERE refund_status = 'pending' AND created_at < NOW() - INTERVAL 10 DAY`, todo: 'They are not taken from the shares. Look in Stripe. When the money went back, use "node dist/commands/process-event.js <number> --again" with the event charge.refunded of this payment.' },
   { check: 'older events from Stripe that are not finished', blocks: false, sql: `SELECT id FROM webhook_events WHERE status <> 'processed' AND NOT (${UNFINISHED_NOW})`, todo: 'Laravel does not try them again. "node dist/commands/process-event.js <number>" does, also after the move, or says why it is not possible.' },
   { check: 'sales whose parts are not the whole', blocks: true, sql: 'SELECT s.id FROM settlements s LEFT JOIN settlement_lines l ON l.settlement_id = s.id GROUP BY s.id, s.gross_cents HAVING COALESCE(SUM(l.amount_cents), 0) <> s.gross_cents', todo: 'Compare the sale with Stripe.' },
   { check: 'sales with more given back than paid', blocks: true, sql: `SELECT s.id FROM settlements s JOIN refunds r ON r.settlement_id = s.id AND r.refund_status = 'succeeded' GROUP BY s.id, s.gross_cents HAVING SUM(r.amount_cents) > s.gross_cents`, todo: 'Compare the refunds with Stripe.' },

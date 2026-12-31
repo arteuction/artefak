@@ -106,7 +106,13 @@ describeDb('check-data on MariaDB', () => {
       const pi = (n: number) => ({ stripe_payment_intent_id: `pi_${P}_${n}`, currency: 'EUR' });
       await tx.sell_now_offers.createMany({ data: [
         offer({ status: 'paid', ...pi(1) }), offer({ status: 'paid', ...pi(11) }), offer({ status: 'closed', ...pi(13) }), offer({ status: 'delivered', currency: 'EUR' }), offer({ status: 'accepted', ...pi(12) }),
-        offer({ status: 'paid', ...pi(14), currency: 'BGN' }),
+        offer({ status: 'paid', ...pi(14), currency: 'BGN' }), offer({ status: 'paid', ...pi(15), stripe_checkout_session_id: `cs_${P}_15` }),
+      ] });
+      await tx.sell_now_offers.updateMany({ where: { stripe_payment_intent_id: `pi_${P}_13` }, data: { stripe_checkout_session_id: `cs_${P}_13` } });
+      const said = (n: number, type: string, object: object) => ({ stripe_event_id: `evt_${P}_o${n}`, type, payload: JSON.stringify({ data: { object } }), status: 'processed' }) as any;
+      await tx.webhook_events.createMany({ data: [
+        said(11, 'payment_intent.succeeded', { id: `pi_${P}_11` }), said(14, 'payment_intent.succeeded', { id: `pi_${P}_14` }),
+        said(13, 'checkout.session.completed', { id: `cs_${P}_13`, payment_status: 'paid' }), said(15, 'checkout.session.completed', { id: `cs_${P}_15`, payment_status: 'unpaid' }),
       ] });
       const bid = (n: number, payment_status: string) => ({ auction_item_id: 1n, user_id: 1n, amount_cents: 1n, stripe_payment_intent_id: `pi_${P}_${n}`, payment_status }) as any;
       await tx.bid.createMany({ data: [bid(2, 'captured'), bid(21, 'captured'), bid(22, 'authorized'), bid(23, 'canceled')] });
@@ -115,7 +121,7 @@ describeDb('check-data on MariaDB', () => {
         idempotency_key: `${P}-${n}`, ...pi(n),
       }) as any;
       await tx.book_purchases.createMany({ data: [purchase(3, 'paid'), purchase(31, 'paid'), purchase(32, 'refunded'), purchase(33, 'pending'), purchase(34, 'failed'), { ...purchase(35, 'pending'), stripe_payment_intent_id: null }] });
-    })).toEqual({ 'paid offers without a settlement': 2, 'paid bids without a settlement': 1, 'paid books without a settlement': 3, 'offers that count as paid without a payment': 1, 'paid offers without a settlement that are not in EUR': 1 });
+    })).toEqual({ 'paid offers without a settlement': 2, 'paid bids without a settlement': 1, 'paid books without a settlement': 3, 'offers that count as paid without a payment': 1, 'paid offers without a settlement that no command can write': 2 });
     expect(stopping).toEqual(['paid offers without a settlement']); // the others wait for a decision, and the move does not
   });
 

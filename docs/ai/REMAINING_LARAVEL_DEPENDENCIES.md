@@ -511,7 +511,7 @@ Not shown by this: payments (the check has no key of Stripe), a certificate and 
 Other things are only named, because waiting for them would not help. They can be put right in NestJS after the move, or they need a decision:
 
 - **Rows that the API refuses**: something for sale, or won and not paid, in another currency than EUR or with a split profile that does not exist or does not fit.
-- **Payments that need a decision**: a paid bid or book without a settlement, a paid offer in another currency than EUR, an offer that somebody confirmed by hand, and a payment that Stripe reports and that belongs to no paid sale.
+- **Payments that need a decision**: a paid bid or book without a settlement, a paid offer in another currency than EUR or without an event that says that the money came, an offer that somebody confirmed by hand, and a payment that Stripe reports and that belongs to no paid sale.
 - **What Laravel has given up**: older events from Stripe that are not finished, and refunds that have been waiting for more than 10 days.
 
 **A payment without a settlement**: its event from Stripe counts as processed, so nothing looks at it again, and Stripe sends an old event again only for 15 days (30 with its command line tool). The event is still in `webhook_events`:

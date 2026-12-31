@@ -50,9 +50,10 @@ async function processOnce(prisma: PrismaService, handler: WebhookHandlerService
 /** Gives back what was processed. Fails when money came and still belongs to no sale. */
 export async function processEvent(prisma: PrismaService, handler: WebhookHandlerService, id: bigint, again = false): Promise<string[]> {
   const { type, object } = await processOnce(prisma, handler, id, again);
+  const checkout = type.startsWith('checkout.session.');
+  if (checkout && object.payment_status === 'unpaid') return [`${type} (${id}), which says that the money has not come`];
   const done = [`${type} (${id})`];
-  const payment: string | null | undefined = type === 'payment_intent.succeeded' ? object.id
-    : type.startsWith('checkout.session.') && object.payment_status !== 'unpaid' ? object.payment_intent : null;
+  const payment: string | null | undefined = type === 'payment_intent.succeeded' ? object.id : checkout ? object.payment_intent : null;
   if (!payment) return done;
   if (!await settled(prisma, payment))
     throw new Error(`Event ${id} is processed, but nothing was written: no sale that can be settled belongs to this payment. ${type === 'payment_intent.succeeded' ? 'For an offer or a book use the event of its checkout.' : 'Look at the status of the offer or the purchase.'}`);
@@ -68,12 +69,13 @@ export async function processEvent(prisma: PrismaService, handler: WebhookHandle
 
 /** The payment of an offer, also when its event counts as processed. */
 export async function processOffer(prisma: PrismaService, handler: WebhookHandlerService, offerId: bigint): Promise<string[]> {
-  const offer = await prisma.sell_now_offers.findUnique({ where: { id: offerId }, select: { stripe_checkout_session_id: true } });
+  const offer = await prisma.sell_now_offers.findUnique({ where: { id: offerId }, select: { stripe_checkout_session_id: true, stripe_payment_intent_id: true } });
   if (!offer) throw new Error(`There is no offer ${offerId}.`);
   const [event] = await prisma.$queryRaw<{ id: bigint }[]>`
     SELECT id FROM webhook_events
-    WHERE type LIKE 'checkout.session.%' AND JSON_VALUE(payload, '$.data.object.payment_status') = 'paid'
-      AND JSON_VALUE(payload, '$.data.object.id') = ${offer.stripe_checkout_session_id} ORDER BY id DESC LIMIT 1`;
+    WHERE (type LIKE 'checkout.session.%' AND JSON_VALUE(payload, '$.data.object.payment_status') = 'paid' AND JSON_VALUE(payload, '$.data.object.id') = ${offer.stripe_checkout_session_id})
+      OR (type = 'payment_intent.succeeded' AND JSON_VALUE(payload, '$.data.object.id') = ${offer.stripe_payment_intent_id})
+    ORDER BY type LIKE 'checkout.session.%' DESC, id DESC LIMIT 1`;
   if (!event) throw new Error(`No stored event says that offer ${offerId} was paid. Look for the payment in Stripe.`);
   return processEvent(prisma, handler, event.id, true);
 }

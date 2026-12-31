@@ -11,7 +11,8 @@ const fn = () => jest.fn() as any;
 const prisma = {
   webhook_events: { findUnique: fn(), update: fn(), updateMany: fn() },
   book_purchases: { findFirst: fn(), updateMany: fn() },
-  settlements:    { updateMany: fn() },
+  settlements:    { updateMany: fn(), findUnique: fn() },
+  sell_now_offers: { findFirst: fn() },
   bid:            { findFirst: fn() },
   auctionItem:    { findUnique: fn() },
   user:           { findUnique: fn() },
@@ -109,6 +110,16 @@ describe('WebhookHandlerService', () => {
     expect(prisma.settlements.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { stripe_payment_intent_id: 'pi_3', status: 'pending' },
     }));
+  });
+
+  it.each([[null, 1], [{ id: 1n }, 0]])('WH8b: an offer that counts as paid is settled when its money comes, unless it has a settlement (%#)', async (settlement, times) => {
+    prisma.book_purchases.findFirst.mockResolvedValueOnce(null);
+    prisma.settlements.findUnique.mockResolvedValueOnce(settlement);
+    prisma.sell_now_offers.findFirst.mockResolvedValue({ id: 5n, stripe_checkout_session_id: 'cs_5' });
+    await deliver('payment_intent.succeeded', { id: 'pi_5', amount_received: 700 });
+    expect(sellNow.execute).toHaveBeenCalledTimes(times as number);
+    if (times) expect(sellNow.execute).toHaveBeenCalledWith({ offerId: 5, sessionId: 'cs_5', paymentIntentId: 'pi_5', stripeEventId: 'evt_1', amountCents: 700 });
+    expect(email.sendPaymentConfirmation).not.toHaveBeenCalled();
   });
 
   it.each([['closed', 1], ['live', 0]])('WH9: capturable bid of a %s auction settles it %i time(s)', async (status, times) => {

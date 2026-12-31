@@ -25,6 +25,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
   let n = 0;
   let artist: bigint; let coAuthor: bigint; let buyer: bigint; let artworkId: bigint;
   const capture = jest.fn<(id: string, amountCents: number) => Promise<{ amount_received: number }>>();
+  const listRefunds = jest.fn<(charge: string) => Promise<object[]>>();
   const email   = { sendPaymentConfirmation: jest.fn(async () => undefined) };
 
   beforeAll(async () => {
@@ -38,7 +39,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     handler = new WebhookHandlerService(
       db, email as any, new RefundService(db), new SettleSellNowService(db, writer),
       new SettleAuctionService(db, { capturePaymentIntent: capture } as any, writer),
-      new FinalizeBookPurchaseService(db, writer), new ConnectedPayoutService(db), {} as any,
+      new FinalizeBookPurchaseService(db, writer), new ConnectedPayoutService(db), { listRefunds } as any,
     );
 
     const user = async (key: string) => (await db.user.create({
@@ -50,7 +51,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     })).id;
   }, 60_000);
 
-  beforeEach(() => { capture.mockReset(); email.sendPaymentConfirmation.mockClear(); });
+  beforeEach(() => { capture.mockReset(); listRefunds.mockReset(); email.sendPaymentConfirmation.mockClear(); });
 
   afterAll(async () => { await cleanup(); await db.$disconnect(); }, 60_000);
 
@@ -205,10 +206,36 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     const unknown = await store('payment_intent.succeeded', { id: `pi_${P}_unknown` });
     await expect(processEvent(db, handler, BigInt(unknown))).rejects.toThrow('nothing was written');
     const later = await store('checkout.session.completed', { ...session, payment_status: 'unpaid' });
-    expect(await processEvent(db, handler, BigInt(later))).toEqual([`checkout.session.completed (${later})`]);
+    expect(await processEvent(db, handler, BigInt(later))).toEqual([`checkout.session.completed (${later}), which says that the money has not come`]);
     const lost = await store('charge.refunded', { id: 'ch_lost', payment_intent: `pi_${P}_lost`, refunds: { data: [{ id: 're_lost', amount: 1, currency: 'eur', status: 'succeeded' }] } }, { created: 1_700_000_000 });
     await expect(processEvent(db, handler, BigInt(lost))).rejects.toThrow(`pi_${P}_lost`);
     expect((await db.webhook_events.findUnique({ where: { id: BigInt(lost) } }))!.status).toBe('failed');
+  });
+
+  it('sell-now: money that came days after the checkout gives the settlement', async () => {
+    const { row, session, pi } = await offer('paid');
+    await db.sell_now_offers.update({ where: { id: row.id }, data: { stripe_payment_intent_id: pi } });
+    await store('checkout.session.completed', { ...session, payment_status: 'unpaid' });
+    await expect(processOffer(db, handler, row.id)).rejects.toThrow('No stored event says');
+    const paid = await store('payment_intent.succeeded', { id: pi, amount_received: 33333, currency: 'eur' });
+    expect(await processOffer(db, handler, row.id)).toEqual([`payment_intent.succeeded (${paid})`]);
+    expect((await settled(pi)).status).toBe('completed');
+    await deliver('payment_intent.succeeded', { id: pi, amount_received: 33333, currency: 'eur' });
+    await settled(pi);
+  });
+
+  it('a refund that waited is booked when Stripe says that it is over', async () => {
+    const { session, pi } = await offer();
+    await deliver('checkout.session.completed', session);
+    const refund = (status: string) => ({ id: `re_${pi}`, amount: 33333, currency: 'eur', status });
+    const back = await store('charge.refunded', { id: `ch_${pi}`, payment_intent: pi, refunds: { data: [refund('pending')] } });
+    listRefunds.mockResolvedValueOnce([refund('pending')]);
+    await processEvent(db, handler, BigInt(back));
+    expect((await settled(pi)).status).toBe('completed');
+    listRefunds.mockResolvedValueOnce([refund('succeeded')]);
+    await processEvent(db, handler, BigInt(back), true);
+    expect((await settled(pi)).status).toBe('refunded');
+    expect(listRefunds).toHaveBeenLastCalledWith(`ch_${pi}`);
   });
 
   it('a stored event that fails again stays as finished as it was', async () => {
