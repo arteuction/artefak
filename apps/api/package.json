@@ -70,6 +70,9 @@
     "typescript": "^5.8.2"
   },
   "overrides": {
+    "@fastify/static": {
+      "glob": "^15.0.5"
+    },
     "mysql2": "$mysql2",
     "@nestjs/cli": {
       "minimatch": "^11.0.25"
