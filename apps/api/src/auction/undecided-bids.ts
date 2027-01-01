@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { ForbiddenException, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import type { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
@@ -22,6 +22,8 @@ export async function declineUndecided(tx: Prisma.TransactionClient, lotId: bigi
 
 /** The highest bid of one auction item does not win. The caller holds the lock of the item. */
 export async function declineReserve(tx: Prisma.TransactionClient, itemId: bigint, reserveId: bigint, actorId: number | null, now: Date) {
+  if (actorId !== null && await tx.bid.count({ where: { auction_item_id: itemId, status: 'accepted', user_id: BigInt(actorId) } }))
+    throw new ForbiddenException('Nobody decides about their own bid.');
   const reserve = await tx.reserves.update({ where: { id: reserveId }, data: { status: 'declined', decided_by: actorId, decided_at: now, updated_at: now } });
   await tx.bid.updateMany({ where: { auction_item_id: itemId, status: 'accepted' }, data: { status: 'outbid', updated_at: now } });
   await appendDomainEvent(tx, {

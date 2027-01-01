@@ -29,11 +29,14 @@ function formatDateRange(start: string | null, end: string | null): string {
 
 export default function AuctionListPage() {
     const [page, setPage] = useState(1);
+    // The list has the announced and running auctions. Those that are over have to be asked for.
+    const [past, setPast] = useState(false);
+    const show = (value: boolean) => { setPast(value); setPage(1); };
 
     const { data, isLoading, isFetching, isError } = useQuery({
-        queryKey: ['auctions', page],
+        queryKey: ['auctions', past, page],
         queryFn: async () => {
-            const res = await api.get<PaginatedResponse<Auction>>('/auctions', { params: { page } });
+            const res = await api.get<PaginatedResponse<Auction>>('/auctions', { params: past ? { page, status: 'closed' } : { page } });
             return res.data;
         },
         placeholderData: keepPreviousData,
@@ -56,7 +59,11 @@ export default function AuctionListPage() {
 
     return (
         <div>
-            <h1 className="text-3xl font-semibold mb-6">Auctions</h1>
+            <h1 className="text-3xl font-semibold mb-4">Auctions</h1>
+            <div className="flex gap-2 mb-6">
+                <Button size="sm" variant={past ? 'secondary' : 'primary'} aria-pressed={!past} onClick={() => show(false)}>Current</Button>
+                <Button size="sm" variant={past ? 'primary' : 'secondary'} aria-pressed={past} onClick={() => show(true)}>Past auctions</Button>
+            </div>
 
             {isLoading && (
                 <div className="flex justify-center py-16">
@@ -70,8 +77,8 @@ export default function AuctionListPage() {
 
             {data && data.data.length === 0 && (
                 <EmptyState
-                    title="No auctions scheduled"
-                    description="Check back soon for upcoming live auctions."
+                    title={past ? 'No past auctions' : 'No auctions scheduled'}
+                    description={past ? 'The results of our auctions will be here.' : 'Check back soon for upcoming live auctions.'}
                 />
             )}
 

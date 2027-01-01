@@ -6,6 +6,7 @@
 import { jest } from '@jest/globals';
 import { ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.types';
+import { lotPrices } from '../art-lot/lot-rules';
 import { PrismaService } from '../prisma.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 import { ReserveService } from '../reserve/reserve.service';
@@ -107,6 +108,7 @@ describeWithDb('Sell-now on MariaDB', () => {
     await svc.counterOffer(id, seller, 9000);
     await expect(svc.counterOffer(id, seller, 8000)).rejects.toThrow(UnprocessableEntityException);
     await expect(svc.acceptOffer(id, seller)).rejects.toThrow(ForbiddenException);
+    await expect(svc.acceptOffer(id, admin)).rejects.toThrow('Only the buyer'); // nobody spends the money of somebody else
     await svc.acceptOffer(id, buyer);
     expect(await offerRow(id)).toMatchObject({ status: 'accepted', agreed_price_cents: 9000n });
   });
@@ -247,7 +249,19 @@ describeWithDb('Sell-now on MariaDB', () => {
     const reserves = new ReserveService(db, new CloseAuctionItemService(db, stripe as any), stripe as any);
     await expect(reserves.waive(Number(reserve.id), admin)).rejects.toThrow('their own bid');
     await expect(reserves.counterOffer(Number(reserve.id), admin, { counter_offer_cents: 5500 })).rejects.toThrow('their own bid');
+    await expect(reserves.decline(Number(reserve.id), admin)).rejects.toThrow('their own bid');
     expect((await reserves.waive(Number(reserve.id), seller)).status).toBe('waived');
+  });
+
+  it('a price that no card can pay does not take the work off sale', async () => {
+    const lot = await newLot({ buy_now_price_cents: 100_000_000n });
+    await expect(svc.purchaseAtFixedPrice(Number(lot.id), buyer.id)).rejects.toThrow('too high');
+    const old = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: BigInt(buyer.id), offered_price_cents: 100_000_000n, currency: 'EUR', status: 'submitted' } });
+    await expect(svc.acceptOffer(Number(old.id), seller)).rejects.toThrow('too high');
+    expect((await lotRow(lot.id)).status).toBe('active');
+    expect(() => lotPrices({ buy_now_price_cents: 100_000_000 })).toThrow('too high');
+    await svc.rejectOffer(Number(old.id), admin);
+    expect(await db.admin_audit_log.count({ where: { actor_id: BigInt(admin.id), subject_id: old.id, action: 'offer.rejected' } })).toBe(1);
   });
 
   it('nobody buys their own lot', async () => {

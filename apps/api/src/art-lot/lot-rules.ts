@@ -19,6 +19,9 @@ export const STANDARD_PROFILE = 'social_pilot_45_45_10';
 
 export const isStaffRole = (role: string): boolean => role === 'admin' || role === 'operator';
 
+/** Stripe takes no more in one payment. */
+export const MOST_CENTS = 99_999_999;
+
 /** Checks the prices of a request and returns only those that were sent. */
 export function lotPrices(dto: Record<string, unknown>): Partial<Record<typeof PRICES[number], bigint | null>> {
   const result: Partial<Record<typeof PRICES[number], bigint | null>> = {};
@@ -28,6 +31,7 @@ export function lotPrices(dto: Record<string, unknown>): Partial<Record<typeof P
     const min = field === 'buy_now_price_cents' ? 1 : 0;
     if (value !== null && (!Number.isSafeInteger(value) || (value as number) < min))
       throw new UnprocessableEntityException(`${field} must be a whole number of cents, at least ${min}.`);
+    if (field === 'buy_now_price_cents' && value !== null && (value as number) > MOST_CENTS) throw new UnprocessableEntityException('buy_now_price_cents is too high for one payment.');
     result[field] = value === null ? null : BigInt(value as number);
   }
   return result;
@@ -86,6 +90,15 @@ export async function currentOwnerId(db: Db, artworkId: unknown): Promise<bigint
 export async function sellsLot(db: Pick<Prisma.TransactionClient, 'consignments'>, lot: { consignor_id: bigint | null; consignment_id: bigint | null }, userId: number): Promise<boolean> {
   if (lot.consignor_id === BigInt(userId)) return true;
   return lot.consignment_id !== null && await db.consignments.count({ where: { id: lot.consignment_id, owner_id: BigInt(userId) } }) > 0;
+}
+
+/** Somebody else's work is for sale only while the agreement with its owner runs. A lot without a consignment has none. */
+export async function assertConsignmentRuns(db: Pick<Prisma.TransactionClient, 'consignments'>, consignmentId: bigint | null, now = new Date()): Promise<void> {
+  if (consignmentId === null) return;
+  const { status, starts_at, ends_at } = await db.consignments.findUniqueOrThrow({ where: { id: consignmentId }, select: { status: true, starts_at: true, ends_at: true } });
+  if (status !== 'active') throw new UnprocessableEntityException(`The consignment must be active (status: ${status}).`);
+  if (ends_at && ends_at <= now) throw new UnprocessableEntityException('The consignment has ended.');
+  if (starts_at && starts_at > now) throw new UnprocessableEntityException('The consignment has not begun yet.');
 }
 
 /** Lots of which nothing more will be sold. */

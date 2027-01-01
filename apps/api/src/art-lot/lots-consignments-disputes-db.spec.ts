@@ -8,6 +8,7 @@ import type { AuthenticatedUser } from '../auth/auth.types';
 import { ArtworkService } from '../artwork/artwork.service';
 import { ConsignmentService } from '../consignment/consignment.service';
 import { DisputeService } from '../dispute/dispute.service';
+import { SellNowService } from '../sell-now/sell-now.service';
 import { PrismaService } from '../prisma.service';
 import { ProfileService } from '../profile/profile.service';
 import { ArtLotService } from './art-lot.service';
@@ -360,6 +361,28 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
       const day = (n: number) => new Date(Date.now() + n * 864e5);
       await expect(consignments.createLot(await active({ ends_at: day(-1) }), other, { sale_mode: 'auction' })).rejects.toThrow('has ended');
       await expect(consignments.createLot(await active({ starts_at: day(1) }), other, { sale_mode: 'auction' })).rejects.toThrow('not begun');
+    });
+    it('the owner takes a draft through all steps when somebody else is the consignor', async () => {
+      const made = await consignments.createLot(await active({}), owner, { sale_mode: 'auction' });
+      const lot = String(made.id);
+      expect((await lots.getPublicArtLot(lot, owner)).status).toBe('draft');
+      await lots.updateArtLot(lot, owner, { starting_bid_cents: 500 });
+      expect((await lots.transition(lot, 'submit', owner)).status).toBe('submitted');
+    });
+    it('a lot that was made in time does not go on sale after the end, nor is it sold then', async () => {
+      const id = await active({});
+      const lot = String((await consignments.createLot(id, owner, { sale_mode: 'sell_now' })).id);
+      const end = (ends_at: Date | null) => db.consignments.update({ where: { id: BigInt(id) }, data: { ends_at } });
+      await db.art_lots.update({ where: { id: BigInt(lot) }, data: { status: 'catalogued', buy_now_price_cents: 1000n } });
+      await end(new Date(Date.now() - 1000));
+      await expect(lots.transition(lot, 'activate', { ...owner, role: 'admin' })).rejects.toThrow('has ended');
+      await end(null);
+      expect((await lots.transition(lot, 'activate', { ...owner, role: 'admin' })).status).toBe('active');
+      await end(new Date(Date.now() - 1000));
+      await db.user.update({ where: { id: BigInt(curator.id) }, data: { email_verified_at: new Date() } });
+      await expect(new SellNowService(db, {} as any).purchaseAtFixedPrice(Number(lot), curator.id)).rejects.toThrow('has ended');
+      await expect(new SellNowService(db, {} as any).createOffer(Number(lot), curator.id, { offered_price_cents: 500 })).rejects.toThrow('has ended');
+      expect((await db.art_lots.findUniqueOrThrow({ where: { id: BigInt(lot) } })).status).toBe('active');
     });
     it('does not tell the name of somebody who was only named by number', async () => {
       const id = await active({});

@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import type { Prisma } from '@prisma/client';
 import { isDisputed } from '../settlement/payment-disputes';
 import { PrismaService } from '../prisma.service';
 import { keyAfter } from '../stripe/idempotency-key';
@@ -157,6 +158,8 @@ export class SchedulerService {
   private static readonly TRANSFER_LEASE_MS = 10 * 60 * 1000; // 10 min
   private static readonly TRANSFER_MAX_ATTEMPTS = 5;
 
+  private static readonly DISPUTE_WAIT_MS = 60 * 60_000;
+
   @Cron(CronExpression.EVERY_MINUTE, { name: 'dispatch-transfer-outbox', waitForCompletion: true })
   async dispatchTransferOutbox(): Promise<void> {
     if (!this.stripe.enabled) return;
@@ -236,6 +239,10 @@ export class SchedulerService {
           });
           if (line?.status !== 'processing') {
             await this.settleUnsentRefund(entry);
+            continue;
+          }
+          if (await this.lineDisputed(this.prisma, entry.settlement_line_id)) {
+            await this.postpone(entry);
             continue;
           }
 
@@ -381,13 +388,14 @@ export class SchedulerService {
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM settlement_lines WHERE id = ${lineId} FOR UPDATE`;
       const now = new Date();
-      // The bank may take the money back. Ask again in an hour; this is no attempt.
-      const { settlements: { stripe_payment_intent_id: payment } } = await tx.settlement_lines.findUniqueOrThrow({
-        where: { id: lineId }, select: { settlements: { select: { stripe_payment_intent_id: true } } },
-      });
-      if (await isDisputed(tx, payment)) {
-        await tx.transfer_outbox.updateMany({ where: { id, status: 'pending' }, data: { next_attempt_at: new Date(now.getTime() + 60 * 60_000), updated_at: now } });
-        return null;
+      // The bank may take the money back. Ask again in an hour; this is no attempt. A row that was tried before
+      // goes on: its transfer may have reached Stripe, and then it has to be recorded.
+      if (await this.lineDisputed(tx, lineId)) {
+        const { count } = await tx.transfer_outbox.updateMany({
+          where: { id, status: 'pending', attempt: 0, external_ref: null, stripe_transfer_id: null },
+          data: { next_attempt_at: new Date(now.getTime() + SchedulerService.DISPUTE_WAIT_MS), updated_at: now },
+        });
+        if (count > 0) return null;
       }
       const claimed = await tx.$executeRaw`
         UPDATE transfer_outbox
@@ -409,6 +417,27 @@ export class SchedulerService {
       return tx.transfer_outbox.findUniqueOrThrow({
         where: { id }, include: { settlement_lines: { select: { stripe_account_id: true, status: true } } },
       });
+    }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  private async lineDisputed(db: Prisma.TransactionClient, lineId: bigint): Promise<boolean> {
+    const { settlements } = await db.settlement_lines.findUniqueOrThrow({ where: { id: lineId }, select: { settlements: { select: { stripe_payment_intent_id: true } } } });
+    return isDisputed(db, settlements.stripe_payment_intent_id);
+  }
+
+  /** Nothing was sent, because the payment is disputed. The row keeps its mark and waits, and the attempt does not count. */
+  private async postpone(entry: { id: bigint; settlement_line_id: bigint }): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM settlement_lines WHERE id = ${entry.settlement_line_id} FOR UPDATE`;
+      const now = new Date();
+      await tx.$executeRaw`
+        UPDATE transfer_outbox
+        SET status = 'pending', attempt = attempt - 1, lease_expires_at = NULL, next_attempt_at = ${new Date(now.getTime() + SchedulerService.DISPUTE_WAIT_MS)}, updated_at = ${now}
+        WHERE id = ${entry.id} AND status = 'processing'
+      `;
+      await tx.$executeRaw`
+        UPDATE settlement_lines SET status = 'pending', updated_at = ${now} WHERE id = ${entry.settlement_line_id} AND status = 'processing'
+      `;
     }, { isolationLevel: 'ReadCommitted' });
   }
 

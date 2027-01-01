@@ -1,7 +1,7 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { logged, loggedCreate } from '../common/activity-log';
 import type { consignments, Prisma } from '@prisma/client';
-import { FINISHED_LOTS, assertNotForSale, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, splitProfile, worksAtGallery } from '../art-lot/lot-rules';
+import { FINISHED_LOTS, assertConsignmentRuns, assertNotForSale, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, splitProfile, worksAtGallery } from '../art-lot/lot-rules';
 import { listAgain } from '../art-lot/mark-lot-sold';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { euro, moment, optionalText, optionalWhole, text } from '../common/input';
@@ -129,9 +129,7 @@ export class ConsignmentService {
     return this.withLocked(id, async (tx, c) => {
       const reviewer = await this.isReviewer(tx, c, user);
       if (!reviewer && !isParty(c, user.id)) throw new ForbiddenException('Access denied');
-      if (c.status !== 'active') throw new UnprocessableEntityException(`The consignment must be active (status: ${c.status}).`);
-      if (c.ends_at && c.ends_at <= new Date()) throw new UnprocessableEntityException('The consignment has ended.');
-      if (c.starts_at && c.starts_at > new Date()) throw new UnprocessableEntityException('The consignment has not begun yet.');
+      await assertConsignmentRuns(tx, c.id);
       if (await tx.art_lots.count({ where: { consignment_id: c.id, status: { notIn: [...FINISHED_LOTS] } } }))
         throw new UnprocessableEntityException('The consignment already has an unfinished lot.');
       await assertNotForSale(tx, c.artwork_id);

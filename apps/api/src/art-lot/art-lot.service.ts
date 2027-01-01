@@ -7,7 +7,7 @@ import { filterOf, idOf, paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { provenanceGraph } from './provenance-graph';
 import { appendDomainEvent } from '../settlement/append-domain-event';
-import { PUBLIC_LOT_STATUSES, SALE_MODES, assertNotForSale, assertProfileFits, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, sellsLot, splitProfile, worksAtGallery } from './lot-rules';
+import { PUBLIC_LOT_STATUSES, SALE_MODES, assertConsignmentRuns, assertNotForSale, assertProfileFits, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, sellsLot, splitProfile, worksAtGallery } from './lot-rules';
 import { listAgain, rejectOpenOffers } from './mark-lot-sold';
 import { UNDECIDED } from '../auction/undecided-bids';
 
@@ -59,7 +59,7 @@ export class ArtLotService {
   private async getVisibleArtLot(id: string, user: AuthenticatedUser | null) {
     const lot = await this.getArtLot(id);
     if ((PUBLIC_LOT_STATUSES as readonly string[]).includes(lot.status)) return lot;
-    if (user && (isStaffRole(user.role) || Number(lot.consignor_id) === user.id || await worksAtGallery(this.prisma, lot.gallery_id, user.id))) return lot;
+    if (user && (isStaffRole(user.role) || await sellsLot(this.prisma, lot, user.id) || await worksAtGallery(this.prisma, lot.gallery_id, user.id))) return lot;
     throw new NotFoundException(`ArtLot "${id}" not found`);
   }
 
@@ -127,7 +127,7 @@ export class ArtLotService {
 
   async updateArtLot(id: string, user: AuthenticatedUser, dto: Json = {}) {
     return this.withLockedLot(id, async (tx, lot) => {
-      if (!isStaffRole(user.role) && Number(lot.consignor_id) !== user.id) throw new ForbiddenException('Only the seller may change the lot.');
+      if (!isStaffRole(user.role) && !(await sellsLot(tx, lot, user.id))) throw new ForbiddenException('Only the seller may change the lot.');
       if (lot.status !== 'draft') throw new UnprocessableEntityException('Only draft lots can be updated.');
       const prices = lotPrices(dto);
       const sale_mode = assertSaleMode(dto.sale_mode ?? lot.sale_mode, prices.buy_now_price_cents === undefined ? lot.buy_now_price_cents : prices.buy_now_price_cents);
@@ -142,13 +142,14 @@ export class ArtLotService {
     if (!step) throw new UnprocessableEntityException(`Unknown transition '${transition}'.`);
     const { reserve_price_cents: _secret, ...changed } = await this.withLockedLot(id, async (tx, lot) => {
       if (transition === 'submit') {
-        if (Number(lot.consignor_id) !== user.id) throw new ForbiddenException('Only the seller can submit a lot.');
+        if (!(await sellsLot(tx, lot, user.id))) throw new ForbiddenException('Only the seller can submit a lot.');
       } else if (transition === 'withdraw') {
         if (!isStaffRole(user.role) && !(await sellsLot(tx, lot, user.id))) throw new ForbiddenException('Only the seller can withdraw a lot.');
       } else if (!isStaffRole(user.role) && !(await worksAtGallery(tx, lot.gallery_id, user.id))) throw new ForbiddenException('Gallery staff or admin required.');
       if (lot.status === step.to) return lot;
       if (!step.from.includes(lot.status))
         throw new UnprocessableEntityException(`Cannot ${transition} a lot with status '${lot.status}'.`);
+      if (['catalogue', 'schedule', 'activate'].includes(transition)) await assertConsignmentRuns(tx, lot.consignment_id);
       if (transition === 'withdraw') await this.leaveSale(tx, lot.id);
       if (transition === 'catalogue' || transition === 'activate') await listAgain(tx, lot.artwork_id, new Date());
 

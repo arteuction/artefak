@@ -9,6 +9,7 @@ import { jest } from '@jest/globals';
 import { readFileSync } from 'node:fs';
 import { findTransfers, missedEvents, runningAuctions, skipNumbers, takesNothing, untilOf } from '../commands/after-restore';
 import { processEvent, processOffer } from '../commands/process-event';
+import { LibraryService } from '../library/library.service';
 import { PrismaService } from '../prisma.service';
 import { ConnectedPayoutService } from './connected-payout.service';
 import { CreateSettlement } from './create-settlement';
@@ -82,6 +83,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
         `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
         `DELETE l FROM art_lots l JOIN artworks a ON a.id = l.artwork_id WHERE a.slug = '${P}-artwork'`,
         `DELETE FROM artworks WHERE slug = '${P}-artwork'`,
+        `DELETE f FROM book_files f JOIN books b ON b.id = f.book_id WHERE b.slug LIKE '${P}-%'`,
         `DELETE e FROM book_entitlements e JOIN books b ON b.id = e.book_id WHERE b.slug LIKE '${P}-%'`,
         `DELETE p FROM book_purchases p JOIN books b ON b.id = p.book_id WHERE b.slug LIKE '${P}-%'`,
         `DELETE a FROM book_authors a JOIN books b ON b.id = a.book_id WHERE b.slug LIKE '${P}-%'`,
@@ -261,6 +263,34 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     expect(await access()).toBeNull(); // a part only
     await back([['a', 200], ['b', 1000]]);
     expect(await access()).not.toBeNull();
+  });
+
+  it('somebody who paid twice for a book gets one payment back and keeps the book', async () => {
+    const first = await purchase([[artist, 10_000]], 1200);
+    await deliver('checkout.session.completed', first.session);
+    const again = await db.book_purchases.create({ data: { ...first.row, id: undefined, idempotency_key: `${first.row.idempotency_key}-2`, stripe_checkout_session_id: `${first.session.id}_2` } as any });
+    const pi = `${first.pi}_2`;
+    await deliver('checkout.session.completed', { ...first.session, id: `${first.session.id}_2`, payment_intent: pi, metadata: { book_purchase_id: String(again.id) } });
+    const back = (payment: string) => deliver('charge.refunded', { id: `ch_${payment}`, payment_intent: payment, refunds: { data: [{ id: `re_${payment}`, amount: 1200, currency: 'eur', status: 'succeeded' }] } });
+    const access = () => db.book_entitlements.findFirstOrThrow({ where: { user_id: buyer, book_id: first.row.book_id } });
+    expect(await access()).toMatchObject({ book_purchase_id: again.id });
+    await back(pi);
+    expect(await access()).toMatchObject({ book_purchase_id: first.row.id, revoked_at: null });
+    await back(first.pi);
+    expect((await access()).revoked_at).not.toBeNull();
+  });
+
+  it('a book whose payment is disputed at the bank cannot be downloaded, unless we gave it as well', async () => {
+    const { row, pi, session } = await purchase([[artist, 10_000]], 1200);
+    await deliver('checkout.session.completed', session);
+    await db.book_files.create({ data: { book_id: row.book_id, type: 'full', status: 'published', version: 1, path: `x/${pi}`, filename: 'x.pdf', mime: 'application/pdf', size_bytes: 1n, sha256: 'a'.repeat(64), uploaded_by: artist } as any });
+    const library = new LibraryService(db, { presignDownload: async () => 'https://files.test/x' } as any, {} as any);
+    const open = () => library.bookDownloadUrl(String(row.book_id), Number(buyer));
+    expect((await open()).url).toBe('https://files.test/x');
+    await deliver('charge.dispute.created', { id: `du_${pi}`, payment_intent: pi, amount: 1200, currency: 'eur', status: 'needs_response' }, { created: 1_780_000_000 });
+    await expect(open()).rejects.toThrow('disputes this payment');
+    await library.grantAccess(String(row.book_id), Number(buyer));
+    expect((await open()).url).toBe('https://files.test/x');
   });
 
   describe('after a restore', () => {

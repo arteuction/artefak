@@ -584,14 +584,14 @@ Tried with a database and events that the tests make. Never tried with the real 
 
 Every controller, guard and money path was read by two reviewers, and each finding was checked by another one. What works differently since then:
 
-- **Consignments.** When one is for a gallery, the gallery has to approve it before it starts. A lot that the owner or consignor makes from it is a draft and goes the same way as every other lot; only staff and an owner or curator of the gallery put it on sale at once. Nothing can be sold before the consignment begins or after it ends. Somebody who was named by number is shown without a name to the other side.
+- **Consignments.** When one is for a gallery, the gallery has to approve it before it starts. A lot that the owner or consignor makes from it is a draft and goes the same way as every other lot; only staff and an owner or curator of the gallery put it on sale at once. Nothing can be sold before the consignment begins or after it ends: a lot of it cannot go into the catalogue, on sale or into an auction then, nor be bought or offered for. Bids of an auction that runs already count. The owner can change and submit a draft lot, also when somebody else hands the work over. Somebody who was named by number is shown without a name to the other side.
 - **Offers and purchases.** Buying at a fixed price needs a confirmed e-mail address, and nobody can have more than three works that are not paid. One person can make three offers a day for a lot. No amount can be higher than Stripe takes in one payment (999,999.99).
-- **Staff** may answer for a seller, which the audit log keeps, but never about their own offer or bid.
+- **Staff** may answer for a seller, which the audit log keeps, but never about their own offer or bid, and never for a buyer: a counter-offer is accepted only by the buyer.
 - **Reserve price.** The answer to a change of a lot does not have it any more.
 - **Roles.** A changed role ends the live connections of that person.
 - **Events of connected accounts** count only for payouts, and the currency of a paid offer has to be the right one.
 - **Bids with a confirmed payment.** Two requests with the same payment wait for each other.
-- **Books.** When the whole price is given back, the download ends. Open: for a book with tax the settlement has the price without tax, so a refund of the whole price is refused and stays visible as a failed event. How tax is given back has to be decided together with the split of books.
+- **Books.** When the whole price is given back, the download ends. Somebody who paid twice keeps the book when one payment is given back. Open: for a book with tax the settlement has the price without tax, so a refund of the whole price is refused and stays visible as a failed event. How tax is given back has to be decided together with the split of books.
 
 Open, because somebody has to decide: how long a buyer may take to pay, how long a seller may take after a reserve that was not met, and whether staff of a gallery may bid on its lots.
 
@@ -599,7 +599,7 @@ Open, because somebody has to decide: how long a buyer may take to pay, how long
 
 A buyer can ask the bank for the money back (a chargeback). The table `payment_disputes` (migration `20270101000002`, only NestJS writes it) keeps one row for each dispute of Stripe. The endpoint at Stripe has to send `charge.dispute.created`, `.updated`, `.closed`, `.funds_withdrawn` and `.funds_reinstated` too.
 
-- While a dispute is open, and after it is lost, the work is not delivered, the sale is not closed and no share is paid out. A transfer that waits is asked about again every hour, and that is no attempt. After `won`, `warning_closed` or `prevented` everything goes on.
+- While a dispute is open, and after it is lost, the work is not delivered, the sale is not closed and no share is paid out. A book that was bought with this payment cannot be downloaded, unless we gave it as well. A transfer that waits is asked about again every hour, and that is no attempt. One that was tried before is looked for at Stripe first, because it may have been sent. After `won`, `warning_closed` or `prevented` everything goes on.
 - Admins get the alert `payment_disputed`, and the page of settlements shows the amount, the reason and the last day for an answer. The answer itself is given in Stripe.
 - Events can come twice, late, or before the sale is booked. An older one changes nothing.
 
