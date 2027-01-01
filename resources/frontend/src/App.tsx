@@ -50,6 +50,7 @@ export default function App() {
                     <Route path="artworks" element={<ArtworkListPage />} />
                     <Route path="artworks/:slug" element={<ArtworkDetailPage />} />
                     <Route path="auctions" element={<AuctionListPage />} />
+                    <Route path="auctions/:id" element={<AuctionRoomPage />} />
                     <Route path="auctions/:id/live" element={<AuctionRoomPage />} />
                     <Route path="artists/:slug" element={<ArtistProfilePage />} />
                     <Route path="login" element={<LoginPage />} />

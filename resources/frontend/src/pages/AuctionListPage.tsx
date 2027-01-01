@@ -107,6 +107,11 @@ export default function AuctionListPage() {
                                         Join Live
                                     </Link>
                                 )}
+                                {(auction.status === 'published' || auction.status === 'closed') && (
+                                    <Link to={`/auctions/${auction.id}`} aria-label={`${auction.status === 'closed' ? 'Results' : 'Lots'} of ${auction.title}`} className="text-sm underline">
+                                        {auction.status === 'closed' ? 'Results' : 'See the lots'}
+                                    </Link>
+                                )}
                             </div>
                         </div>
                     ))}

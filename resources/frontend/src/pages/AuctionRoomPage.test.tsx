@@ -557,6 +557,22 @@ describe('AuctionRoomPage — non-live auction', () => {
         expect(screen.queryByTestId('bid-submit')).not.toBeInTheDocument();
     });
 
+    it('shows the lots of an announced auction, when it begins, and nothing about bids', async () => {
+        const lot = { ...LOT_1, status: 'pending', current_bid_cents: null, bid_count: 0, estimate_low_cents: 200000, estimate_high_cents: 300000 };
+        mockGet.mockResolvedValue({ data: makeAuction({ status: 'published', starts_at: '2027-03-05T10:00:00Z', items: [lot] as AuctionItem[] }) });
+        render(<Wrapper><AuctionRoomPage /></Wrapper>);
+        expect(await screen.findByText(/^Begins 5 March 2027/)).toBeInTheDocument();
+        expect(screen.getByText('Not open yet')).toBeInTheDocument();
+        expect(screen.getByText(/^Estimate .*2,?000.*3,?000/)).toBeInTheDocument();
+        for (const text of [/\d bids?$/, 'Recent bids', /Connecting|Connected/, 'LIVE']) expect(screen.queryByText(text)).not.toBeInTheDocument();
+    });
+
+    it('says that an auction has ended', async () => {
+        mockGet.mockResolvedValue({ data: makeAuction({ status: 'closed' }) });
+        render(<Wrapper><AuctionRoomPage /></Wrapper>);
+        expect(await screen.findByText('This auction has ended')).toBeInTheDocument();
+    });
+
     it('hides the LIVE badge when auction is not live', async () => {
         mockGet.mockResolvedValue({ data: makeAuction({ status: 'scheduled' }) });
         render(<Wrapper><AuctionRoomPage /></Wrapper>);
