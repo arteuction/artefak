@@ -366,7 +366,8 @@ describe('Phase 0.5 — SchedulerService', () => {
     ['its own', [{ reversal_id: 'trr_x', amount_cents: 4500, order_id: '30' }], [], 'trr_x'],
     ['one without a mark', [{ reversal_id: 'trr_y', amount_cents: 4500, order_id: null }], [], 'trr_y'],
     ['one that another order has', [{ reversal_id: 'trr_y', amount_cents: 4500, order_id: null }], [{ stripe_reversal_id: 'trr_y' }], null],
-    ['one of another order or amount', [{ reversal_id: 'trr_z', amount_cents: 4500, order_id: '29' }, { reversal_id: 'trr_w', amount_cents: 1, order_id: null }], [], null],
+    ['one of another order or amount', [{ reversal_id: 'trr_z', amount_cents: 4500, order_id: '29' }, { reversal_id: 'trr_w', amount_cents: 1, order_id: null }], [{ id: 29n, stripe_reversal_id: null }], null],
+    ['one of an order from before a restore', [{ reversal_id: 'trr_v', amount_cents: 4500, order_id: '29' }], [], 'trr_v'],
   ])('SC24b: dispatchTransferReversals — a reversal that is there already counts once: %s', async (_case, made, taken, counts) => {
     (svc as any).stripe = mockStripeEnabled;
     mockPrisma.transfer_reversal_orders.findMany.mockResolvedValueOnce([reversalOrder({ attempt: 1 })]).mockResolvedValueOnce(taken);

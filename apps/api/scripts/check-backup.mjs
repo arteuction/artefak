@@ -27,7 +27,10 @@ const failures = [];
 const check = (ok, label, detail = '') => { if (!ok) failures.push(label); console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${ok || !detail ? '' : `: ${detail}`}`); };
 const compose = (...args) => execFileSync('docker', ['compose', '-f', 'docker-compose.nestjs.yml', ...args], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 const backup = (...args) => spawnSync('bash', ['deploy/nestjs/backup.sh', ...args], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const post = (path, body) => fetch(`${SITE}/api/v1/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
+const post = (path, body) => {
+  const ask = () => fetch(`${SITE}/api/v1/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
+  return ask().catch(ask); // the connection that was kept open can be one to a website that has been stopped
+};
 /** The status of a page, and 0 when nobody answers in 20 seconds. */
 const status = (path) => fetch(`${SITE}/api/v1/${path}`, { signal: AbortSignal.timeout(20_000) }).then((answer) => answer.status, () => 0);
 const until = async (wanted, path, seconds) => {

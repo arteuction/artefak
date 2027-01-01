@@ -15,6 +15,7 @@
 import 'reflect-metadata';
 import { parseArgs } from 'node:util';
 import { releaseOutbid } from '../auction/undecided-bids';
+import { logged } from '../common/activity-log';
 import { moneyText } from '../common/money-text';
 import { appUrl } from '../common/public-urls';
 import { EmailService } from '../email/email.service';
@@ -121,7 +122,7 @@ async function takeOffSale(prisma: PrismaService, stripe: Asked, lotId: bigint, 
     if (!lot || (!ids.length && !['active', 'catalogued', 'scheduled'].includes(lot.status))) return { outcome: 'not for sale' as const, freed: [] };
     await tx.auctionItem.updateMany({ where: { id: { in: ids } }, data: { status: 'canceled', updated_at: now } });
     await tx.bid.updateMany({ where: { auction_item_id: { in: ids }, status: 'accepted' }, data: { status: 'outbid', updated_at: now } });
-    await tx.art_lots.update({ where: { id: lotId }, data: { status: 'approved', updated_at: now } }); // from there the staff can put it on sale again
+    await logged(tx, 'art_lots', lotId, () => tx.art_lots.update({ where: { id: lotId }, data: { status: 'approved', updated_at: now } })); // from there the staff can put it on sale again
     return { outcome: 'off sale' as const, freed: ids };
   }, { isolationLevel: 'ReadCommitted' });
   await releaseOutbid(prisma, stripe as StripeService, freed);
@@ -231,7 +232,8 @@ export interface Running { id: bigint; over: boolean; lots: number }
 /** Auctions with lots that are open for bids. The lots of one that is over close as soon as the background jobs run. */
 export async function runningAuctions(prisma: PrismaService, until?: Date, ended = new Set<bigint>(), now = new Date()): Promise<Running[]> {
   const where = { items: { some: { status: 'open' as const } } };
-  if (until) await prisma.auction.updateMany({ where: { ...where, id: { notIn: [...ended] }, ends_at: { lt: until } }, data: { ends_at: until, updated_at: now } });
+  const short = until ? await prisma.auction.findMany({ where: { ...where, id: { notIn: [...ended] }, ends_at: { lt: until } }, select: { id: true } }) : [];
+  for (const { id } of short) await logged(prisma, 'auction', id, (tx) => tx.auction.update({ where: { id }, data: { ends_at: until, updated_at: now } }));
   const auctions = await prisma.auction.findMany({ where, orderBy: { id: 'asc' }, select: { id: true, ends_at: true, _count: { select: { items: { where: { status: 'open' } } } } } });
   return auctions.map(({ id, ends_at, _count }) => ({ id, over: ends_at <= now, lots: _count.items }));
 }
