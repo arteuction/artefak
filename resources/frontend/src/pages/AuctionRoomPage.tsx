@@ -70,7 +70,7 @@ export default function AuctionRoomPage() {
     });
     const mine = useMemo(() => new Map((myLots ?? []).map((lot) => [lot.auction_item_id, lot])), [myLots]);
 
-    useDocTitle(auction?.title ?? null);
+    useDocTitle(auction?.title ?? null, auction && { path: `/auctions/${auction.id}` });
 
     const lotKey = (auction?.items ?? []).map((lot) => lot.id).join(',');
 

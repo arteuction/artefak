@@ -78,6 +78,8 @@ The publishable key becomes a part of the website when it is built, so `--build`
 | API | `docker build apps/api` | `apps/api/.env.staging.example` |
 | Website | `docker build resources/frontend` with the arguments `VITE_STRIPE_KEY` and `VITE_STORAGE_URL` | `SITE_ADDRESS` (with a name, Caddy gets the certificate by itself; then `/data` needs a volume that stays) and `API_ADDRESS` |
 
+A server for trying out needs `SEARCH_INDEXING=false` at the API: its `robots.txt` then keeps search engines away. `APP_URL` has to be the address of the website, because the list of pages and shared links use it.
+
 1. **Database:** MariaDB 11, empty. The first image creates the tables. For a database that Laravel has made, `node dist/commands/check-data.js` in the image of the API says what has to be done first. It cannot change anything, so it may also look at a live database. See Section O of `docs/ai/REMAINING_LARAVEL_DEPENDENCIES.md`.
 2. **Files:** a bucket of an S3 storage. `node dist/commands/prepare-storage.js` in the image of the API gives it the settings from `S3_SECURITY_VALIDATION.md`. It keeps settings that exist already. A bucket of Amazon that you made yourself refuses the public policy until "Block public access" allows public policies: see `S3_SECURITY_VALIDATION.md`.
 3. **`TRUST_PROXY`:** the address of the website container. Without it all visitors share one limit for requests.

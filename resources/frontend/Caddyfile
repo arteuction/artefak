@@ -8,6 +8,24 @@
 		reverse_proxy {$API_ADDRESS:api:3000}
 	}
 
+	# What search engines ask for.
+	@lists path /robots.txt /sitemap.xml /sitemaps/*
+	handle @lists {
+		rewrite * /api/v1/site{uri}
+		reverse_proxy {$API_ADDRESS:api:3000}
+	}
+
+	# Programs that show a link in a message or a post run no JavaScript, so they get a small page with a title and a picture.
+	# Search engines are not among them: they get the website itself.
+	@previews {
+		path_regexp ^/(artworks|artists|library|metro|auctions)/[^/]+(/live)?$
+		header_regexp User-Agent (?i)(facebookexternalhit|facebot|twitterbot|linkedinbot|slackbot|whatsapp|telegrambot|discordbot|viber|skypeuripreview|pinterestbot|redditbot|mastodon|bluesky)
+	}
+	handle @previews {
+		rewrite * /api/v1/site/preview{uri}
+		reverse_proxy {$API_ADDRESS:api:3000}
+	}
+
 	# The names in assets/ change with their content. A missing one is a 404, never the start page.
 	handle /assets/* {
 		@found file

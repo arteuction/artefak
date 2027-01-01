@@ -35,6 +35,7 @@ import { SchedulerModule } from './scheduler/scheduler.module';
 import { ArtmetroModule } from './artmetro/artmetro.module';
 import { AdminModule } from './admin/admin.module';
 import { GatewayModule } from './realtime/gateway.module';
+import { SiteModule } from './site/site.module';
 import { HealthController } from './health.controller';
 import { AuctionService } from './auction/auction.service';
 import { PrismaModule } from './prisma.module';
@@ -43,7 +44,7 @@ import { ConfigValidationService } from './config-validation.service';
 @Module({
   imports: [
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: Number(process.env.THROTTLE_LIMIT ?? 120) }]),
-    PrismaModule, S3Module, StripeModule, EmailModule, GatewayModule, AuthModule, LibraryModule, AuctionModule, ProfileModule, ArtworkModule, GalleryModule, ArtistModule, CollectionModule, SellNowModule, ArtLotModule, VenueModule, ExhibitionModule, DisputeModule, DonationModule, ConsignmentModule, ImpactModule, DonationRecipientModule, OwnershipTransferModule, ReserveModule, SearchModule, InstitutionModule, ArtistApplicationModule, GovernanceModule, BookCategoryModule, PayoutModule, AdminModule, ArtmetroModule, SettlementModule, SchedulerModule],
+    PrismaModule, S3Module, StripeModule, EmailModule, GatewayModule, AuthModule, LibraryModule, AuctionModule, ProfileModule, ArtworkModule, GalleryModule, ArtistModule, CollectionModule, SellNowModule, ArtLotModule, VenueModule, ExhibitionModule, DisputeModule, DonationModule, ConsignmentModule, ImpactModule, DonationRecipientModule, OwnershipTransferModule, ReserveModule, SearchModule, InstitutionModule, ArtistApplicationModule, GovernanceModule, BookCategoryModule, PayoutModule, AdminModule, ArtmetroModule, SettlementModule, SchedulerModule, SiteModule],
   controllers: [HealthController],
   providers: [
     AuctionService,

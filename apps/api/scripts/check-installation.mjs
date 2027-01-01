@@ -95,6 +95,18 @@ if (upload.json?.upload_url) {
   check(original && (await get(original.split('?')[0])).status === 403, 'nobody else sees the original');
 }
 
+// Search engines, and programs that show a link in a message. The artwork is a draft, so they must not see it.
+const robots = await get(`${SITE}/robots.txt`);
+check((await robots.text()).includes(`Sitemap: ${SITE}/sitemap.xml`) && robots.headers.get('content-type')?.startsWith('text/plain'), 'search engines find the list of pages');
+const list = await get(`${SITE}/sitemap.xml`);
+check((await list.text()).includes(`<loc>${SITE}/sitemaps/venues-1.xml</loc>`) && list.headers.get('content-type')?.startsWith('application/xml'), 'the list of pages');
+const slug = venue.json?.data?.slug ?? venue.json?.slug;
+check((await (await get(`${SITE}/sitemaps/venues-1.xml`)).text()).includes(`<loc>${SITE}/metro/${slug}</loc>`), 'the page of the venue is in it');
+const messenger = { headers: { 'user-agent': 'WhatsApp/2.23.20.0' } };
+check((await (await get(`${SITE}/metro/${slug}`, messenger)).text()).includes('property="og:title" content="Installation check"'), 'a link in a message has a title');
+check((await get(`${SITE}/artworks/${id}`, messenger)).status === 404, 'a link to a draft shows nothing');
+check((await (await get(`${SITE}/metro/${slug}`)).text()) === page, 'a visitor still gets the website');
+
 // Mail. The registration has sent a message to the same address already, so look for the link itself.
 const asked = await api('POST', 'auth/forgot-password', { email });
 let link = false;

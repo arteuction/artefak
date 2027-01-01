@@ -35,6 +35,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Scheduled work | 10 jobs, everything that Laravel schedules. No BullMQ: rows in the database with a lease |
 | Images and book files | Signed uploads, checked images with public copies |
 | Search | Full-text index of MariaDB, the same as Laravel in production. No search server |
+| Search engines and shared links | `/robots.txt`, `/sitemap.xml` and files with all public pages. Programs that show a link in a message get a small page with a title, a text and a picture; everybody else gets the website. `SEARCH_INDEXING=false` keeps a server for trying out away from search engines |
 | Realtime | Socket.io `BidGateway`; the website uses it |
 | E-mail | `nodemailer`. The same e-mails as Laravel, and one a day to the admins while something needs them |
 | Activity log, settlement statement (PDF) | Works |
