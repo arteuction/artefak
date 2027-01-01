@@ -1,9 +1,10 @@
-import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { oneOf, text } from '../common/input';
 import { containing, filterOf, idOf, paged, searchText } from '../common/paged';
 import { recordAudit } from './audit';
 import { settlementStatementPdf } from '../settlement/settlement-statement';
 import type { Prisma } from '@prisma/client';
+import { BidGateway } from '../realtime/bid.gateway';
 import { PrismaService } from '../prisma.service';
 
 const ROLES = ['buyer', 'artist', 'curator', 'operator', 'admin'] as const;
@@ -28,7 +29,9 @@ function takeBack(lines: { status: string; settlement_lines: { status: string };
 
 @Injectable()
 export class AdminService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(AdminService.name);
+
+  constructor(private readonly prisma: PrismaService, private readonly live?: BidGateway) {}
 
   // ── Settlements ──────────────────────────────────────────────────────────────
 
@@ -177,17 +180,23 @@ export class AdminService {
     if (role && actor.role !== 'admin') throw new ForbiddenException('Only an admin can change roles.');
     if (role && actor.id === userId) throw new UnprocessableEntityException('You cannot change your own role.');
 
-    return this.prisma.$transaction(async (tx) => {
+    let changed = false;
+    const updated = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
       const user = await tx.user.findUnique({ where: { id: BigInt(userId) }, select: { id: true, role: true } });
       if (!user) throw new NotFoundException(`User ${userId} not found`);
       if (role && dto.current_role !== undefined && dto.current_role !== user.role) throw new UnprocessableEntityException(`Somebody else has changed this role to '${user.role}' meanwhile.`);
       if (role && role !== user.role) await recordAudit(tx, actor.id, 'User', user.id, 'user.role_changed', { from: user.role, to: role });
+      changed = role !== undefined && role !== user.role;
       return tx.user.update({
         where: { id: user.id }, data: { role, name, updated_at: new Date() },
         select: { id: true, email: true, name: true, role: true, updated_at: true },
       });
     }, { isolationLevel: 'ReadCommitted' });
+    // A live connection keeps the rights that it began with. The browser connects again with the new ones.
+    if (changed) await this.live?.disconnectUser(userId)
+      .catch((error: Error) => this.logger.warn(`Live connections of user ${userId} were not ended: ${error.message}`));
+    return updated;
   }
 
   // ── Transfer outbox ──────────────────────────────────────────────────────────

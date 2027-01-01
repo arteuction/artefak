@@ -316,25 +316,56 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
       await expect(consignments.requestChanges(id, curator, { reason: ' ' })).rejects.toThrow(UnprocessableEntityException);
       await consignments.requestChanges(id, curator, { reason: 'Please add photos' });
       expect((await consignments.approve(id, curator)).status).toBe('active');
-      await expect(consignments.activate(id, owner)).rejects.toThrow(UnprocessableEntityException);
+      await expect(consignments.approve(id, curator)).rejects.toThrow(UnprocessableEntityException);
       expect(await events('Consignment', id)).toEqual(['consignment.changes_requested', 'consignment.approved']);
     });
 
     it('an active consignment gets one lot, also when requested twice at once', async () => {
       const id = await draft();
       await expect(consignments.createLot(id, owner, { sale_mode: 'auction' })).rejects.toThrow(UnprocessableEntityException);
-      await consignments.activate(id, owner);
+      await expect(consignments.activate(id, owner)).rejects.toThrow('of the gallery'); // the gallery has to agree
+      await consignments.approve(id, curator);
       await expect(consignments.createLot(id, other, { sale_mode: 'auction' })).rejects.toThrow(ForbiddenException);
       await expect(consignments.createLot(id, owner, { sale_mode: 'auction', split_profile_key: 'library_80_10_10' })).rejects.toThrow(ForbiddenException);
       const results = await Promise.allSettled([1, 2].map(() => consignments.createLot(id, owner, { sale_mode: 'auction', reserve_price_cents: 900 })));
       expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
       expect(await db.art_lots.findMany({ where: { consignment_id: BigInt(id) } })).toMatchObject([
-        { status: 'active', consignor_id: BigInt(owner.id), gallery_id: BigInt(galleryId), reserve_price_cents: 900n, split_profile_key: 'social_pilot_45_45_10' },
+        { status: 'draft', consignor_id: BigInt(owner.id), gallery_id: BigInt(galleryId), reserve_price_cents: 900n, split_profile_key: 'social_pilot_45_45_10' },
       ]);
+      // Every lot is looked at, and the answer does not tell the gallery the reserve price.
+      const lotId = String((await db.art_lots.findFirstOrThrow({ where: { consignment_id: BigInt(id) } })).id);
+      await lots.transition(lotId, 'submit', owner);
+      expect(await lots.transition(lotId, 'verify', sales)).not.toHaveProperty('reserve_price_cents');
+      expect(await lots.transition(lotId, 'verify', sales)).not.toHaveProperty('reserve_price_cents');
       await expect(consignments.terminate(id, owner)).rejects.toThrow(UnprocessableEntityException);
       await db.art_lots.updateMany({ where: { consignment_id: BigInt(id) }, data: { status: 'draft' } });
       expect((await consignments.terminate(id, owner)).status).toBe('terminated');
       expect((await db.art_lots.findFirstOrThrow({ where: { consignment_id: BigInt(id) } })).status).toBe('archived');
+    });
+  });
+
+  describe('what a consignment allows', () => {
+    const active = async (data: object) => {
+      const { id } = await consignments.createConsignment(owner, { artwork_id: await newArtwork(), consignor_id: other.id });
+      await db.consignments.update({ where: { id }, data: { status: 'active', ...data } });
+      return Number(id);
+    };
+    it('the curator puts a lot on sale at once, the owner without a gallery makes a draft', async () => {
+      const { id } = await consignments.createConsignment(owner, { artwork_id: await newArtwork(), gallery_id: galleryId });
+      await consignments.approve(Number(id), curator);
+      expect((await consignments.createLot(Number(id), curator, { sale_mode: 'auction' })).status).toBe('active');
+      expect((await consignments.createLot(await active({}), owner, { sale_mode: 'auction' })).status).toBe('draft');
+    });
+    it('nothing before it begins and after it ends', async () => {
+      const day = (n: number) => new Date(Date.now() + n * 864e5);
+      await expect(consignments.createLot(await active({ ends_at: day(-1) }), other, { sale_mode: 'auction' })).rejects.toThrow('has ended');
+      await expect(consignments.createLot(await active({ starts_at: day(1) }), other, { sale_mode: 'auction' })).rejects.toThrow('not begun');
+    });
+    it('does not tell the name of somebody who was only named by number', async () => {
+      const id = await active({});
+      expect((await consignments.getConsignment(id, owner.id, owner.role)).consignor).toEqual({ id: BigInt(other.id), name: null });
+      expect((await consignments.getConsignment(id, other.id, other.role)).consignor?.name).toBeTruthy();
+      expect((await consignments.getConsignment(id, 0, 'admin')).consignor?.name).toBeTruthy();
     });
   });
 

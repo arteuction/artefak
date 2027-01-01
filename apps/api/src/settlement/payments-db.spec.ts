@@ -239,6 +239,28 @@ describeWithDb('Payment webhooks on MariaDB', () => {
   const page = (session: object) => ({ currency: 'eur', ...session, created: nowSeconds() - 3 * DAY, success_url: `${site}/offers?payment=success` });
   const offerOf = (id: bigint) => db.sell_now_offers.findUniqueOrThrow({ where: { id } });
 
+  it('a payment in the account of somebody else, or in another currency, pays for nothing here', async () => {
+    const { row, pi, session } = await offer();
+    const count = () => db.settlements.count({ where: { stripe_payment_intent_id: pi } });
+    await db.webhook_events.create({ data: { stripe_event_id: `evt_${P}_foreign`, type: 'checkout.session.completed', status: 'received', payload: JSON.stringify({ id: `evt_${P}_foreign`, type: 'checkout.session.completed', account: 'acct_other', data: { object: session } }) } });
+    const { id } = await db.webhook_events.findUniqueOrThrow({ where: { stripe_event_id: `evt_${P}_foreign` } });
+    await handler.processWebhookEvent(Number(id));
+    expect([await count(), (await offerOf(row.id)).status]).toEqual([0, 'accepted']);
+    await expect(deliver('checkout.session.completed', { ...session, currency: 'huf' })).rejects.toThrow('expected EUR');
+    expect([await count(), (await offerOf(row.id)).status]).toEqual([0, 'accepted']);
+  });
+
+  it('a book whose whole price is given back cannot be downloaded any more', async () => {
+    const { row, pi, session } = await purchase([[artist, 10_000]], 1200); // without tax: the settlement does not have it
+    await deliver('checkout.session.completed', session);
+    const access = async () => (await db.book_entitlements.findFirstOrThrow({ where: { book_purchase_id: row.id } })).revoked_at;
+    const back = (refunds: [string, number][]) => deliver('charge.refunded', { id: `ch_${pi}`, payment_intent: pi, refunds: { data: refunds.map(([key, amount]) => ({ id: `re_${pi}_${key}`, amount, currency: 'eur', status: 'succeeded' })) } });
+    await back([['a', 200]]);
+    expect(await access()).toBeNull(); // a part only
+    await back([['a', 200], ['b', 1000]]);
+    expect(await access()).not.toBeNull();
+  });
+
   describe('after a restore', () => {
     const before = process.env.APP_URL;
     beforeAll(() => { process.env.APP_URL = site; });

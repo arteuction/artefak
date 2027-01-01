@@ -23,6 +23,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { PrismaService } from '../prisma.service';
+import { BidGateway } from '../realtime/bid.gateway';
 
 const fn = () => jest.fn() as any;
 
@@ -45,6 +46,7 @@ describe('Phase 0.6 — AdminService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AdminService,
+        { provide: BidGateway, useValue: { disconnectUser: async () => undefined } },
         { provide: PrismaService, useValue: mockPrisma },
       ],
     }).compile();

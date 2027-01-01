@@ -30,13 +30,16 @@ describeWithDb('Sell-now on MariaDB', () => {
     await cleanup();
     svc = new SellNowService(db, stripe as any);
     const user = async (key: string, role: string) => {
-      const row = await db.user.create({ data: { name: key, email: `${P}_${key}@test.invalid`, password: 'x', role } as any });
+      const row = await db.user.create({ data: { name: key, email: `${P}_${key}@test.invalid`, password: 'x', role, email_verified_at: new Date() } as any });
       return { id: Number(row.id), email: row.email, role, emailVerifiedAt: null } as AuthenticatedUser;
     };
     seller = await user('seller', 'artist'); buyer = await user('buyer', 'buyer');
     other = await user('other', 'buyer'); admin = await user('admin', 'admin');
   }, 60_000);
   afterAll(async () => { await cleanup(); await db.$disconnect(); }, 60_000);
+
+  // Nobody may have many unpaid works, and the people of this suite buy a lot.
+  beforeEach(async () => { await db.sell_now_offers.updateMany({ where: { buyer_id: { in: [buyer, other, admin].map((u) => BigInt(u.id)) }, status: 'accepted' }, data: { status: 'paid' } }); });
 
   async function cleanup() {
     await db.$transaction(async (tx) => {
@@ -202,6 +205,49 @@ describeWithDb('Sell-now on MariaDB', () => {
     await db.reserves.update({ where: { id: reserve.id }, data: { status: 'not_reached' } });
     await expect(later.waive(Number(reserve.id), seller)).rejects.toThrow('The lot can no longer be sold (status: sold).');
     await expect(later.counterOffer(Number(reserve.id), seller, { counter_offer_cents: 5500 })).rejects.toThrow('The lot can no longer be sold');
+  });
+
+  it('one person cannot take every work off sale: at most three unpaid ones, also at the same moment', async () => {
+    const lots = [];
+    for (let i = 0; i < 5; i++) lots.push(await newLot({ buy_now_price_cents: 7000n }));
+    const results = await Promise.allSettled(lots.map(({ id }) => svc.purchaseAtFixedPrice(Number(id), buyer.id)));
+    expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(3);
+    const left = lots[results.findIndex(({ status }) => status === 'rejected')]!;
+    await expect(svc.purchaseAtFixedPrice(Number(left.id), buyer.id)).rejects.toThrow('not paid yet');
+    expect((await lotRow(left.id)).status).toBe('active');
+    await db.user.update({ where: { id: BigInt(other.id) }, data: { email_verified_at: null } });
+    await expect(svc.purchaseAtFixedPrice(Number(left.id), other.id)).rejects.toThrow('confirm your e-mail address');
+    await db.user.update({ where: { id: BigInt(other.id) }, data: { email_verified_at: new Date() } });
+    await svc.purchaseAtFixedPrice(Number(left.id), other.id);
+  });
+
+  it('a lot takes three offers a day from one person, and none that a card cannot pay', async () => {
+    const lot = await newLot();
+    for (let i = 0; i < 3; i++) await svc.rejectOffer(await offerOn(lot), buyer);
+    await expect(offerOn(lot)).rejects.toThrow('within a day');
+    const last = await offerOn(lot, other);
+    await expect(svc.counterOffer(last, seller, 100_000_000)).rejects.toThrow('too high');
+    await expect(svc.createOffer(Number((await newLot()).id), buyer.id, { offered_price_cents: 100_000_000 })).rejects.toThrow('too high');
+  });
+
+  it('staff may answer for a seller, which the audit log keeps, but never about their own offer or bid', async () => {
+    const lot = await newLot({ sale_mode: 'hybrid' });
+    const own = await offerOn(lot, admin);
+    await expect(svc.acceptOffer(own, admin)).rejects.toThrow('their own offer');
+    await expect(svc.counterOffer(own, admin, 100)).rejects.toThrow('their own offer');
+    const theirs = await offerOn(lot, buyer);
+    await svc.acceptOffer(theirs, admin);
+    expect(await db.admin_audit_log.findMany({ where: { actor_id: BigInt(admin.id), subject_type: 'App\\Models\\SellNowOffer', subject_id: BigInt(theirs) } })).toMatchObject([{ action: 'offer.accepted' }]);
+
+    const held = await newLot({ sale_mode: 'auction', reserve_price_cents: 6000n });
+    const auction = await db.auction.create({ data: { title: 'A', slug: `${P}-own${n}`, status: 'closed', starts_at: new Date(), ends_at: new Date() } });
+    const item = await db.auctionItem.create({ data: { auction_id: auction.id, art_lot_id: held.id, lot_number: 1, status: 'reserve_not_met' } });
+    await db.bid.create({ data: { auction_item_id: item.id, user_id: BigInt(admin.id), amount_cents: 5000n, status: 'accepted' } as any });
+    const reserve = await db.reserves.create({ data: { auction_item_id: item.id, reserve_price_cents: 6000n, highest_bid_cents: 5000n, status: 'not_reached' } });
+    const reserves = new ReserveService(db, new CloseAuctionItemService(db, stripe as any), stripe as any);
+    await expect(reserves.waive(Number(reserve.id), admin)).rejects.toThrow('their own bid');
+    await expect(reserves.counterOffer(Number(reserve.id), admin, { counter_offer_cents: 5500 })).rejects.toThrow('their own bid');
+    expect((await reserves.waive(Number(reserve.id), seller)).status).toBe('waived');
   });
 
   it('nobody buys their own lot', async () => {

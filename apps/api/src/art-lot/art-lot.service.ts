@@ -91,7 +91,8 @@ export class ArtLotService {
         where: { id }, select: { id: true, status: true, created_at: true, artworks: { select: { id: true, user_id: true, title: true, created_at: true } } },
       }),
       this.prisma.domain_events.findMany({
-        where: { aggregate_type: 'ArtLot', aggregate_id: id }, orderBy: { id: 'asc' }, select: { id: true, event_type: true, payload: true, created_at: true },
+        // Offers that led to nothing are not the history of a work, and there can be any number of them.
+        where: { aggregate_type: 'ArtLot', aggregate_id: id, event_type: { notIn: ['offer.submitted', 'offer.countered'] } }, orderBy: { id: 'asc' }, take: 500, select: { id: true, event_type: true, payload: true, created_at: true },
       }),
     ]);
     return provenanceGraph(lot, events);
@@ -135,11 +136,11 @@ export class ArtLotService {
     });
   }
 
-  /** The seller submits a lot, and may take it back. Staff of its gallery, admins and operators take the other steps. */
+  /** The seller submits a lot, and may take it back. Staff of its gallery, admins and operators take the other steps. The answer has no reserve price: not everybody at the gallery may know it. */
   async transition(id: string, transition: string, user: AuthenticatedUser) {
     const step = Object.hasOwn(TRANSITIONS, transition) ? TRANSITIONS[transition] : undefined;
     if (!step) throw new UnprocessableEntityException(`Unknown transition '${transition}'.`);
-    return this.withLockedLot(id, async (tx, lot) => {
+    const { reserve_price_cents: _secret, ...changed } = await this.withLockedLot(id, async (tx, lot) => {
       if (transition === 'submit') {
         if (Number(lot.consignor_id) !== user.id) throw new ForbiddenException('Only the seller can submit a lot.');
       } else if (transition === 'withdraw') {
@@ -158,6 +159,7 @@ export class ArtLotService {
       });
       return updated;
     });
+    return changed;
   }
 
   /** A lot that somebody may still win cannot be taken back. Offers end with it. */

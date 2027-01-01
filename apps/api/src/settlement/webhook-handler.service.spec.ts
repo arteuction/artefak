@@ -63,7 +63,7 @@ describe('WebhookHandlerService', () => {
     })).toBe(true);
 
     expect(sellNow.execute).toHaveBeenCalledWith({
-      offerId: 5, sessionId: 'cs_1', paymentIntentId: 'pi_1', stripeEventId: 'evt_1', amountCents: 10000,
+      offerId: 5, sessionId: 'cs_1', paymentIntentId: 'pi_1', stripeEventId: 'evt_1', amountCents: 10000, currency: null,
     });
     expect(email.sendPaymentConfirmation).toHaveBeenCalledWith('buyer@test.invalid', 'Artwork #5', 10000, 'EUR');
     expect(lastStatus()).toBe('processed');

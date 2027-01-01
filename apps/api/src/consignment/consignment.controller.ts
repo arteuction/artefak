@@ -1,6 +1,7 @@
 import { Controller, Get, Post, Param, Body, Query, ParseIntPipe, UseGuards, HttpCode } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { PerMinute } from '../common/rate-limit';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { ConsignmentService } from './consignment.service';
@@ -28,6 +29,7 @@ export class ConsignmentController {
   }
 
   @Post()
+  @PerMinute(20)
   @HttpCode(201)
   @ApiOperation({ summary: 'Create a consignment' })
   create(

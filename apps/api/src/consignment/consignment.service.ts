@@ -53,7 +53,9 @@ export class ConsignmentService {
       throw new ForbiddenException('Access denied');
     }
     const { artworks: artwork, galleries: gallery, users_consignments_owner_idTousers: owner, users_consignments_consignor_idTousers: consignor, ...rest } = consignment;
-    return { ...rest, artwork, gallery, owner, consignor };
+    // Somebody was named by number and has not agreed to anything, so only the staff and they themselves see who it is.
+    const known = isStaffRole(role) || consignment.consignor_id === consignment.owner_id || Number(consignment.consignor_id) === userId;
+    return { ...rest, artwork, gallery, owner, consignor: known ? consignor : { id: consignment.consignor_id, name: null } };
   }
 
   /** The current owner of the artwork, or staff on their behalf, entrusts it to a consignor. */
@@ -84,10 +86,11 @@ export class ConsignmentService {
     });
   }
 
-  /** The owner or the consignor starts a consignment. */
+  /** The owner or the consignor starts a consignment. When it is for a gallery, the gallery has to agree first. */
   async activate(id: number, user: AuthenticatedUser) {
     return this.withLocked(id, async (tx, c) => {
       if (!isStaffRole(user.role) && !isParty(c, user.id)) throw new ForbiddenException('Access denied');
+      if (c.gallery_id !== null) await this.assertReviewer(tx, c, user);
       return this.start(tx, c, 'consignment.activated', {
         artwork_id: Number(c.artwork_id), owner_id: Number(c.owner_id), consignor_id: Number(c.consignor_id),
       });
@@ -113,7 +116,10 @@ export class ConsignmentService {
     });
   }
 
-  /** An active consignment is put up for sale. It has one unfinished lot at a time. */
+  /**
+   * An active consignment is put up for sale. It has one unfinished lot at a time. Staff, and an owner or curator of the
+   * gallery, put it on sale at once. A lot that somebody else makes is a draft and goes the same way as every other lot.
+   */
   async createLot(id: number, user: AuthenticatedUser, dto: Json = {}) {
     const prices = lotPrices(dto);
     const sale_mode = assertSaleMode(dto.sale_mode, prices.buy_now_price_cents);
@@ -121,9 +127,11 @@ export class ConsignmentService {
     const profile = splitProfile(dto.split_profile_key, user, sale_mode);
 
     return this.withLocked(id, async (tx, c) => {
-      if (!isStaffRole(user.role) && !isParty(c, user.id) && !(await worksAtGallery(tx, c.gallery_id, user.id, ['owner', 'curator'])))
-        throw new ForbiddenException('Access denied');
+      const reviewer = await this.isReviewer(tx, c, user);
+      if (!reviewer && !isParty(c, user.id)) throw new ForbiddenException('Access denied');
       if (c.status !== 'active') throw new UnprocessableEntityException(`The consignment must be active (status: ${c.status}).`);
+      if (c.ends_at && c.ends_at <= new Date()) throw new UnprocessableEntityException('The consignment has ended.');
+      if (c.starts_at && c.starts_at > new Date()) throw new UnprocessableEntityException('The consignment has not begun yet.');
       if (await tx.art_lots.count({ where: { consignment_id: c.id, status: { notIn: [...FINISHED_LOTS] } } }))
         throw new UnprocessableEntityException('The consignment already has an unfinished lot.');
       await assertNotForSale(tx, c.artwork_id);
@@ -134,12 +142,12 @@ export class ConsignmentService {
       const lot = await loggedCreate(tx, 'art_lots', () => tx.art_lots.create({
         data: {
           artwork_id: c.artwork_id, consignor_id: c.consignor_id, gallery_id: c.gallery_id, consignment_id: c.id,
-          artwork_revision_id: revision?.id ?? null, sale_mode, status: 'active',
+          artwork_revision_id: revision?.id ?? null, sale_mode, status: reviewer ? 'active' : 'draft',
           split_profile_key: profile, currency, starting_bid_cents: 0n, ...prices,
           created_at: now, updated_at: now,
         },
       }));
-      await listAgain(tx, c.artwork_id, now);
+      if (reviewer) await listAgain(tx, c.artwork_id, now);
       await appendDomainEvent(tx, {
         aggregateType: 'ArtLot', aggregateId: lot.id, eventType: 'art_lot.created_from_consignment',
         payload: { consignment_id: Number(c.id), sale_mode, created_by: user.id, gallery_id: c.gallery_id && Number(c.gallery_id) },
@@ -175,8 +183,12 @@ export class ConsignmentService {
   }
 
   /** Owner or curator of the gallery. Without a gallery only staff review. */
+  private async isReviewer(tx: Prisma.TransactionClient, c: consignments, user: AuthenticatedUser): Promise<boolean> {
+    return isStaffRole(user.role) || worksAtGallery(tx, c.gallery_id, user.id, ['owner', 'curator']);
+  }
+
   private async assertReviewer(tx: Prisma.TransactionClient, c: consignments, user: AuthenticatedUser): Promise<void> {
-    if (isStaffRole(user.role) || await worksAtGallery(tx, c.gallery_id, user.id, ['owner', 'curator'])) return;
+    if (await this.isReviewer(tx, c, user)) return;
     throw new ForbiddenException('An owner or curator of the gallery has to do this.');
   }
 
