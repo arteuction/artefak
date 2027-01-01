@@ -66,6 +66,8 @@ php artisan queue:flush
 
 ## Database recovery from backup
 
+This is for Laravel. For NestJS see "A backup" in `STAGING_DEPLOYMENT_GUIDE.md`.
+
 ```bash
 # 1. Stop all workers to prevent new writes
 supervisorctl stop arteuction-worker:*

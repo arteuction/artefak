@@ -212,6 +212,12 @@ export class StripeService {
     return { received: (await sum('charge')) + (await sum('payment')), transferred: -(await sum('transfer')) };
   }
 
+  /** Events of this account since a moment, the newest first. Stripe keeps them for 30 days. At most 20 types. */
+  async *events(types: readonly string[], since: Date): AsyncGenerator<Stripe.Event> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read events');
+    yield* this.stripe.events.list({ types: [...types], created: { gte: Math.floor(since.getTime() / 1000) }, limit: 100 });
+  }
+
   async listRefunds(chargeId: string): Promise<Stripe.Refund[]> {
     if (!this.stripe) throw new Error('Stripe is not configured: cannot read refunds');
     const refunds: Stripe.Refund[] = [];

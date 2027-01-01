@@ -550,3 +550,23 @@ What it found, on a slow computer with 256 MB for the database:
 Not fast yet: the number of all works under the list of `/artworks` is counted each time. With 30,000 works and 20 visitors at once, one process gives about 27 such pages a second, and 30 to 260 of the other public pages. That is enough for now.
 
 Not measured: placing a bid on a lot with thousands of bids, because it needs Stripe, and the pages of the website.
+
+## Section Q: A backup, and what a restore cannot bring back (2027-01-01)
+
+`deploy/nestjs/backup.sh` saves and restores the database and the files of `docker-compose.nestjs.yml`. CI deletes the whole installation for every pull request and gets it back: every row and every file is the same, the same person signs in, and the pictures are there (`apps/api/scripts/check-backup.mjs`). The same check stops the database for a while: the API says that it is not well, and goes on by itself when the database is back.
+
+A backup of last night does not know what happened today, but Stripe and the buyers do. `node dist/commands/after-restore.js` is for the time between the restore and the background jobs:
+
+- **Numbers.** New rows get numbers that are higher by 10,000. Otherwise a new offer would have the number of a lost one, and Stripe would take it for the old one.
+- **Payments.** It asks Stripe for the events of the last 30 days, and processes those that are not in the database, the oldest first: sales, refunds and payouts. An offer that was paid on a page that is newer than the backup is found too, so nobody pays twice. It names payments whose offer or purchase was made after the backup, because nothing here belongs to them.
+- **Transfers.** One that waited at the time of the backup may have been sent after it. It is not sent again: it becomes "failed", and a person looks in Stripe first.
+- **Auctions.** It says how many bids are lost and which auctions run. `--auctions-until=<moment>` gives them a new end, so that people can bid again. It never takes the money of a bid.
+
+Nobody can bring these back, so somebody has to think of them:
+
+- People who registered after the backup, and everything that was written in that time. A password that was changed is the old one again.
+- **People who were erased after the backup are there again.** Keep the numbers of erased accounts outside the database, and erase them once more.
+- Payouts of connected accounts: their events belong to those accounts, and the command asks only for our own.
+- Some messages are sent a second time, such as the confirmation of a payment.
+
+Tried with a database and events that the tests make. Never tried with the real Stripe, nor with a backup of the production database.
