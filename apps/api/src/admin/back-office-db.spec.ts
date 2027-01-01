@@ -179,6 +179,7 @@ describeWithDb('Admin area on MariaDB', () => {
     expect(route).toMatchObject({ is_published: false, difficulty: 'easy' });
     const id = Number(route.id);
     expect((await artmetro.togglePublish(id)).is_published).toBe(true);
+    expect((await artmetro.togglePublish(id, { is_published: true })).is_published).toBe(true);
     const venue = await withoutForeignKeys((tx) => tx.venues.create({ data: { name: 'V', slug: `${P}-venue`, geo_locality_id: 0n } })) as { id: bigint };
     const stop = await artmetro.addStop(id, { venue_id: Number(venue.id), sort_order: 1 });
     await expect(artmetro.addStop(id, { venue_id: Number(venue.id), sort_order: 2 })).rejects.toThrow('already on this route');

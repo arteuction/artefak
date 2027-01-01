@@ -22,9 +22,11 @@ export class ArtmetroAdminService {
     return this.prisma.artmetro_routes.update({ where: { id: BigInt(routeId) }, data: { ...data, updated_at: new Date() } });
   }
 
-  async togglePublish(routeId: number) {
+  /** With `is_published` the route gets exactly this state, also when a page that is out of date asks. Without it, the other one. */
+  async togglePublish(routeId: number, dto: Record<string, any> = {}) {
+    const wanted = dto?.is_published == null ? null : flag(dto.is_published, 'is_published');
     const route = await this.route(routeId);
-    return this.prisma.artmetro_routes.update({ where: { id: route.id }, data: { is_published: !route.is_published, updated_at: new Date() } });
+    return this.prisma.artmetro_routes.update({ where: { id: route.id }, data: { is_published: wanted ?? !route.is_published, updated_at: new Date() } });
   }
 
   async addStop(routeId: number, dto: Record<string, any>) {

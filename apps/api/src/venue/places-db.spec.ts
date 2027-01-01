@@ -203,6 +203,13 @@ describeWithDb('Collections and places on MariaDB', () => {
       expect(await stored()).toEqual([]);
     });
 
+    it('can last one day', async () => {
+      expect(await exhibitions.createExhibition(as('admin', 'admin'), { ...show(), ends_at: '2027-03-01' })).toMatchObject({ title: 'Море' });
+      const { slug } = await exhibitions.createExhibition(as('admin', 'admin'), { ...show(), starts_at: '2027-03-01T10:00:00Z' });
+      expect(await exhibitions.updateExhibition(slug, as('admin', 'admin'), { ends_at: '2027-03-01' })).toMatchObject({ title: 'Море' });
+      await refused(exhibitions.updateExhibition(slug, as('admin', 'admin'), { ends_at: '2027-03-01T09:00:00Z' }), /^ends_at/);
+    });
+
     it('refuses nonsense and names the field', async () => {
       const admin = as('admin', 'admin');
       const { slug } = await exhibitions.createExhibition(admin, show());
@@ -220,11 +227,14 @@ describeWithDb('Collections and places on MariaDB', () => {
     it('a change reaches only the named fields of the venue', async () => {
       const before = await db.venues.findUniqueOrThrow({ where: { id: id.hall } });
       const changed = await venues.updateVenue(`${P}-hall`, {
-        phone: '+359 94 600 000', website: 'https://hall.example', id: 1, slug: 'taken', geo_locality_id: 1, created_at: null, type: 'metro', unknown: 1,
+        phone: '+359 94 600 000', website: 'https://hall.example', id: 1, slug: 'taken', geo_locality_id: n('town'), created_at: null, type: 'metro', unknown: 1,
         galleries: { updateMany: { where: {}, data: { stripe_account_id: 'acct_other' } } },
       });
       expect(changed).toMatchObject({ id: id.hall, slug: `${P}-hall`, phone: '+359 94 600 000', website_url: 'https://hall.example/', city: 'Vidin', opening_hours: { Mon: '10:00-18:00' } });
-      expect(await db.venues.findUniqueOrThrow({ where: { id: id.hall } })).toEqual({ ...before, phone: '+359 94 600 000', website: 'https://hall.example/', updated_at: expect.any(Date) });
+      expect(await db.venues.findUniqueOrThrow({ where: { id: id.hall } })).toEqual({ ...before, type: 'metro', phone: '+359 94 600 000', website: 'https://hall.example/', updated_at: expect.any(Date) });
+      await refused(venues.updateVenue(`${P}-hall`, { type: 'castle' }), /^type/);
+      await refused(venues.updateVenue(`${P}-hall`, { geo_locality_id: NO_ID }), /^geo_locality_id/);
+      await venues.updateVenue(`${P}-hall`, { type: 'private' });
       expect((await db.galleries.findFirstOrThrow({ where: { slug: `${P}-gallery` } })).stripe_account_id).toBe('acct_kept');
     });
 

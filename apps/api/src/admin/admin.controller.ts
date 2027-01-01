@@ -82,7 +82,7 @@ export class AdminController {
   updateRoute(@Param('route', ParseIntPipe) id: number, @Body() body: Json) { return this.artmetro.updateRoute(id, body); }
 
   @Patch('artmetro/routes/:route/publish') @ApiOperation({ summary: 'Toggle artmetro route publish' })
-  toggleRoute(@Param('route', ParseIntPipe) id: number) { return this.artmetro.togglePublish(id); }
+  toggleRoute(@Param('route', ParseIntPipe) id: number, @Body() body: Json) { return this.artmetro.togglePublish(id, body); }
 
   @Post('artmetro/routes/:route/stops') @HttpCode(201) @ApiOperation({ summary: 'Add stop to artmetro route' })
   addStop(@Param('route', ParseIntPipe) id: number, @Body() body: Json) { return this.artmetro.addStop(id, body); }

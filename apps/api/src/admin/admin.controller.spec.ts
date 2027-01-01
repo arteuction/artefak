@@ -202,7 +202,7 @@ describe('Phase 0.3U — AdminController', () => {
     ['PATCH', 'reconciliation-mismatches/3', 'updateMismatch', [3, { a: 1 }]],
     ['POST', 'artmetro/routes', 'createRoute', [{ a: 1 }]],
     ['PATCH', 'artmetro/routes/3', 'updateRoute', [3, { a: 1 }]],
-    ['PATCH', 'artmetro/routes/3/publish', 'togglePublish', [3]],
+    ['PATCH', 'artmetro/routes/3/publish', 'togglePublish', [3, { a: 1 }]],
     ['POST', 'artmetro/routes/3/stops', 'addStop', [3, { a: 1 }]],
     ['GET', 'split-profiles', 'splitProfiles', [{}]],
     ['POST', 'split-profiles', 'createSplitProfile', [7, { a: 1 }]],
