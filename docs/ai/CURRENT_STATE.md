@@ -10,7 +10,7 @@ Items not verified again on this date are marked **carried over**; do not treat 
 | Laravel monolith (repo root) | **Production writer** for every domain | PHP 8.4 + 8.5 (CI matrix), MariaDB 11, Scramble OpenAPI 3.1.2 — *carried over from 2026-10-15* |
 | NestJS 12 + Prisma 7 (`apps/api`) | Migration target, **not serving production traffic** | 110 test files. In CI they run on a real MariaDB, and 12 of them (`*-db.spec.ts`) test nothing else. It has every route of Laravel; `/login`, `/logout` and `/register` moved under `/auth` |
 
-Laravel owns the schema (116 migrations). Prisma has four migrations: `0_laravel_baseline` (the same tables, for a new database without Laravel; CI compares both), `20261103000001_add_outbox_lease_columns`, `20261230000001_add_refresh_tokens` and `20270101000001_add_list_indexes`.
+Laravel owns the schema (116 migrations). Prisma has five migrations: `0_laravel_baseline` (the same tables, for a new database without Laravel; CI compares both), `20261103000001_add_outbox_lease_columns`, `20261230000001_add_refresh_tokens` and `20270101000001_add_list_indexes`, `20270101000002_add_payment_disputes`.
 Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and gates: `LARAVEL_EXIT_PLAN.md`. Remaining work: `REMAINING_LARAVEL_DEPENDENCIES.md`.
 
 ## Git facts (2026-12-31)
@@ -30,7 +30,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 |---|---|
 | Accounts and permissions | Works. JWT with rotating refresh tokens, passwords of Laravel users, 12 policies. A forgotten password can be changed with a link from an e-mail; Laravel has no such thing. People change their name, password and address, download their data and delete their account on `/account` |
 | Auctions | Works: bids with a reserved card payment, automatic bids (off by default), reserve price, closing, winners |
-| Stripe | Checkout, bids with 3-D Secure, transfers, refunds, reversals, payouts of connected accounts. Webhook events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `payment_intent.*` (3), `charge.refunded`, `refund.*` (3), `payout.*` (3) |
+| Stripe | Checkout, bids with 3-D Secure, transfers, refunds, reversals, payouts of connected accounts. Webhook events: `charge.dispute.*` (five), `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `payment_intent.*` (3), `charge.refunded`, `refund.*` (3), `payout.*` (3) |
 | Settlement | The same amounts as Laravel in 1,200 cases (`tests/Fixtures/settlement-vectors.json`). Not compared with real past sales yet: `check-sales.js` does it |
 | Scheduled work | 10 jobs, everything that Laravel schedules. No BullMQ: rows in the database with a lease |
 | Images and book files | Signed uploads, checked images with public copies |

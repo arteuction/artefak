@@ -22,6 +22,7 @@ import { saleRecipients } from '../settlement/sale-recipients';
 import { SettlementCalculator } from '../settlement/settlement-calculator';
 import { SplitProfile } from '../settlement/split-profile';
 import { ReserveService } from '../reserve/reserve.service';
+import { openProblems } from './operational-alerts.service';
 import { SchedulerService } from './scheduler.service';
 import { Test } from '@nestjs/testing';
 
@@ -325,6 +326,30 @@ describeWithDb('Lots and transfers on MariaDB', () => {
       refund:    (amountCents = 10000, part = '') => refunds.process({ stripeRefundId: `re_${pi}${part}`, paymentIntentId: pi, amountCents }),
     };
   }
+
+  it('nobody gets their share while the buyer disputes the payment at the bank', async () => {
+    const sale = await settledSale();
+    const { id } = await db.payment_disputes.create({ data: { stripe_dispute_id: `du_${sale.pi}`, stripe_payment_intent_id: sale.pi, amount_cents: 10000n, currency: 'EUR', status: 'needs_response', last_event_at: new Date() } });
+    try {
+      await expect(admin.disburseSettlementLine(Number(sale.line.id))).rejects.toThrow('disputes this payment');
+      await sale.due();
+      await scheduler.dispatchTransferOutbox();
+      expect(stripe.createTransfer).not.toHaveBeenCalled();
+      const waiting = await sale.outboxNow();
+      expect(waiting).toMatchObject({ status: 'pending', attempt: 0 });
+      expect(waiting.next_attempt_at!.getTime()).toBeGreaterThan(Date.now() + 50 * 60_000);
+      expect(await sale.lineNow()).toMatchObject({ status: 'pending' });
+      expect((await openProblems(db)).find(({ alert_type }) => alert_type === 'payment_disputed')!.count).toBeGreaterThan(0);
+      expect((await admin.getSettlement(Number(sale.line.settlement_id))).payment_disputes).toMatchObject([{ status: 'needs_response', amount_cents: 10000n }]);
+
+      await db.payment_disputes.update({ where: { id }, data: { status: 'won' } });
+      await admin.disburseSettlementLine(Number(sale.line.id));
+      await sale.due();
+      stripe.createTransfer.mockResolvedValue({ transfer_id: `tr_${sale.pi}` });
+      await scheduler.dispatchTransferOutbox();
+      expect(await sale.lineNow()).toMatchObject({ status: 'transferred' });
+    } finally { await db.payment_disputes.delete({ where: { id } }); }
+  });
 
   it('no transfer is sent until an admin releases it; then it is sent once with the row key', async () => {
     const sale = await settledSale();

@@ -13,6 +13,7 @@ import { PrismaService } from '../prisma.service';
 import { ConnectedPayoutService } from './connected-payout.service';
 import { CreateSettlement } from './create-settlement';
 import { FinalizeBookPurchaseService } from './finalize-book-purchase.service';
+import { assertNotRefunded } from './assert-not-refunded';
 import { RefundService } from './refund.service';
 import { SettleAuctionService } from './settle-auction.service';
 import { SettleSellNowService } from './settle-sell-now.service';
@@ -68,6 +69,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
         `DELETE FROM refunds WHERE settlement_id ${mine}`,
         `DELETE FROM ledger_entries WHERE settlement_id ${mine}`,
         `DELETE FROM settlement_lines WHERE settlement_id ${mine}`,
+        `DELETE FROM payment_disputes WHERE stripe_payment_intent_id LIKE 'pi_${P}%'`,
         `DELETE FROM settlements WHERE stripe_payment_intent_id LIKE 'pi_${P}%'`,
         `DELETE FROM webhook_events WHERE stripe_event_id LIKE 'evt_${P}%'`,
         `DELETE FROM connected_account_payouts WHERE stripe_payout_id LIKE 'po_${P}%'`,
@@ -619,6 +621,37 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     const { items } = await soldAuction([{ cents: 5000, payment: 'authorization_expired' }]);
     await capturable(items[0].pi);
     expect(capture).not.toHaveBeenCalled();
+  });
+
+  // ── disputes at the bank ───────────────────────────────────────────────────
+
+  it('a payment disputed at the bank stops the sale until we win, whatever the order of the events', async () => {
+    const { row, pi, session } = await offer();
+    const paid = () => db.payment_disputes.findMany({ where: { stripe_payment_intent_id: pi } });
+    const tell = (type: string, status: string, created: number, id = `du_${pi}`) => deliver(`charge.dispute.${type}`, {
+      id, payment_intent: pi, amount: 33333, currency: 'eur', reason: 'fraudulent', status, evidence_details: { due_by: 1790000000 },
+    }, { created: 1_780_000_000 + created });
+    const allowed = () => assertNotRefunded(db, pi);
+
+    await tell('created', 'needs_response', 1000); // before the sale is booked
+    await deliver('checkout.session.completed', session);
+    expect((await offerOf(row.id)).status).toBe('paid');
+    expect(await paid()).toMatchObject([{ status: 'needs_response', amount_cents: 33333n, currency: 'EUR', reason: 'fraudulent', evidence_due_by: new Date(1790000000 * 1000) }]);
+    await expect(allowed()).rejects.toThrow('disputes this payment');
+    await tell('updated', 'under_review', 3000);
+    await tell('updated', 'needs_response', 2000); // late
+    expect(await paid()).toMatchObject([{ status: 'under_review' }]);
+
+    await tell('closed', 'won', 4000);
+    await tell('funds_reinstated', 'under_review', 5000); // never back from the end
+    expect(await paid()).toMatchObject([{ status: 'won' }]);
+    await allowed();
+
+    await tell('closed', 'lost', 6000, `du_${pi}_2`);
+    await expect(allowed()).rejects.toThrow('disputes this payment');
+    // The books stay as they are: who bears the loss is for a person to decide.
+    expect((await settled(pi)).status).toBe('completed');
+    expect(await db.refunds.count({ where: { settlements: { stripe_payment_intent_id: pi } } })).toBe(0);
   });
 
   // ── payouts ────────────────────────────────────────────────────────────────

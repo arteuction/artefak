@@ -21,6 +21,7 @@ type Settlement = {
     offer: { id: number; artwork: { title: string; slug: string } } | null;
 };
 type Line = { id: number; recipient_type: string; name: string | null; amount_cents: number; refunded_cents: number; currency: string; status: string; stripe_transfer_id: string | null };
+interface PaymentDispute { id: number; amount_cents: number; currency: string; status: string; reason: string | null; evidence_due_by: string | null }
 type Refund = {
     id: number; settlement_id: number; stripe_refund_id: string; amount_cents: number; currency: string; is_partial: boolean;
     refund_status: string; take_back: 'pending' | 'completed' | 'failed' | null; reason: string | null; created_at: string | null;
@@ -51,7 +52,7 @@ function StatementButton({ id }: { id: number }) {
 function Details({ row }: { row: Settlement }) {
     const { data, isError, error } = useQuery({
         queryKey: ['admin', 'settlement', row.id],
-        queryFn: async () => (await api.get<{ settlement_lines: Line[]; refunds: Refund[] }>(`/admin/settlements/${row.id}`)).data, ...LIVE,
+        queryFn: async () => (await api.get<{ settlement_lines: Line[]; refunds: Refund[]; payment_disputes: PaymentDispute[] }>(`/admin/settlements/${row.id}`)).data, ...LIVE,
     });
     const share = (cents: number, bps: number) => `${price(cents, row.currency)} (${percent(bps)})`;
     return (
@@ -75,6 +76,16 @@ function Details({ row }: { row: Settlement }) {
             {data && data.refunds.length > 0 && (
                 <ul aria-label="Refunds" className="space-y-1 text-sm">
                     {data.refunds.map((refund) => <li key={refund.id} className="flex flex-wrap items-center gap-2"><span>Refund</span><Amount cents={refund.amount_cents} currency={refund.currency} /><Status value={refund.refund_status} /></li>)}
+                </ul>
+            )}
+            {data && data.payment_disputes.length > 0 && (
+                <ul aria-label="Disputes at the bank" className="space-y-1 text-sm">
+                    {data.payment_disputes.map((dispute) => (
+                        <li key={dispute.id} className="flex flex-wrap items-center gap-2">
+                            <span>Disputed at the bank{dispute.reason && ` (${words(dispute.reason).toLowerCase()})`}</span><Amount cents={dispute.amount_cents} currency={dispute.currency} /><Status value={dispute.status} />
+                            {dispute.status.endsWith('needs_response') && <span>Answer in Stripe{dispute.evidence_due_by && <> before <When at={dispute.evidence_due_by} /></>}</span>}
+                        </li>
+                    ))}
                 </ul>
             )}
             <div className="flex flex-wrap items-start gap-4 text-sm">

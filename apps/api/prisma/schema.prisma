@@ -1876,6 +1876,24 @@ model refresh_tokens {
   @@map("refresh_tokens")
 }
 
+/// A payment that the buyer disputes at the bank. Written by settlement/payment-disputes.ts.
+model payment_disputes {
+  id                       BigInt    @id @default(autoincrement()) @db.UnsignedBigInt
+  stripe_dispute_id        String    @unique @db.VarChar(255)
+  stripe_payment_intent_id String    @db.VarChar(255)
+  amount_cents             BigInt    @db.UnsignedBigInt
+  currency                 String    @db.Char(3)
+  reason                   String?   @db.VarChar(60)
+  status                   String    @db.VarChar(40)
+  evidence_due_by          DateTime? @db.Timestamp(0)
+  last_event_at            DateTime? @db.Timestamp(0)
+  created_at               DateTime? @db.Timestamp(0)
+  updated_at               DateTime? @db.Timestamp(0)
+
+  @@index([stripe_payment_intent_id])
+  @@index([status])
+}
+
 model book_categories {
   id                    BigInt               @id @default(autoincrement()) @db.UnsignedBigInt
   slug                  String               @unique(map: "book_categories_slug_unique") @db.VarChar(100)

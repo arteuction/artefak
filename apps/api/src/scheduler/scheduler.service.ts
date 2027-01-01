@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
+import { isDisputed } from '../settlement/payment-disputes';
 import { PrismaService } from '../prisma.service';
 import { keyAfter } from '../stripe/idempotency-key';
 import { StripeService } from '../stripe/stripe.service';
@@ -380,6 +381,14 @@ export class SchedulerService {
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM settlement_lines WHERE id = ${lineId} FOR UPDATE`;
       const now = new Date();
+      // The bank may take the money back. Ask again in an hour; this is no attempt.
+      const { settlements: { stripe_payment_intent_id: payment } } = await tx.settlement_lines.findUniqueOrThrow({
+        where: { id: lineId }, select: { settlements: { select: { stripe_payment_intent_id: true } } },
+      });
+      if (await isDisputed(tx, payment)) {
+        await tx.transfer_outbox.updateMany({ where: { id, status: 'pending' }, data: { next_attempt_at: new Date(now.getTime() + 60 * 60_000), updated_at: now } });
+        return null;
+      }
       const claimed = await tx.$executeRaw`
         UPDATE transfer_outbox
         SET    external_ref = CASE WHEN attempt = 0 AND external_ref IS NULL THEN ${`to-${id}-${now.getTime()}`} ELSE external_ref END,

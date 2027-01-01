@@ -5,6 +5,7 @@ import { recordAudit } from './audit';
 import { settlementStatementPdf } from '../settlement/settlement-statement';
 import type { Prisma } from '@prisma/client';
 import { BidGateway } from '../realtime/bid.gateway';
+import { assertNotDisputed } from '../settlement/payment-disputes';
 import { PrismaService } from '../prisma.service';
 
 const ROLES = ['buyer', 'artist', 'curator', 'operator', 'admin'] as const;
@@ -72,8 +73,12 @@ export class AdminService {
     });
     if (!settlement) throw new NotFoundException(`Settlement ${id} not found`);
     const nameOf = await this.recipientNames(settlement.settlement_lines);
+    const payment_disputes = await this.prisma.payment_disputes.findMany({
+      where: { stripe_payment_intent_id: settlement.stripe_payment_intent_id }, orderBy: { id: 'asc' },
+      select: { id: true, amount_cents: true, currency: true, status: true, reason: true, evidence_due_by: true },
+    });
     return {
-      ...settlement,
+      ...settlement, payment_disputes,
       // The amount of a line stays as it was sold. What was refunded of it is counted apart.
       settlement_lines: settlement.settlement_lines.map(({ entity_name: _1, users: _2, legal_entity_id: _3, refund_lines, ...line }, i) =>
         ({ ...line, name: nameOf[i], refunded_cents: refund_lines.reduce((sum, { amount_cents }) => sum + amount_cents, 0) })),
@@ -239,11 +244,12 @@ export class AdminService {
   async disburseSettlementLine(lineId: number) {
     const line = await this.prisma.settlement_lines.findUnique({
       where: { id: BigInt(lineId) },
-      select: { id: true, status: true },
+      select: { id: true, status: true, settlements: { select: { stripe_payment_intent_id: true } } },
     });
     if (!line) throw new NotFoundException(`Settlement line ${lineId} not found`);
     if (line.status !== 'pending')
       throw new UnprocessableEntityException(`Cannot disburse a line in status [${line.status}].`);
+    await assertNotDisputed(this.prisma, line.settlements.stripe_payment_intent_id);
 
     const outbox = await this.prisma.transfer_outbox.findFirst({
       where: { settlement_line_id: line.id, status: 'pending' },
