@@ -512,6 +512,24 @@ jobs:
           npm run build
           npm run smoke
 
+      # A slow query is not seen with ten rows. The limits are wide, because the computers of CI are not equally fast.
+      - name: Every page and every background job with a large amount of data
+        working-directory: apps/api
+        env:
+          DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+        run: |
+          mysql -h 127.0.0.1 -uroot -proot -e 'DROP DATABASE arteuction_test; CREATE DATABASE arteuction_test'
+          npx prisma migrate deploy
+          node dist/commands/load-places.js
+          node scripts/large-database.mjs fill
+          node scripts/large-database.mjs measure --slow=1000
+          node scripts/large-database.mjs jobs --slow=5000
+          # Both find something in invented data and end with 1. Here it counts that they come to an end.
+          timeout 120 node dist/commands/check-data.js > /tmp/check.log || true
+          tail -n 1 /tmp/check.log | grep 'before the move'
+          timeout 120 node dist/commands/check-sales.js > /tmp/check.log || true
+          tail -n 1 /tmp/check.log | grep '^20000 sale(s) and 3000 refund(s) were calculated again'
+
       - name: Docker image builds and starts
         run: |
           docker build -t artefak-api apps/api

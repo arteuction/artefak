@@ -530,3 +530,23 @@ The command sees Laravel's queue only when it is in the database. With `QUEUE_CO
 It also names lots that are open for bids now, passwords in another format, images without small copies, and no admin with a confirmed address.
 
 It has never looked at the production database. Its tests make such rows in the test database and take them back.
+
+## Section P: A large amount of data (2027-01-01)
+
+Ten rows do not show a slow query. `scripts/large-database.mjs` (in `apps/api`) fills an empty throwaway database with what a busy platform has after some years: 20,000 people, 30,000 works and lots, 400 auctions with 16,000 items, 320,000 bids (5,000 of them on one lot), 20,000 sales, 60,000 events from Stripe with their text, and 250,000 changes in the log. Then it asks every GET route as a guest, a buyer, an artist and an admin, and runs every background job once. CI does the same after the tests.
+
+What it found, on a slow computer with 256 MB for the database:
+
+| | before | after |
+|---|---|---|
+| The check for problems, every 5 minutes | about 2 s, and longer with each event from Stripe | 0.2 s |
+| `/artworks`, only the query of the first page | 39 ms | 0.4 ms |
+| `/art-lots` with 20 visitors at once | 55 answers a second | 160 a second |
+| The slowest of 636 questions, one after the other | 1.5 s | under 0.2 s |
+| `check-data.js` (Section O) | did not end | 10 s |
+
+`check-data.js` read all events from Stripe again for each paid offer, and now reads them once. `check-sales.js` needs 14 s for 20,000 sales. For the rest there are three indexes (`20270101000001_add_list_indexes`): the newest works, the newest lots that are not finished, and the events from Stripe by status. They change no answer, and Laravel can use them too.
+
+Not fast yet: the number of all works under the list of `/artworks` is counted each time. With 30,000 works and 20 visitors at once, one process gives about 27 such pages a second, and 30 to 260 of the other public pages. That is enough for now.
+
+Not measured: placing a bid on a lot with thousands of bids, because it needs Stripe, and the pages of the website.

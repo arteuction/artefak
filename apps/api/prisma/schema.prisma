@@ -309,6 +309,7 @@ model art_lots {
   @@index([consignor_id], map: "art_lots_consignor_id_foreign")
   @@index([gallery_id], map: "art_lots_gallery_id_foreign")
   @@index([sale_mode], map: "art_lots_sale_mode_index")
+  @@index([status, created_at], map: "art_lots_status_created_at_index")
 }
 
 model artist_applications {
@@ -559,6 +560,7 @@ model artworks {
   institution_artworks institution_artworks[]
 
   @@index([user_id, status], map: "artworks_user_id_status_index")
+  @@index([deleted_at, created_at], map: "artworks_deleted_at_created_at_index")
   @@fulltext([title, description], map: "artworks_fulltext")
 }
 
@@ -1833,6 +1835,8 @@ model webhook_events {
   error           String?               @db.Text
   created_at      DateTime?             @db.Timestamp(0)
   updated_at      DateTime?             @db.Timestamp(0)
+
+  @@index([status, updated_at], map: "webhook_events_status_updated_at_index")
 }
 
 model book_reviews {

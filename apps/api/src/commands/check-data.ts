@@ -24,14 +24,18 @@ const UNKNOWN_PROFILE = `BINARY split_profile_key NOT IN (${list(SPLIT_PROFILE_K
 const NOT_BOOKED = (payment: string) => `NOT EXISTS (SELECT 1 FROM settlements s WHERE s.stripe_payment_intent_id = ${payment})`;
 const BOOK_IT = 'The money came, and nobody has written down whose it is. See Section O of docs/ai/REMAINING_LARAVEL_DEPENDENCIES.md.';
 const OFFERS_NOT_BOOKED = `SELECT o.id FROM sell_now_offers o WHERE o.status IN ('paid', 'delivered', 'closed') AND o.stripe_payment_intent_id IS NOT NULL AND ${NOT_BOOKED('o.stripe_payment_intent_id')}`;
+/** A value of an event. Without a length the database reads every event again for each row that it is compared with. */
+const OF_EVENT = (path: string) => `CAST(JSON_VALUE(payload, '${path}') AS CHAR(255))`;
 /** Only sales in EUR can be settled, and a checkout can be complete before the money comes. */
-const CAN_BE_BOOKED = `BINARY o.currency = 'EUR' AND EXISTS (SELECT 1 FROM webhook_events w
-      WHERE (w.type = 'payment_intent.succeeded' AND JSON_VALUE(w.payload, '$.data.object.id') = o.stripe_payment_intent_id)
-         OR (w.type LIKE 'checkout.session.%' AND JSON_VALUE(w.payload, '$.data.object.payment_status') = 'paid' AND JSON_VALUE(w.payload, '$.data.object.id') = o.stripe_checkout_session_id))`;
+const CAN_BE_BOOKED = `BINARY o.currency = 'EUR' AND COALESCE(
+      o.stripe_payment_intent_id IN (SELECT ${OF_EVENT('$.data.object.id')} FROM webhook_events WHERE type = 'payment_intent.succeeded' AND JSON_VALUE(payload, '$.data.object.id') IS NOT NULL)
+      OR o.stripe_checkout_session_id IN (SELECT ${OF_EVENT('$.data.object.id')} FROM webhook_events WHERE type LIKE 'checkout.session.%' AND JSON_VALUE(payload, '$.data.object.payment_status') = 'paid' AND JSON_VALUE(payload, '$.data.object.id') IS NOT NULL), FALSE)`;
 /** What Stripe has told about our own payments, not about those of a connected account. */
 const STRIPE_SAYS = (type: string, payment: string) => `
-      (SELECT id, JSON_VALUE(payload, '${payment}') AS payment, CAST(COALESCE(JSON_VALUE(payload, '$.data.object.amount_refunded'), '0') AS UNSIGNED) AS refunded
+      (SELECT id, ${OF_EVENT(payment)} AS payment, CAST(COALESCE(JSON_VALUE(payload, '$.data.object.amount_refunded'), '0') AS UNSIGNED) AS refunded
        FROM webhook_events WHERE type = '${type}' AND JSON_VALUE(payload, '$.account') IS NULL AND JSON_VALUE(payload, '${payment}') IS NOT NULL)`;
+/** Payments of a table that count as paid. Read once for all events. */
+const PAID = (table: string, when: string) => `(SELECT stripe_payment_intent_id FROM ${table} WHERE stripe_payment_intent_id IS NOT NULL AND ${when})`;
 
 /** Laravel tries an event a few times within minutes. The money of a bid is reserved for 7 days, so an older event about it changes nothing. */
 const UNFINISHED_NOW = `status <> 'processed' AND COALESCE(created_at > NOW() - INTERVAL 1 DAY OR (type = 'payment_intent.amount_capturable_updated' AND created_at > NOW() - INTERVAL 7 DAY), FALSE)`;
@@ -57,9 +61,9 @@ const checks = (marks: boolean): { check: string; blocks: boolean; sql: string; 
   { check: 'events about a payment that belongs to no paid sale', blocks: false, sql: `
       SELECT e.id FROM ${STRIPE_SAYS('payment_intent.succeeded', '$.data.object.id')} e
       WHERE ${NOT_BOOKED('e.payment')}
-        AND NOT EXISTS (SELECT 1 FROM sell_now_offers o WHERE o.stripe_payment_intent_id = e.payment AND o.status IN ('paid', 'delivered', 'closed'))
-        AND NOT EXISTS (SELECT 1 FROM bids b WHERE b.stripe_payment_intent_id = e.payment AND b.payment_status = 'captured')
-        AND NOT EXISTS (SELECT 1 FROM book_purchases p WHERE p.stripe_payment_intent_id = e.payment AND p.status <> 'failed')`,
+        AND e.payment NOT IN ${PAID('sell_now_offers', `status IN ('paid', 'delivered', 'closed')`)}
+        AND e.payment NOT IN ${PAID('bids', `payment_status = 'captured'`)}
+        AND e.payment NOT IN ${PAID('book_purchases', `status <> 'failed'`)}`,
     todo: 'Look in Stripe what was paid. It can be an offer that was confirmed by hand ("node dist/commands/process-event.js --offer <number>"), or a bid whose money was taken by hand.' },
   { check: 'events about a refund that is not written down', blocks: true, sql: `
       SELECT e.id FROM ${STRIPE_SAYS('charge.refunded', '$.data.object.payment_intent')} e JOIN settlements s ON s.stripe_payment_intent_id = e.payment

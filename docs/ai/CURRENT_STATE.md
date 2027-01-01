@@ -10,7 +10,7 @@ Items not verified again on this date are marked **carried over**; do not treat 
 | Laravel monolith (repo root) | **Production writer** for every domain | PHP 8.4 + 8.5 (CI matrix), MariaDB 11, Scramble OpenAPI 3.1.2 — *carried over from 2026-10-15* |
 | NestJS 12 + Prisma 7 (`apps/api`) | Migration target, **not serving production traffic** | 110 test files. In CI they run on a real MariaDB, and 12 of them (`*-db.spec.ts`) test nothing else. It has every route of Laravel; `/login`, `/logout` and `/register` moved under `/auth` |
 
-Laravel owns the schema (116 migrations). Prisma has three migrations: `0_laravel_baseline` (the same tables, for a new database without Laravel; CI compares both), `20261103000001_add_outbox_lease_columns` and `20261230000001_add_refresh_tokens`.
+Laravel owns the schema (116 migrations). Prisma has four migrations: `0_laravel_baseline` (the same tables, for a new database without Laravel; CI compares both), `20261103000001_add_outbox_lease_columns`, `20261230000001_add_refresh_tokens` and `20270101000001_add_list_indexes`.
 Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and gates: `LARAVEL_EXIT_PLAN.md`. Remaining work: `REMAINING_LARAVEL_DEPENDENCIES.md`.
 
 ## Git facts (2026-12-31)
