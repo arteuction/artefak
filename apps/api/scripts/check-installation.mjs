@@ -54,6 +54,10 @@ const asset = /\/assets\/[^"]+\.js/.exec(page)?.[0];
 check((await get(SITE + asset)).headers.get('cache-control')?.includes('immutable'), 'a script of the website stays in the cache', asset);
 check((await get(`${SITE}/assets/missing.js`)).status === 404, 'a missing script is a 404');
 
+check((await get(`${SITE}/favicon.svg`)).headers.get('content-type')?.startsWith('image/svg+xml'), 'the icon of the website');
+const [now, before] = await Promise.all(['/api/v1/stripe/webhook', '/stripe/webhook'].map((path) => fetch(SITE + path, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' } })));
+check(now.status === before.status && await now.text() === await before.text() && now.status >= 400 && ![404, 405].includes(before.status), 'both addresses for events of Stripe reach the API, which refuses one without a signature', `${now.status} ${before.status}`);
+
 // The API and the database, through the website
 const health = await api('GET', 'health');
 check(health.status === 200, 'the API and its database answer', health.text);

@@ -8,6 +8,12 @@
 		reverse_proxy {$API_ADDRESS:api:3000}
 	}
 
+	# The address that Stripe may still have from before. It keeps working until the endpoint there is changed.
+	handle /stripe/webhook {
+		rewrite * /api/v1/stripe/webhook
+		reverse_proxy {$API_ADDRESS:api:3000}
+	}
+
 	# What search engines ask for.
 	@lists path /robots.txt /sitemap.xml /sitemaps/*
 	handle @lists {
