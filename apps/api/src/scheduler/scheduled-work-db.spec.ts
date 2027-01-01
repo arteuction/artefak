@@ -12,6 +12,8 @@ import { OpsService } from '../admin/ops.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 import { compareWithStripe } from '../settlement/compare-with-stripe';
 import { DomainEventsService } from './domain-events.service';
+import { AuctionFulfillmentService } from '../auction/auction-fulfillment.service';
+import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 import { EventMailsService } from './event-mails.service';
 import { NightlyReconciliationService } from './nightly-reconciliation.service';
 import { OperationalAlertsService } from './operational-alerts.service';
@@ -76,6 +78,8 @@ describeWithDb('Scheduled work on MariaDB', () => {
         `DELETE FROM sell_now_offers WHERE buyer_id IN (${users})`,
         `DELETE FROM consignments WHERE owner_id IN (${users})`,
         `DELETE FROM galleries WHERE slug LIKE '${P}-%'`,
+        `DELETE FROM reserves WHERE auction_item_id IN (${items})`,
+        `DELETE FROM auction_fulfillments WHERE auction_item_id IN (${items})`,
         `DELETE FROM bids WHERE auction_item_id IN (${items})`,
         `DELETE i FROM auction_items i JOIN auctions a ON a.id = i.auction_id WHERE a.slug LIKE '${P}-%'`,
         `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
@@ -161,6 +165,55 @@ describeWithDb('Scheduled work on MariaDB', () => {
     expect(accepted).toMatchObject({ to: `${P}_bob`, text: expect.stringContaining('Agreed price: EUR 950.05.') });
     expect(changes).toMatchObject({ to: `${P}_ana`, text: expect.stringContaining('Reason: Add a photo of the back') });
     expect(changes.text).toContain('Gallery "One" looked at');
+  });
+
+  it('the winner and the seller hear of the sale once each, and the winner of the shipment', async () => {
+    const item = await openLot();
+    await db.art_lots.update({ where: { id: item.art_lot_id }, data: { consignor_id: ana } });
+    await bid(item, bob, 3005);
+    await events.dispatch();
+    await new CloseAuctionItemService(db, { enabled: false } as any, { emitAuctionClosed: fn(), emitLotClosed: fn() } as any).execute(item.id);
+    sendMail.mockImplementation(async ({ to }: any) => { if (to.startsWith(`${P}_bob`)) throw new Error('later'); });
+    await events.dispatch(); // the winner's mail fails, and is tried again without a second one to the seller
+    sendMail.mockReset();
+    await db.domain_events.updateMany({ where: { event_type: 'auction_item.sold', aggregate_id: item.id }, data: { next_attempt_at: new Date(Date.now() - 1000) } });
+    await events.dispatch();
+    expect(mails()).toEqual([{ to: `${P}_bob`, text: expect.stringContaining('your bid of EUR 30.05 has won') }]);
+    const told = await db.notification_records.findMany({ where: { user_id: ana, type: 'auction_item.sold' } });
+    expect(told).toEqual([expect.objectContaining({ status: 'sent' })]);
+
+    sendMail.mockReset();
+    await db.auctionItem.update({ where: { id: item.id }, data: { fulfillment_status: 'paid' } });
+    const fulfillment = new AuctionFulfillmentService(db);
+    await fulfillment.saveAddress(Number(item.id), Number(bob), { name: 'Bob', line1: 'Street 1', city: 'Sofia', postal_code: '1000', country: 'BG' });
+    await fulfillment.ship(Number(item.id), { carrier: 'DHL', tracking_number: 'X1' });
+    await events.dispatch();
+    expect(mails()).toEqual([{ to: `${P}_bob`, text: expect.stringContaining('Carrier: DHL. Tracking number: X1.') }]);
+  });
+
+  it('the side that has to answer an offer or a low highest bid gets a mail, not after the answer', async () => {
+    const lot = await lotOf({ sale_mode: 'sell_now', consignor_id: ana });
+    const offer = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: bob, offered_price_cents: 90_000n, status: 'submitted' } });
+    const tell = async (type: string) => { await append(type, lot.id, { offer_id: Number(offer.id) }); await events.dispatch(); };
+    await tell('offer.submitted');
+    await db.sell_now_offers.update({ where: { id: offer.id }, data: { status: 'countered', counter_price_cents: 95_000n } });
+    await tell('offer.submitted'); // late: it was answered
+    await tell('offer.countered');
+    expect(mails()).toEqual([{ to: `${P}_ana`, text: expect.stringContaining('EUR 900.00') }, { to: `${P}_bob`, text: expect.stringContaining('EUR 950.00') }]);
+
+    sendMail.mockReset();
+    const item = await openLot();
+    await db.art_lots.update({ where: { id: item.art_lot_id }, data: { consignor_id: ana } });
+    await db.auctionItem.update({ where: { id: item.id }, data: { status: 'reserve_not_met' } });
+    const reserve = await db.reserves.create({ data: { auction_item_id: item.id, reserve_price_cents: 9000n, highest_bid_cents: 5000n, status: 'not_reached' } });
+    await append('reserve.not_met', item.id, {});
+    await events.dispatch();
+    expect(mails()).toEqual([{ to: `${P}_ana`, text: expect.stringContaining('The highest bid is EUR 50.00') }]);
+    expect(mails()[0].text).not.toContain('90.00'); // the reserve price stays out of mailboxes
+    await db.reserves.update({ where: { id: reserve.id }, data: { status: 'declined' } });
+    await append('reserve.not_met', item.id, {});
+    await events.dispatch();
+    expect(sendMail).toHaveBeenCalledTimes(1);
   });
 
   it('a refused e-mail is tried for a day, later each time, without the address in the error', async () => {

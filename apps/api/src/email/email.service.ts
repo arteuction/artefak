@@ -83,8 +83,46 @@ export class EmailService {
     return this.letter(to, `Offer accepted: ${offer.title}`, [
       `The offer for "${offer.title}" was accepted.`,
       `Agreed price: ${moneyText(offer.cents, offer.currency)}.`,
-      'The gallery will contact you about payment and delivery.',
-    ], { label: 'See your offers', path: '/offers' });
+      'Please pay for it on the page of your offers.',
+    ], { label: 'Pay for it', path: '/offers' });
+  }
+
+  sendLotWon(to: string, lot: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `You have won: ${lot.title}`, [
+      `The auction of "${lot.title}" is over, and your bid of ${moneyText(lot.cents, lot.currency)} has won.`,
+      'The page of your won works shows the payment. There you also tell us where to send the work.',
+    ], { label: 'See your won works', path: '/wins' });
+  }
+
+  sendLotSold(to: string, lot: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `Sold in the auction: ${lot.title}`, [
+      `"${lot.title}" was sold for ${moneyText(lot.cents, lot.currency)}.`, 'Please keep the work ready, but do not send it before we have agreed on the delivery with you.',
+    ], { label: 'See your sales', path: '/dashboard/sales' });
+  }
+
+  sendReserveNotMet(to: string, lot: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `Please decide about the highest bid: ${lot.title}`, [
+      `The auction of "${lot.title}" is over. The highest bid is ${moneyText(lot.cents, lot.currency)}, less than your reserve price.`,
+      'You can accept it or keep the work. The bidder waits for your answer.',
+    ], { label: 'Decide', path: '/dashboard/sales' });
+  }
+
+  sendShipped(to: string, shipment: { title: string; carrier: string; trackingNumber: string }): Promise<void> {
+    return this.letter(to, `On its way: ${shipment.title}`, [
+      `We have sent "${shipment.title}" to you.`, `Carrier: ${shipment.carrier}. Tracking number: ${shipment.trackingNumber}.`,
+    ], { label: 'See your won works', path: '/wins' });
+  }
+
+  sendOfferReceived(to: string, offer: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `An offer for ${offer.title}`, [
+      `Somebody offers ${moneyText(offer.cents, offer.currency)} for "${offer.title}".`, 'You can accept it, name another price or refuse.',
+    ], { label: 'Answer', path: '/gallery/offers' });
+  }
+
+  sendOfferCountered(to: string, offer: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `Another price for ${offer.title}`, [
+      `The seller answered your offer for "${offer.title}" with ${moneyText(offer.cents, offer.currency)}.`, 'You can accept this price or refuse.',
+    ], { label: 'Answer', path: '/offers' });
   }
 
   sendConsignmentChanges(to: string, consignment: { title: string; gallery: string | null; reason: string }): Promise<void> {
