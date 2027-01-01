@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
+import { adoptCheckout } from './adopt-checkout';
 import { StripeService } from '../stripe/stripe.service';
 import { EmailService } from '../email/email.service';
 import { ConnectedPayoutService } from './connected-payout.service';
@@ -120,6 +121,7 @@ export class WebhookHandlerService {
   private async handleCheckoutSession(event: any): Promise<void> {
     const session = event.data?.object ?? {};
     if (!session.id) return;
+    await adoptCheckout(this.prisma, session);
 
     // Delayed payment methods complete the session first and pay later
     // (checkout.session.async_payment_succeeded).

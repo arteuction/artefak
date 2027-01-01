@@ -7,7 +7,7 @@
  */
 import { jest } from '@jest/globals';
 import { readFileSync } from 'node:fs';
-import { missedEvents, runningAuctions, skipNumbers, stopTransfers, untilOf } from '../commands/after-restore';
+import { findTransfers, missedEvents, runningAuctions, skipNumbers, takesNothing, untilOf } from '../commands/after-restore';
 import { processEvent, processOffer } from '../commands/process-event';
 import { PrismaService } from '../prisma.service';
 import { ConnectedPayoutService } from './connected-payout.service';
@@ -24,6 +24,7 @@ const P = 'paydb'; // prefix of every row this suite creates
 describeWithDb('Payment webhooks on MariaDB', () => {
   let db: PrismaService;
   let handler: WebhookHandlerService;
+  let writer: CreateSettlement;
   let n = 0;
   let artist: bigint; let coAuthor: bigint; let buyer: bigint; let artworkId: bigint;
   const capture = jest.fn<(id: string, amountCents: number) => Promise<{ amount_received: number }>>();
@@ -37,7 +38,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
     await cleanup();
 
-    const writer = new CreateSettlement(db);
+    writer = new CreateSettlement(db);
     handler = new WebhookHandlerService(
       db, email as any, new RefundService(db), new SettleSellNowService(db, writer),
       new SettleAuctionService(db, { capturePaymentIntent: capture } as any, writer),
@@ -74,6 +75,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
            JOIN artworks a ON a.id = l.artwork_id WHERE a.slug = '${P}-artwork'`,
         `DELETE o FROM sell_now_offers o JOIN users u ON u.id = o.buyer_id WHERE u.email LIKE '${P}_%'`,
         `DELETE b FROM bids b JOIN users u ON u.id = b.user_id WHERE u.email LIKE '${P}_%'`,
+        `DELETE m FROM max_bids m JOIN users u ON u.id = m.user_id WHERE u.email LIKE '${P}_%'`,
         `DELETE i FROM auction_items i JOIN auctions a ON a.id = i.auction_id WHERE a.slug LIKE '${P}-%'`,
         `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
         `DELETE l FROM art_lots l JOIN artworks a ON a.id = l.artwork_id WHERE a.slug = '${P}-artwork'`,
@@ -217,75 +219,190 @@ describeWithDb('Payment webhooks on MariaDB', () => {
 
   // ── after a restore ────────────────────────────────────────────────────────
 
-  it('after a restore: what Stripe knows and the backup does not', async () => {
-    const now = Math.floor(Date.now() / 1000);
-    const event = (type: string, object: object, age: number) => ({ id: `evt_${P}_${++n}`, type, created: now - age, data: { object } });
-    const old = 3 * 86_400;
-    // The offer was accepted before the backup. The page on which it was paid is newer.
-    const sold = await offer('accepted', { stripe_checkout_session_id: null });
-    const book = await purchase([[artist, 10_000]], 1001, { stripe_checkout_session_id: `cs_${P}_older` });
-    const other = await offer('accepted', { stripe_checkout_session_id: null, agreed_price_cents: 5n }); // another price, so it is not this sale
-    const known = await offer(); const stored = event('checkout.session.completed', known.session, old);
-    await db.webhook_events.create({ data: { stripe_event_id: stored.id, type: stored.type, payload: '{}', status: 'processed' } });
-    const itemId = 999_999_999n; // no such lot: the bid below is enough
-    await db.$transaction(async (tx) => {
-      await tx.$executeRaw`SET FOREIGN_KEY_CHECKS = 0`;
-      await tx.bid.create({ data: { auction_item_id: itemId, user_id: buyer, amount_cents: 1n, stripe_payment_intent_id: `pi_${P}_bid_here` } as any });
-      await tx.$executeRaw`SET FOREIGN_KEY_CHECKS = 1`;
-    });
-    const events = [
-      event('charge.refunded', { id: `ch_${sold.pi}`, payment_intent: sold.pi, refunds: { data: [{ id: `re_${sold.pi}`, amount: 33333, currency: 'eur', status: 'succeeded' }] } }, old + 10), // it seems older than its sale
-      event('checkout.session.completed', sold.session, old), event('payment_intent.succeeded', { id: sold.pi }, old),
-      event('checkout.session.completed', book.session, old), event('checkout.session.completed', other.session, old),
-      event('checkout.session.completed', { ...sold.session, id: `cs_${P}_gone`, payment_intent: `pi_${P}_gone`, metadata: { sell_now_offer_id: '99999999999' } }, old),
-      event('payment_intent.amount_capturable_updated', { id: `pi_${P}_bid_here` }, old), event('payment_intent.amount_capturable_updated', { id: `pi_${P}_bid_lost` }, old),
-      event('payment_intent.amount_capturable_updated', { id: `pi_${P}_bid_lost` }, old), stored,
-    ];
+  const DAY = 86_400;
+  const nowSeconds = () => Math.floor(Date.now() / 1000);
+  const site = 'https://site.test';
+  /** An event, three days old. Each one is a second newer than the one before. */
+  const past = (type: string, object: object, later = ++n) => ({ id: `evt_${P}_${++n}`, type, created: nowSeconds() - 3 * DAY + later, data: { object } });
+  /** Stripe as this command asks it. */
+  function atStripe(events: ReturnType<typeof past>[], more: { transfers?: object[]; intents?: Record<string, { status: string; amountCents: number }> } = {}) {
     const asked: unknown[] = [];
-    const stripe = { async *events(types: readonly string[], since: Date) { asked.push(types, since); yield* [...events].sort((a, b) => b.created - a.created); } } as any;
-    expect(await missedEvents(db, stripe, handler)).toEqual({ processed: 6, open: [], withoutSale: 2, lostBids: 1 });
-    expect(asked[0]).toEqual(HANDLED_EVENTS);
-    expect((await settled(sold.pi)).status).toBe('refunded');
-    expect((await settled(book.pi)).gross_cents).toBe(1001);
-    expect((await db.sell_now_offers.findUnique({ where: { id: sold.row.id } }))!.status).toBe('paid');
-    expect((await db.sell_now_offers.findUnique({ where: { id: other.row.id } }))!).toMatchObject({ status: 'accepted', stripe_checkout_session_id: null });
-    expect(await db.settlements.count({ where: { stripe_payment_intent_id: known.pi } })).toBe(0); // its event was here already
-    expect(capture).not.toHaveBeenCalled();
-    // A second time there is nothing new, except the bid: nothing is stored about it.
-    expect(await missedEvents(db, stripe, handler)).toEqual({ processed: 0, open: [], withoutSale: 0, lostBids: 1 });
-    // An event that cannot be processed stays visible.
-    events.push(event('charge.refunded', { id: 'ch_x', payment_intent: `pi_${P}_nobody`, refunds: { data: [{ id: `re_${P}_x`, amount: 1, currency: 'eur', status: 'succeeded' }] } }, old));
-    const { processed, open } = await missedEvents(db, stripe, handler);
-    expect([processed, open.length]).toEqual([0, 1]);
-    expect((await db.webhook_events.findUnique({ where: { id: open[0]! } }))!.error).toContain(`pi_${P}_nobody`);
-  });
+    const stripe = {
+      enabled: true, asked,
+      async *events(types: readonly string[], since: Date) { asked.push(types, since); yield* [...events].sort((a, b) => b.created - a.created); },
+      async *transfers() { yield* more.transfers ?? []; },
+      retrievePaymentIntent: async (id: string) => ({ createdAt: new Date(), ...more.intents![id] }),
+      cancelPaymentIntent: jest.fn(async () => undefined), capturePaymentIntent: capture,
+    } as any;
+    return { stripe, run: () => missedEvents(db, stripe, handler, new SettleAuctionService(db, takesNothing(stripe) as any, writer)) };
+  }
+  const page = (session: object) => ({ currency: 'eur', ...session, created: nowSeconds() - 3 * DAY, success_url: `${site}/offers?payment=success` });
+  const offerOf = (id: bigint) => db.sell_now_offers.findUniqueOrThrow({ where: { id } });
 
-  it('after a restore: transfers wait for a person, auctions can get a new end, and numbers are not given twice', async () => {
-    const { pi, session } = await offer();
-    await deliver('checkout.session.completed', session);
-    const { settlement_lines: of } = await settled(pi);
-    const transfer = (k: number, data: object) => db.transfer_outbox.create({ data: { settlement_line_id: of[k % 3]!.id, stripe_account_id: 'acct_x', amount_cents: 1, stripe_idempotency_key: `${P}-${k}`, status: 'pending', ...data } as any });
-    const rows = [await transfer(1, {}), await transfer(2, { attempt: 1 }), await transfer(3, { external_ref: `${P}-ref` }), await transfer(4, { status: 'dispatched', attempt: 2 })];
-    expect(await stopTransfers(db)).toBe(1);
-    expect(await stopTransfers(db)).toBe(0);
-    expect((await db.transfer_outbox.findMany({ where: { id: { in: rows.map(({ id }) => id) } }, orderBy: { id: 'asc' } })).map(({ attempt, status }) => `${attempt} ${status}`)).toEqual(['1 pending', '1 pending', '0 pending', '2 dispatched']);
+  describe('after a restore', () => {
+    const before = process.env.APP_URL;
+    beforeAll(() => { process.env.APP_URL = site; });
+    afterAll(() => { if (before === undefined) delete process.env.APP_URL; else process.env.APP_URL = before; });
 
-    const hour = 3_600_000;
-    const auction = async (k: string, ends: number, status: string) => {
-      const { id } = await db.auction.create({ data: { title: 'x', slug: `${P}-restore-${k}`, status: 'live', starts_at: new Date(Date.now() - 9 * hour), ends_at: new Date(Date.now() + ends * hour) } as any });
-      await db.auctionItem.create({ data: { auction_id: id, art_lot_id: (await lot()).id, lot_number: 1, status } as any });
-      return id;
-    };
-    const [over, runs, closed] = [await auction('over', -1, 'open'), await auction('runs', 5, 'open'), await auction('closed', -1, 'sold')];
-    const mine = async (until?: Date) => (await runningAuctions(db, until)).filter(({ id }) => [over, runs, closed].includes(id));
-    expect(await mine()).toEqual([{ id: over, over: true, lots: 1 }, { id: runs, over: false, lots: 1 }]);
-    const until = new Date(Math.floor(Date.now() / 1000) * 1000 + 2 * hour);
-    expect((await mine(until)).map((one) => one.over)).toEqual([false, false]);
-    const ends = (await db.auction.findMany({ where: { id: { in: [over, runs, closed] } }, orderBy: { id: 'asc' } })).map(({ ends_at }) => ends_at.getTime());
-    expect([ends[0] === until.getTime(), ends[1]! > until.getTime(), ends[2]! < Date.now()]).toEqual([true, true, true]); // nobody gets less time
+    it('processes what Stripe knows and the backup does not', async () => {
+      // The offer was accepted before the backup. The page on which it was paid is newer.
+      const sold = await offer('accepted', { stripe_checkout_session_id: null });
+      const book = await purchase([[artist, 10_000]], 1001, { stripe_checkout_session_id: `cs_${P}_older` });
+      const known = await offer(); const stored = past('checkout.session.completed', page(known.session));
+      await db.webhook_events.create({ data: { stripe_event_id: stored.id, type: stored.type, payload: '{}', status: 'processed' } });
+      // A run before this one has stored the event and then stopped.
+      const halfway = await offer(); const begun = past('checkout.session.completed', page(halfway.session));
+      await db.webhook_events.create({ data: { stripe_event_id: begun.id, type: begun.type, payload: JSON.stringify(begun), status: 'received' } });
+      const events = [
+        past('charge.refunded', { id: `ch_${sold.pi}`, payment_intent: sold.pi, refunded: true, refunds: { data: [{ id: `re_${sold.pi}`, amount: 33333, currency: 'eur', status: 'succeeded' }] } }, -10), // it seems older than its sale
+        past('checkout.session.completed', page(sold.session)), past('payment_intent.succeeded', { id: sold.pi }),
+        past('checkout.session.completed', page(book.session)), stored, begun,
+        past('payment_intent.amount_capturable_updated', { id: `pi_${P}_bid_lost`, metadata: { site } }), past('payment_intent.amount_capturable_updated', { id: `pi_${P}_bid_lost`, metadata: { site } }),
+        past('payment_intent.amount_capturable_updated', { id: `pi_${P}_elsewhere`, metadata: { site: 'https://another.test' } }),
+      ];
+      const { stripe, run } = atStripe(events);
+      expect(await run()).toMatchObject({ processed: 5, open: [], lostBids: 1, found: 0, stopped: 0 });
+      expect(stripe.asked[0]).toEqual(HANDLED_EVENTS);
+      expect((await settled(sold.pi)).status).toBe('refunded');
+      expect((await settled(book.pi)).gross_cents).toBe(1001);
+      expect((await settled(halfway.pi)).status).toBe('completed');
+      expect((await offerOf(sold.row.id)).status).toBe('paid');
+      expect(await db.settlements.count({ where: { stripe_payment_intent_id: known.pi } })).toBe(0); // its event was processed already
+      expect(capture).not.toHaveBeenCalled();
+      // A second time there is nothing new, except the bid: nothing is stored about it.
+      expect(await run()).toMatchObject({ processed: 0, open: [], lostBids: 1 });
+      // An event that cannot be processed stays visible, also the next time.
+      events.push(past('charge.refunded', { id: 'ch_x', payment_intent: `pi_${P}_nobody`, refunds: { data: [{ id: `re_${P}_x`, amount: 1, currency: 'eur', status: 'succeeded' }] } }));
+      for (let time = 0; time < 2; time++) {
+        const { processed, open } = await run();
+        expect([processed, open.length]).toEqual([0, 1]);
+        expect((await db.webhook_events.findUnique({ where: { id: open[0]! } }))!.error).toContain(`pi_${P}_nobody`);
+      }
+    });
 
-    expect(await skipNumbers(db, ['sell_now_offers', 'migrations'])).toBe(1); // `migrations` has small numbers
-    expect((await offer()).row.id - BigInt(session.metadata.sell_now_offer_id)).toBeGreaterThanOrEqual(10_000n);
+    it('takes a work off sale when its sale is lost, and names the payment', async () => {
+      const lost = async (key: string, refunded = false, success = `${site}/offers`) => {
+        const { id } = await lot();
+        const [pi, metadata] = [`pi_${P}_${key}`, { sell_now_offer_id: '999999999999' }];
+        return { id, pi, events: [
+          past('payment_intent.succeeded', { id: pi, metadata: { ...metadata, art_lot_id: String(id) } }),
+          past('checkout.session.completed', { ...page({ id: `cs_${P}_${key}`, payment_intent: pi, payment_status: 'paid', amount_total: 700, metadata }), success_url: success }),
+          ...(refunded ? [past('charge.refunded', { id: `ch_${pi}`, payment_intent: pi, refunded: true, refunds: { data: [] } })] : []),
+        ] };
+      };
+      const [gone, back, elsewhere] = [await lost('gone'), await lost('back', true), await lost('other_site', false, 'https://another.test/offers')];
+      // Here the buyer still waits for an answer. In the lost hours the seller has accepted, and the buyer has paid.
+      const waits = await offer('submitted', { stripe_checkout_session_id: null });
+      // The same number and the same price, but this offer is newer than the page: the page was of a lost one.
+      const newer = await offer('accepted', { stripe_checkout_session_id: null, created_at: new Date() });
+      const { run } = atStripe([...gone.events, ...back.events, ...elsewhere.events, ...[waits, newer].map(({ session }) => past('checkout.session.completed', page(session)))]);
+      const { unknown } = await run();
+      expect(unknown.map(({ payment, lot: number, outcome }) => [payment, number, outcome])).toEqual([
+        [gone.pi, gone.id, 'off sale'], [waits.pi, waits.row.art_lot_id, 'off sale'], [newer.pi, newer.row.art_lot_id, 'off sale'],
+      ]);
+      const status = async (id: bigint) => (await db.art_lots.findUniqueOrThrow({ where: { id } })).status;
+      expect([await status(gone.id), await status(back.id), await status(elsewhere.id)]).toEqual(['approved', 'active', 'active']);
+      expect((await offerOf(newer.row.id))).toMatchObject({ status: 'accepted', stripe_checkout_session_id: null });
+      expect((await run()).unknown.map(({ outcome }) => outcome)).toEqual(['not for sale', 'not for sale', 'not for sale']);
+    });
+
+    it('a page that is paid only after the restore finds its sale', async () => {
+      const old = new Date(Date.now() - 5 * DAY * 1000);
+      const [fits, price, late] = [
+        await offer('accepted', { stripe_checkout_session_id: null, created_at: old }), await offer('accepted', { stripe_checkout_session_id: null, agreed_price_cents: 5n, created_at: old }),
+        await offer('accepted', { stripe_checkout_session_id: null, created_at: new Date() }),
+      ];
+      const book = await purchase([[artist, 10_000]], 1001, { stripe_checkout_session_id: null });
+      for (const { session } of [fits, price, late, book]) await deliver('checkout.session.completed', page(session));
+      expect((await settled(fits.pi)).gross_cents).toBe(33333);
+      expect((await settled(book.pi)).gross_cents).toBe(1001);
+      for (const { pi } of [price, late]) expect(await db.settlements.count({ where: { stripe_payment_intent_id: pi } })).toBe(0);
+      // A debit that is on its way: nobody may open a second page meanwhile.
+      const debit = await offer('accepted', { stripe_checkout_session_id: null });
+      await deliver('checkout.session.completed', page({ ...debit.session, payment_status: 'unpaid' }));
+      expect(await offerOf(debit.row.id)).toMatchObject({ status: 'accepted', stripe_checkout_session_id: debit.session.id });
+    });
+
+    it('a transfer that was sent already is found and not sent again', async () => {
+      const { pi, session } = await offer();
+      await deliver('checkout.session.completed', session);
+      const { settlement_lines: of } = await settled(pi);
+      await db.transfer_outbox.deleteMany({ where: { settlement_line_id: { in: of.map(({ id }) => id) } } });
+      const row = (k: number, data: object = {}) => db.transfer_outbox.create({ data: { settlement_line_id: of[k % 3]!.id, stripe_account_id: `acct_${P}`, amount_cents: 1000 + k, stripe_idempotency_key: `${P}-${k}`, status: 'pending', ...data } as any });
+      const [own, similar, free, tried] = [await row(0), await row(1), await row(2), await row(3, { attempt: 2 })];
+      const sent = (amountCents: number, outboxId: string, externalRef: string | null) => ({ id: `tr_${amountCents}`, amountCents, currency: 'EUR', destination: `acct_${P}`, outboxId, externalRef });
+      const transfers = [sent(1000, String(own.id), `to-${own.id}-1`), sent(1001, '999999999999', 'to-999999999999-1'), sent(1003, '999999999998', 'to-999999999998-1')];
+      const now = new Date(Math.floor(Date.now() / 1000) * 1000);
+      expect(await findTransfers(db, transfers, now)).toEqual({ found: 1, stopped: 1 });
+      expect(await findTransfers(db, transfers, now)).toEqual({ found: 0, stopped: 0 });
+      const rows = await db.transfer_outbox.findMany({ where: { id: { in: [own, similar, free, tried].map(({ id }) => id) } }, orderBy: { id: 'asc' } });
+      expect(rows.map(({ status, attempt, external_ref, next_attempt_at }) => [status, attempt, external_ref, next_attempt_at])).toEqual([
+        ['pending', 1, `to-${own.id}-1`, now], ['failed', 1, null, null], ['pending', 0, null, null], ['pending', 2, null, null],
+      ]);
+      expect(rows[1]!.last_error).toContain('tr_1001');
+      // The refund came after the transfer, so the share has to be taken back and is not only canceled.
+      await atStripe([past('charge.refunded', { id: `ch_${pi}`, payment_intent: pi, refunded: true, refunds: { data: [{ id: `re_${pi}`, amount: 33333, currency: 'eur', status: 'succeeded' }] } })], { transfers }).run();
+      expect((await settled(pi)).settlement_lines.map(({ status }) => status)).toEqual(['reversal_pending', 'reversal_pending', 'canceled']);
+    });
+
+    /** An auction with one lot and the bids on it, the highest first. */
+    async function auction(key: string, ends: number, status: string, item: string, bids: object[] = []) {
+      const { id } = await db.auction.create({ data: { title: 'x', slug: `${P}-restore-${key}`, status, starts_at: new Date(Date.now() - 9 * 3_600_000), ends_at: new Date(Date.now() + ends * 3_600_000) } as any });
+      const made = await db.auctionItem.create({ data: { auction_id: id, art_lot_id: (await lot()).id, lot_number: 1, status: item } as any });
+      const given = [];
+      for (const bid of bids) given.push(await db.bid.create({ data: { auction_item_id: made.id, user_id: buyer, ...bid } as any }));
+      if (item === 'sold') await db.auctionItem.update({ where: { id: made.id }, data: { winning_bid_id: given[0]!.id, winner_user_id: buyer, fulfillment_status: 'awaiting_payment' } });
+      return { id, item: made.id, lot: made.art_lot_id, bids: given };
+    }
+
+    it('a winner who has reserved the money again is not asked once more, and money that was taken is written down', async () => {
+      const expired = { amount_cents: 15_000n, status: 'won', payment_status: 'authorization_expired' };
+      const [taken, waits] = [await auction('taken', -5, 'closed', 'sold', [{ ...expired, stripe_payment_intent_id: `pi_${P}_old1` }]), await auction('waits', -5, 'closed', 'sold', [{ ...expired, stripe_payment_intent_id: `pi_${P}_old2` }])];
+      const renewed = ({ id, item, bids: [bid] }: typeof taken, pi: string) => ({ id: pi, amount: 15_000, amount_received: 15_000, currency: 'eur', metadata: { bid_id: String(bid!.id), auction_item_id: String(item), auction_id: String(id), re_authorization: 'true', site } });
+      const [first, second] = [renewed(taken, `pi_${P}_new1`), renewed(waits, `pi_${P}_new2`)];
+      capture.mockResolvedValue({ amount_received: 15_000 });
+      const { run } = atStripe([past('payment_intent.amount_capturable_updated', first), past('payment_intent.succeeded', first, 5), past('payment_intent.amount_capturable_updated', second)], {
+        intents: { [first.id]: { status: 'succeeded', amountCents: 15_000 }, [second.id]: { status: 'requires_capture', amountCents: 15_000 } },
+      });
+      for (let time = 0; time < 2; time++) expect(await run()).toMatchObject({ open: [], unknown: [], lostBids: 0 });
+      expect((await settled(first.id)).gross_cents).toBe(15_000);
+      const bid = (of: typeof taken) => db.bid.findUniqueOrThrow({ where: { id: of.bids[0]!.id } });
+      expect(await bid(taken)).toMatchObject({ stripe_payment_intent_id: first.id, payment_status: 'captured' });
+      expect(await bid(waits)).toMatchObject({ stripe_payment_intent_id: second.id, payment_status: 'authorized' });
+      expect(capture.mock.calls).toEqual([[first.id, 15_000]]); // only what Stripe had taken before
+    });
+
+    it('a lot that somebody has paid for goes to nobody else, and its auction gets no new end', async () => {
+      const bid = (pi: string, amount: bigint) => ({ amount_cents: amount, status: 'accepted', stripe_payment_intent_id: `pi_${P}_${pi}` });
+      const [leads, lost, over, runs, closed] = [
+        await auction('leads', -1, 'live', 'open', [bid('leads', 900n)]), await auction('lost', -1, 'live', 'open', [bid('loser', 500n)]),
+        await auction('over', -1, 'live', 'open'), await auction('runs', 5, 'live', 'open'), await auction('closed', -1, 'closed', 'passed'),
+      ];
+      const payment = (pi: string, of: typeof leads) => past('payment_intent.succeeded', { id: `pi_${P}_${pi}`, amount: 900, amount_received: 900, currency: 'eur', metadata: { auction_item_id: String(of.item), auction_id: String(of.id), site } });
+      const { stripe, run } = atStripe([payment('leads', leads), payment('winner', lost)]);
+      const { unknown, ended } = await run();
+      expect(unknown.map(({ payment: pi, lot: number, outcome }) => [pi, number, outcome])).toEqual([[`pi_${P}_leads`, leads.lot, 'leads'], [`pi_${P}_winner`, lost.lot, 'off sale']]);
+      expect([...ended]).toEqual([leads.id, lost.id]);
+      expect(await db.auctionItem.findUnique({ where: { id: lost.item } })).toMatchObject({ status: 'canceled' });
+      expect(await db.bid.findUnique({ where: { id: lost.bids[0]!.id } })).toMatchObject({ status: 'outbid' });
+      expect(stripe.cancelPaymentIntent.mock.calls).toEqual([[`pi_${P}_loser`]]);
+
+      const all = [leads, lost, over, runs, closed].map(({ id }) => id);
+      const mine = async (until?: Date) => (await runningAuctions(db, until, ended)).filter(({ id }) => all.includes(id));
+      expect(await mine()).toEqual([{ id: leads.id, over: true, lots: 1 }, { id: over.id, over: true, lots: 1 }, { id: runs.id, over: false, lots: 1 }]);
+      const until = new Date(Math.floor(Date.now() / 1000) * 1000 + 2 * 3_600_000);
+      expect((await mine(until)).map((one) => one.over)).toEqual([true, false, false]);
+      const ends = (await db.auction.findMany({ where: { id: { in: [over.id, runs.id, closed.id] } }, orderBy: { id: 'asc' } })).map(({ ends_at }) => ends_at.getTime());
+      expect([ends[0] === until.getTime(), ends[1]! > until.getTime(), ends[2]! < Date.now()]).toEqual([true, true, true]); // nobody gets less time
+    });
+
+    it('numbers are not given twice, also after a second restore', async () => {
+      const first = (await offer()).row.id;
+      for (const more of [10_000n, 20_000n]) {
+        expect(await skipNumbers(db, ['sell_now_offers', 'migrations'])).toBe(1); // `migrations` has small numbers
+        if (more === 20_000n) expect((await offer()).row.id).toBeGreaterThan(first + more);
+      }
+    });
   });
 
   it('after a restore: the moment has to be one, and every event of the handler is asked for', () => {

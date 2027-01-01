@@ -81,14 +81,17 @@ services:
       - |
         export JWT_SECRET="$$(cat /secrets/jwt)"
         export STRIPE_WEBHOOK_SECRET="$${STRIPE_WEBHOOK_SECRET:-$$(cat /secrets/webhook)}"
+        # A note of deploy/nestjs/backup.sh. It outlives every new start.
+        case "$$(cat /secrets/state 2> /dev/null)" in
+          restoring) echo 'A restore from a backup did not end, so the data is not complete. Restore it again.' >&2; exit 1 ;;
+          restored | caught-up) export SCHEDULER_ENABLED=false ;;
+        esac
         exec node dist/main.js
     environment:
       <<: [*database, *storage]
       APP_URL: http://localhost:8080
       AWS_URL: http://localhost:9000/arteuction
       TRUST_PROXY: uniquelocal
-      # `false` only after a restore. See deploy/nestjs/backup.sh.
-      SCHEDULER_ENABLED: ${BACKGROUND_JOBS:-true}
       # Without a key of your own everything works except payments. The names are not those of Laravel, because
       # Docker reads the .env of Laravel in this directory too, and its keys must never be used here.
       STRIPE_SECRET_KEY: ${TEST_STRIPE_SECRET_KEY:-sk_test_not_set}
@@ -154,7 +157,7 @@ services:
     image: mariadb:11
     profiles: [backup]
     entrypoint: [bash, -euc]
-    volumes: [files:/data]
+    volumes: [files:/data, secrets:/secrets]
 
   # Passes the events of Stripe on: docker compose -f docker-compose.nestjs.yml --profile stripe up -d
   stripe:

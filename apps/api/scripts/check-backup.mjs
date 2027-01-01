@@ -1,5 +1,6 @@
 /**
- * Loses a whole installation and gets it back from a backup. Then it stops the database for a while.
+ * Loses a whole installation and gets it back from a backup, puts a backup in place of an installation that is in use, and
+ * ends a restore that was interrupted. Then it stops the database for a while.
  * It DELETES the installation of docker-compose.nestjs.yml on this computer, so it starts only with --delete-everything.
  *
  *   docker compose -f docker-compose.nestjs.yml up -d --build --wait website
@@ -21,13 +22,11 @@ const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 const SITE = 'http://localhost:8080';
 const STORAGE = 'http://localhost:9000/arteuction';
 const folder = mkdtempSync(join(tmpdir(), 'arteuction-backup-'));
-const person = { email: `backup-${randomUUID().slice(0, 8)}@example.com`, password: randomUUID() };
 
 const failures = [];
 const check = (ok, label, detail = '') => { if (!ok) failures.push(label); console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${ok || !detail ? '' : `: ${detail}`}`); };
-const compose = (...args) => execFileSync('docker', ['compose', '-f', 'docker-compose.nestjs.yml', ...args], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
+const compose = (...args) => execFileSync('docker', ['compose', '-f', 'docker-compose.nestjs.yml', ...args], { cwd: ROOT, encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 const backup = (...args) => spawnSync('bash', ['deploy/nestjs/backup.sh', ...args], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const shell = (command) => execFileSync('bash', ['-euo', 'pipefail', '-c', command], { cwd: folder, encoding: 'utf8', maxBuffer: 1e9 }).trim();
 const post = (path, body) => fetch(`${SITE}/api/v1/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
 /** The status of a page, and 0 when nobody answers in 20 seconds. */
 const status = (path) => fetch(`${SITE}/api/v1/${path}`, { signal: AbortSignal.timeout(20_000) }).then((answer) => answer.status, () => 0);
@@ -36,41 +35,68 @@ const until = async (wanted, path, seconds) => {
   return false;
 };
 
+/** What is there, read without backup.sh: a sum of every table and of every file. */
+const inside = (command) => compose('run', '--rm', '--no-deps', '-T', 'backup', command);
+const database = (query) => compose('exec', '-T', 'mariadb', 'sh', '-c', 'exec mariadb -N -u"$MARIADB_USER" -p"$MARIADB_PASSWORD" "$MARIADB_DATABASE" -e "$1"', 'sh', query);
+const facts = () => {
+  const tables = database("SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name").split(/\s+/);
+  return { tables: database(`CHECKSUM TABLE ${tables.map((name) => `\`${name}\``).join(', ')}`), people: Number(database('SELECT COUNT(*) FROM users')), files: inside('cd /data && find . -type f -print0 | sort -z | xargs -0 sha256sum') };
+};
+const jobsWait = () => compose('exec', '-T', 'api', 'sh', '-c', "tr '\\0' '\\n' < /proc/1/environ").split('\n').includes('SCHEDULER_ENABLED=false');
+const signsIn = async (who) => (await post('auth/login', { email: who.email, password: who.password })).status === 200;
+const register = async (who) => (await post('auth/register', { name: 'Защита', ...who })).status === 201;
+const someone = () => ({ email: `backup-${randomUUID().slice(0, 8)}@example.com`, password: randomUUID() });
+const [person, late] = [someone(), someone()];
+const one = join(folder, 'one');
+
 try {
-  check((await post('auth/register', { name: 'Защита', ...person })).status === 201, 'somebody registers');
-  const saved = backup('save', join(folder, 'one'));
+  check(await register(person), 'somebody registers');
+  compose('stop', 'website', 'api'); // nobody writes meanwhile
+  const before = facts();
+  check(before.people > 1 && before.files.includes('.webp'), 'there are people and pictures', `${before.people} people`);
+  const saved = backup('save', one);
   check(saved.status === 0, 'a backup', saved.stderr);
-  const refused = backup('restore', join(folder, 'one'));
-  check(refused.status === 1 && refused.stderr.includes('people'), 'it does not replace an installation with people in it', refused.stderr);
-  check((await post('auth/login', person)).status === 200, 'and nothing has changed');
+  compose('up', '-d', '--wait', 'website');
+  const refused = backup('restore', one);
+  check(refused.status === 1 && refused.stderr.includes(`${before.people} people`), 'it does not replace an installation with people in it', refused.stderr);
+  check(await signsIn(person), 'and nothing has changed');
 
   compose('down', '--volumes');
-  const restored = backup('restore', join(folder, 'one'));
+  const restored = backup('restore', one);
   check(restored.status === 0, 'the backup in an empty installation', restored.stderr.slice(-2000));
   console.log(restored.stdout.trim().replace(/^/gm, '     | '));
-
-  const again = backup('save', join(folder, 'two'));
-  check(again.status === 0, 'a backup of what came back', again.stderr);
-  // The numbers for new rows are higher on purpose.
-  const rows = (name) => shell(`gzip -dc ${name}/database.sql.gz | sed 's/ AUTO_INCREMENT=[0-9]*//' > ${name}.sql; wc -l < ${name}.sql`);
-  rows('one'); rows('two');
-  const difference = spawnSync('diff', ['one.sql', 'two.sql'], { cwd: folder, encoding: 'utf8' });
-  check(difference.status === 0, 'every table and every row is the same', difference.stdout.slice(0, 1500));
-  const list = (name) => shell(`mkdir ${name}.files && tar -C ${name}.files -xf ${name}/files.tar && cd ${name}.files && find . -type f -print0 | sort -z | xargs -0 sha256sum`);
-  const files = list('one');
-  check(files.includes('.webp') && files === list('two'), 'every file is the same', files.slice(0, 500));
-  const picture = /\.\/arteuction\/(\S+\.webp)/.exec(files)?.[1];
+  const after = facts();
+  check(after.tables === before.tables, 'every table and every row is the same', after.tables.split('\n').filter((line) => !before.tables.includes(line)).join(', '));
+  check(after.files === before.files, 'every file is the same');
+  const picture = /\.\/arteuction\/(\S+\.webp)/.exec(after.files)?.[1];
   const shown = await fetch(`${STORAGE}/${picture}`);
   check(shown.ok && shown.headers.get('content-type') === 'image/webp', 'a visitor sees the pictures', `${shown.status} ${shown.headers.get('content-type')} ${picture}`);
-  check((await post('auth/login', person)).status === 200, 'the same person signs in');
+  check(await signsIn(person), 'the same person signs in');
 
-  check(compose('exec', '-T', 'api', 'printenv', 'SCHEDULER_ENABLED') === 'false', 'the background jobs wait');
+  check(jobsWait(), 'the background jobs wait');
   compose('up', '-d', '--wait', 'website');
-  check(compose('exec', '-T', 'api', 'printenv', 'SCHEDULER_ENABLED') === 'true', 'and somebody can start them');
+  compose('restart', 'api');
+  check(await until(200, 'health', 90) && jobsWait(), 'also after a new start');
+  const started = backup('start-jobs');
+  check(started.status === 0 && !jobsWait(), 'and somebody can start them', started.stderr);
+
+  check(await until(200, 'health', 90) && await register(late), 'somebody registers after the backup');
+  const replaced = backup('restore', one, '--replace');
+  check(replaced.status === 0, 'the backup in place of an installation that is in use', replaced.stderr.slice(-2000));
+  check(await signsIn(person) && !(await signsIn(late)), 'the people are those of the backup');
+
+  // As if the computer had stopped in the middle of a restore.
+  inside('echo restoring > /secrets/state');
+  compose('restart', 'api');
+  check(!(await until(200, 'health', 15)), 'the API does not start with half of the data');
+  check(backup('save', join(folder, 'half')).status === 1 && backup('start-jobs').status === 1, 'nobody can save it or go on with it');
+  const repeated = backup('restore', one);
+  check(repeated.status === 0 && await signsIn(person), 'the same restore once more puts it right', repeated.stderr.slice(-2000));
+  check(backup('start-jobs').status === 0 && await until(200, 'health', 90), 'and everything runs again');
 
   // The database goes away, for an update for example. The API has to say so, stay, and go on.
   const container = () => compose('ps', '-q', 'api');
-  const before = container();
+  const running = container();
   compose('stop', 'mariadb');
   check(await until(503, 'health', 40), 'without its database the API says that it is not well');
   const page = await status('artworks');
@@ -78,8 +104,8 @@ try {
   compose('start', 'mariadb');
   check(await until(200, 'health', 90), 'it goes on by itself when the database is back');
   check(await status('artworks') === 200, 'and the pages too');
-  const restarts = execFileSync('docker', ['inspect', '-f', '{{.RestartCount}}', before], { encoding: 'utf8' }).trim();
-  check(container() === before && restarts === '0', 'without a new start', restarts);
+  const restarts = execFileSync('docker', ['inspect', '-f', '{{.RestartCount}}', running], { encoding: 'utf8' }).trim();
+  check(container() === running && restarts === '0', 'without a new start', restarts);
 } finally {
   rmSync(folder, { recursive: true, force: true });
 }

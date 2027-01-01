@@ -429,6 +429,31 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     expect((await sale.lineNow()).status).toBe('reversed');
   });
 
+  it('a reversal from before a restore is found again, but never one of another order', async () => {
+    const [sale, another] = [await settledSale(), await settledSale()];
+    const orders = [];
+    for (const { due, refund, pi } of [sale, another]) {
+      await due();
+      stripe.createTransfer.mockResolvedValueOnce({ transfer_id: `tr_${pi}` });
+      await scheduler.dispatchTransferOutbox();
+      await refund();
+      orders.push(await db.transfer_reversal_orders.findFirstOrThrow({ where: { stripe_transfer_id: `tr_${pi}` } }));
+    }
+    const [{ id, amount_cents: amount }, other] = orders as [(typeof orders)[0], (typeof orders)[0]];
+    await db.transfer_reversal_orders.update({ where: { id: other.id }, data: { status: 'reversed', stripe_reversal_id: `trr_${sale.pi}_taken` } });
+    const made = (reversal: string, mark: bigint | string | null, cents = amount) => ({ reversal_id: `trr_${sale.pi}_${reversal}`, amount_cents: cents, order_id: mark === null ? null : String(mark) });
+    const attempt = async (...reversals: object[]) => {
+      stripe.createTransferReversal.mockRejectedValue(new Error('no answer')); // so the order waits when nothing is found
+      stripe.listReversals.mockResolvedValue(reversals);
+      await db.transfer_reversal_orders.update({ where: { id }, data: { attempt: 1, next_attempt_at: null } });
+      await scheduler.dispatchTransferReversals();
+      const { status, stripe_reversal_id } = await db.transfer_reversal_orders.findUniqueOrThrow({ where: { id } });
+      return [status, stripe_reversal_id];
+    };
+    expect(await attempt(made('taken', '999999999999'), made('of_other', other.id), made('less', '999999999999', amount - 1))).toEqual(['pending', null]);
+    expect(await attempt(made('of_other', other.id), made('lost', '999999999999'))).toEqual(['reversed', `trr_${sale.pi}_lost`]);
+  });
+
   it('a full refund during a failed transfer ends it: nothing was sent, nothing is taken back', async () => {
     const sale = await settledSale();
     await sale.due();
