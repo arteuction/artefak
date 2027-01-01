@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { Venue, VenueArtwork } from '@/lib/api';
 import { EmptyState, Spinner } from '@/components/ui';
+import { WEEK } from '@/lib/week';
 
 type VenueWithArtworks = Venue & { artworks?: VenueArtwork[] };
 
@@ -34,6 +35,7 @@ export default function VenueDetailPage() {
     }
 
     const artworks = venue.artworks ?? [];
+    const hours = Object.entries(venue.opening_hours ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== '');
 
     return (
         <div className="max-w-3xl">
@@ -73,6 +75,15 @@ export default function VenueDetailPage() {
                 <p className="text-sm text-[var(--color-text-muted)] leading-relaxed mb-6">
                     {venue.description}
                 </p>
+            )}
+
+            {hours.length > 0 && (
+                <section aria-label="Opening hours" className="mb-6 text-sm">
+                    <h2 className="mb-2 font-medium">Opening hours</h2>
+                    <dl className="grid w-fit grid-cols-[auto_auto] gap-x-6 gap-y-1 text-[var(--color-text-muted)]">
+                        {hours.map(([name, open]) => <div key={name} className="contents"><dt>{WEEK[name] ?? name}</dt><dd>{open}</dd></div>)}
+                    </dl>
+                </section>
             )}
 
             {venue.website_url && (

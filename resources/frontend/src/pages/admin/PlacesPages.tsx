@@ -13,6 +13,7 @@ import { errorMessage } from '@/lib/errors';
 import { day, words } from '@/lib/format';
 import { saveFile } from '@/lib/save-file';
 import { useDocTitle } from '@/lib/useDocTitle';
+import { WEEK } from '@/lib/week';
 
 type Named = { id: number; name: string };
 type Values = Record<string, unknown>;
@@ -21,6 +22,14 @@ const MUTED = 'text-sm text-[var(--color-text-muted)]';
 const GALLERY_TYPES = ['private', 'public', 'institutional', 'online'] as const;
 const VENUE_TYPES = ['private', 'state', 'commercial', 'metro'] as const;
 const ROLES = ['owner', 'finance', 'curator', 'sales'] as const;
+
+const DAYS = Object.keys(WEEK);
+/** The form has a field for each day, the server wants all days together. */
+function withHours(values: Values, before: Values = {}): Values {
+    const days = Object.entries(values).filter(([name]) => name in WEEK);
+    const rest = Object.fromEntries(Object.entries(values).filter(([name]) => !(name in WEEK)));
+    return days.length === 0 ? rest : { ...rest, opening_hours: Object.fromEntries(DAYS.map((name) => [name, name in values ? values[name] : before[name] ?? null])) };
+}
 
 const VENUE: RecordField = { name: 'venue_id', label: 'Venue', kind: 'pick', from: '/admin/venues' };
 const GALLERY_FIELDS: RecordField[] = [
@@ -32,6 +41,7 @@ const VENUE_FIELDS: RecordField[] = [
     { name: 'name', label: 'Name', required: true, max: 200 }, { name: 'type', label: 'Kind', kind: 'choice', values: VENUE_TYPES }, { name: 'geo_locality_id', label: 'Town or village', kind: 'pick', from: '/admin/localities', required: true },
     { name: 'address', label: 'Address', max: 255 }, { name: 'latitude', label: 'Latitude, for the map', kind: 'number', min: -90, max: 90 }, { name: 'longitude', label: 'Longitude, for the map', kind: 'number', min: -180, max: 180 },
     { name: 'phone', label: 'Phone', max: 30 }, { name: 'email', label: 'E-mail', kind: 'email', max: 120 }, { name: 'website', label: 'Website', kind: 'url', max: 255 }, { name: 'description', label: 'Description', kind: 'area', max: 5000 },
+    ...DAYS.map((name): RecordField => ({ name, label: `Open on ${WEEK[name]}, for example 10:00-18:00`, max: 60 })),
 ];
 const SHOW_FIELDS: RecordField[] = [
     { name: 'title', label: 'Title', required: true, max: 200 }, { name: 'starts_at', label: 'First day', kind: 'day', required: true }, { name: 'ends_at', label: 'Last day', kind: 'day', required: true },
@@ -45,19 +55,19 @@ const ROUTE_FIELDS: RecordField[] = [
 /** Some answers have the record in `data`, others are the record. */
 const idOf = (answer: unknown) => { const { data } = answer as { data: { id?: number; data?: { id: number } } }; return data.id ?? data.data?.id; };
 
-function NewRecord({ title, list, url, fields }: { title: string; list: string; url: string; fields: RecordField[] }) {
+function NewRecord({ title, list, url, fields, shape = (values) => values }: { title: string; list: string; url: string; fields: RecordField[]; shape?: (values: Values) => Values }) {
     useDocTitle(title);
     const navigate = useNavigate();
     return (
         <div>
             <Link to={list} className={MUTED}>← Back to the list</Link>
             <h1 className="mb-6 mt-2 text-3xl font-semibold">{title}</h1>
-            <RecordForm name={title} fields={fields} send={(values) => api.post(url, values)} onSaved={(answer) => navigate(`${list}/${idOf(answer)}`, { replace: true })} />
+            <RecordForm name={title} fields={fields} send={(values) => api.post(url, shape(values))} onSaved={(answer) => navigate(`${list}/${idOf(answer)}`, { replace: true })} />
         </div>
     );
 }
 export const NewGalleryPage = () => <NewRecord title="New gallery" list="/admin/galleries" url="/galleries" fields={GALLERY_FIELDS} />;
-export const NewVenuePage = () => <NewRecord title="New venue" list="/admin/venues" url="/venues" fields={VENUE_FIELDS} />;
+export const NewVenuePage = () => <NewRecord title="New venue" list="/admin/venues" url="/venues" fields={VENUE_FIELDS} shape={withHours} />;
 export const NewExhibitionPage = () => <NewRecord title="New exhibition" list="/admin/exhibitions" url="/exhibitions" fields={[{ ...VENUE, required: true }, ...SHOW_FIELDS]} />;
 export const NewRoutePage = () => <NewRecord title="New city route" list="/admin/routes" url="/admin/artmetro/routes" fields={ROUTE_FIELDS} />;
 
@@ -141,7 +151,7 @@ export function GalleryPage() {
     );
 }
 
-type Venue = Values & Named & { slug: string; type: string; is_active: boolean; address: string | null; locality: Named };
+type Venue = Values & Named & { slug: string; type: string; is_active: boolean; address: string | null; locality: Named; opening_hours: Values | null };
 export function VenuesPage() {
     return (
         <AdminList<Venue> title="Venues" url="/admin/venues" search="Name or town" beside={add('/admin/venues/new', 'New venue')} filters={[{ param: 'type', label: 'Kind', values: [...VENUE_TYPES] }]}
@@ -160,7 +170,7 @@ export function VenuePage() {
             actions={venue && (venue.is_active
                 ? <Action label="Close" about={venue.name} question="It disappears from the map." run={() => change({ is_active: false })} />
                 : <Action label="Open" about={venue.name} run={() => change({ is_active: true })} />)}
-            form={(done) => venue && <RecordForm name="Change the venue" fields={VENUE_FIELDS} before={venue} picked={{ geo_locality_id: venue.locality }} send={change} onSaved={done} />} />
+            form={(done) => venue && <RecordForm name="Change the venue" fields={VENUE_FIELDS} before={{ ...venue, ...Object.fromEntries(DAYS.map((name) => [name, venue.opening_hours?.[name] ?? null])) }} picked={{ geo_locality_id: venue.locality }} send={(values) => change(withHours(values, venue.opening_hours ?? {}))} onSaved={done} />} />
     );
 }
 

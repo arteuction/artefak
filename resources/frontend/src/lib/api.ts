@@ -130,6 +130,8 @@ export type Venue = {
     lng: number | null;
     website_url: string | null;
     status: 'active' | 'inactive';
+    /** For each day, such as { Mon: '10:00-18:00' }. Only the page of one venue has them. */
+    opening_hours?: Record<string, unknown> | null;
 };
 
 export type VenueArtwork = {
@@ -217,6 +219,8 @@ export type LotForSale = {
     waiting_bid: { reserve_id: number; amount_cents: number; counter_offer_cents: number | null } | null;
     /** Of a sold lot: the whole payment was given back. */
     refunded: boolean;
+    /** Of a sold lot: the price, and how far the sale is. */
+    sale: { price_cents: number | null; progress: 'unpaid' | 'paid' | 'shipped' | 'delivered' | 'disputed' | null } | null;
     /** After such a refund: the work is still with this person, and has no later lot. */
     can_sell_again: boolean;
 };

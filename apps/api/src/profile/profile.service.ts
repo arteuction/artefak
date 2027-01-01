@@ -7,6 +7,7 @@ import { collectionsPage } from '../collection/collection.service';
 import { ARTWORK_FIELDS, artworkView, imageCopies } from '../artwork/artwork-view';
 import { refundedLots } from '../art-lot/lot-rules';
 import { PrismaService } from '../prisma.service';
+import { salesOfLots } from './sale-of-lot';
 import { watch, watchedClass, watchlistPage } from './watchlist';
 
 /** What an artist says about themselves. Fields that are not sent stay as they are. */
@@ -185,12 +186,14 @@ export class ProfileService {
         _count: { select: { sell_now_offers: { where: { status: 'submitted' } } } },
       },
     }, query);
-    const refunded = await refundedLots(this.prisma, data.filter(({ status }) => status === 'sold').map(({ id }) => id));
+    const soldIds = data.filter(({ status }) => status === 'sold').map(({ id }) => id);
+    const [refunded, sales] = await Promise.all([refundedLots(this.prisma, soldIds), salesOfLots(this.prisma, soldIds)]);
     return {
       data: data.map(({ artworks: { art_lots: [newest], ...artworks }, auction_items: [item], consignments: consignment, ownership_transfers: handedOver, _count, ...lot }) => ({
         ...lot, artwork: { ...artworks, image_derivatives: imageCopies(artworks.image_derivatives) }, open_offers: lot.status === 'active' ? _count.sell_now_offers : 0,
         auction: item ? { ...item.auction, item_status: item.status } : null,
         refunded: refunded.has(lot.id),
+        sale: sales.get(lot.id) ?? null,
         // The work is still with its owner, and this person is the owner.
         can_sell_again: refunded.has(lot.id) && newest.id === lot.id && handedOver.length === 0 && (!consignment || consignment.owner_id === BigInt(userId)),
         // A highest bid below the reserve, about which the seller has not decided yet. After a counter-offer they can only decline.

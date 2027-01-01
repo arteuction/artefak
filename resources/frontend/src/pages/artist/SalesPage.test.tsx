@@ -12,7 +12,7 @@ vi.mock('@/lib/api', async (importOriginal) => ({ ...await importOriginal<typeof
 
 const LOT: LotForSale = {
     id: 7, sale_mode: 'auction', status: 'draft', currency: 'EUR', starting_bid_cents: 10_000, reserve_price_cents: 25_050, buy_now_price_cents: null, created_at: '2026-12-30T10:00:00Z',
-    artwork: { id: 3, title: 'Forest', slug: 'forest', image_derivatives: null }, open_offers: 0, auction: null, waiting_bid: null, refunded: false, can_sell_again: false,
+    artwork: { id: 3, title: 'Forest', slug: 'forest', image_derivatives: null }, open_offers: 0, auction: null, waiting_bid: null, refunded: false, sale: null, can_sell_again: false,
 };
 const AUCTION = { id: 4, title: 'Winter', status: 'live', starts_at: '2027-01-05T10:00:00Z', ends_at: '2027-01-09T10:00:00Z' };
 const Address = () => <output data-testid="address">{useLocation().pathname}</output>;
@@ -54,6 +54,14 @@ describe('my sales', () => {
         show();
         expect(await screen.findAllByText('The payment was given back to the buyer.')).toHaveLength(2);
         expect(screen.getAllByRole('link', { name: 'Sell it again' }).map((link) => link.getAttribute('href'))).toEqual(['/dashboard/artworks/forest/sell']);
+    });
+
+    it('tells for what a work was sold, and whether the buyer has paid', async () => {
+        const sold = (id: number, price_cents: number | null, progress: NonNullable<LotForSale['sale']>['progress']): LotForSale => ({ ...LOT, id, status: 'sold', sale: { price_cents, progress } });
+        lots = [sold(1, 40000, 'unpaid'), sold(2, 40000, 'paid'), sold(3, 40000, 'shipped'), sold(4, 40000, 'delivered'), sold(5, null, null), sold(6, 40000, 'disputed')];
+        show();
+        expect(await screen.findByText('Sold for €400.00. The buyer has not paid yet.')).toBeInTheDocument();
+        for (const text of ['Sold for €400.00. The buyer has paid.', 'Sold for €400.00. The work is on its way to the buyer.', 'Sold for €400.00. The buyer has the work.', 'Sold.', 'Sold for €400.00. There is a problem with the payment.']) expect(screen.getByText(text)).toBeInTheDocument();
     });
 
     it('submits a draft only after a question, and shows what happens next', async () => {

@@ -117,11 +117,18 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
       await expect(lots.createArtLot(admin, { artwork_id, sale_mode: 'auction' })).rejects.toThrow('the buyer does not have it yet');
       // The whole payment was given back, so the owner still has it.
       const payment = `pi_${P}_back`;
-      await db.sell_now_offers.create({ data: { art_lot_id: last.id, buyer_id: BigInt(other.id), offered_price_cents: 500n, status: 'paid', stripe_payment_intent_id: payment } });
+      await db.sell_now_offers.create({ data: { art_lot_id: last.id, buyer_id: BigInt(other.id), offered_price_cents: 500n, agreed_price_cents: 400n, status: 'paid', stripe_payment_intent_id: payment } });
       const settlement = await db.settlements.create({ data: { stripe_payment_intent_id: payment, stripe_event_id: 'e', gross_cents: 500, profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000, artist_cents: 0, fund_cents: 0, ops_cents: 0, status: 'partially_refunded' } });
       await expect(sell()).rejects.toThrow('the buyer does not have it yet');
       const mineAgain = async () => (await new ProfileService(db).getMyLots(owner.id)).data.find((lot) => lot.id === last.id)!;
-      expect(await mineAgain()).toMatchObject({ refunded: false, can_sell_again: false });
+      expect(await mineAgain()).toMatchObject({ refunded: false, can_sell_again: false, sale: { price_cents: 400n, progress: 'paid' } });
+      // An offer that was accepted later and never paid changes nothing. A dispute at the bank does.
+      const late = await db.sell_now_offers.create({ data: { art_lot_id: last.id, buyer_id: BigInt(other.id), offered_price_cents: 300n, agreed_price_cents: 300n, status: 'accepted' } });
+      expect((await mineAgain()).sale).toEqual({ price_cents: 400n, progress: 'paid' });
+      await db.sell_now_offers.delete({ where: { id: late.id } });
+      const dispute = await db.payment_disputes.create({ data: { stripe_dispute_id: `du_${payment}`, stripe_payment_intent_id: payment, amount_cents: 400n, currency: 'EUR', status: 'lost' } });
+      expect((await mineAgain()).sale).toEqual({ price_cents: 400n, progress: 'disputed' });
+      await db.payment_disputes.delete({ where: { id: dispute.id } });
       await db.settlements.update({ where: { id: settlement.id }, data: { status: 'refunded' } });
       expect(await mineAgain()).toMatchObject({ refunded: true, can_sell_again: true });
       await becomes('archived', { id: (await sell()).id });

@@ -17,7 +17,13 @@ const BUTTON = 'inline-flex items-center rounded-[var(--radius-sm)] bg-[var(--co
 const LINK = 'underline underline-offset-2';
 
 /** The auction in which the lot is or was sold, not one that ended without a sale. */
-const auctionOf = (lot: LotForSale) => (lot.auction && (lot.waiting_bid || ['pending', 'open', 'sold'].includes(lot.auction.item_status)) ? lot.auction : null);
+const auctionOf = (lot: LotForSale) => (lot.auction && (lot.waiting_bid || (lot.status === 'sold' ? ['sold'] : ['pending', 'open', 'sold']).includes(lot.auction.item_status)) ? lot.auction : null);
+
+const PROGRESS = {
+    unpaid: 'The buyer has not paid yet.', paid: 'The buyer has paid.', shipped: 'The work is on its way to the buyer.', delivered: 'The buyer has the work.',
+    disputed: 'There is a problem with the payment.',
+} as const;
+const sold = ({ sale, currency }: LotForSale) => `Sold${sale?.price_cents ? ` for ${price(sale.price_cents, currency)}` : ''}.${sale?.progress ? ` ${PROGRESS[sale.progress]}` : ''}`;
 
 /** What happens next with the lot, in a sentence for the seller. */
 function news(lot: LotForSale): string {
@@ -30,7 +36,7 @@ function news(lot: LotForSale): string {
         case 'draft': return 'Only you can see this. Submit it when it is ready.';
         case 'submitted': case 'verification': return 'We are checking it.';
         case 'approved': return 'We have accepted it. Next it goes into the catalogue.';
-        case 'sold': return lot.refunded ? 'The payment was given back to the buyer.' : 'Sold.';
+        case 'sold': return lot.refunded ? 'The payment was given back to the buyer.' : sold(lot);
         case 'unsold': return 'It was not sold.';
         case 'archived': return 'This sale has ended.';
     }

@@ -5,6 +5,7 @@ import { flag, optionalText, optionalWhole, text, whole } from '../common/input'
 import { containing, filterOf, idOf, paged, searchText } from '../common/paged';
 import { pageUrl, qrSvg } from '../common/public-urls';
 import { PrismaService } from '../prisma.service';
+import { hoursOf } from '../venue/venue.service';
 
 type Query = Record<string, unknown>;
 const byName = [{ name: 'asc' }, { id: 'asc' }];
@@ -12,13 +13,13 @@ const named = { select: { id: true, name: true } } as const;
 const work = { select: { id: true, title: true, slug: true, status: true, users: named } } as const;
 const workView = ({ users: artist, ...artwork }: Prisma.artworksGetPayload<typeof work>) => ({ ...artwork, artist });
 const ARTWORK = 'App\\Models\\Artwork';
-const VENUE = { omit: { opening_hours: true }, include: { geo_localities: named } } satisfies Omit<Prisma.venuesFindUniqueArgs, 'where'>;
+const VENUE = { include: { geo_localities: named } } satisfies Omit<Prisma.venuesFindUniqueArgs, 'where'>;
 const ROUTE = {
   include: { artmetro_route_stops: { orderBy: [{ sort_order: 'asc' }, { id: 'asc' }], select: { id: true, sort_order: true, notes: true, venues: named } } },
 } satisfies Omit<Prisma.artmetro_routesFindUniqueArgs, 'where'>;
 /** Coordinates and distances are not money, so ordinary numbers are fine for them. */
 const plain = (value: Prisma.Decimal | null) => (value === null ? null : Number(value));
-const venueView = ({ geo_localities: locality, latitude, longitude, ...venue }: Prisma.venuesGetPayload<typeof VENUE>) => ({ ...venue, locality, latitude: plain(latitude), longitude: plain(longitude) });
+const venueView = ({ geo_localities: locality, latitude, longitude, opening_hours, ...venue }: Prisma.venuesGetPayload<typeof VENUE>) => ({ ...venue, locality, latitude: plain(latitude), longitude: plain(longitude), opening_hours: hoursOf(opening_hours) });
 const routeView = ({ artmetro_route_stops: stops, walking_distance_km: km, ...route }: Prisma.artmetro_routesGetPayload<typeof ROUTE>) =>
   ({ ...route, walking_distance_km: plain(km), stops: stops.map(({ venues: venue, ...stop }) => ({ ...stop, venue })) });
 const scanPath = (token: string) => `/metro/scan?token=${token}`;

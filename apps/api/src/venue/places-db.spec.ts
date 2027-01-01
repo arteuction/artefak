@@ -224,6 +224,14 @@ describeWithDb('Collections and places on MariaDB', () => {
   });
 
   describe('venues', () => {
+    it('the opening hours are a text for each day', async () => {
+      const made = await venues.createVenue({ name: `${P} hours`, geo_locality_id: n('town'), opening_hours: { Sun: '', Tue: ' 10:00-18:00 ', Mon: 'closed' } });
+      expect(made.opening_hours).toEqual({ Mon: 'closed', Tue: '10:00-18:00' });
+      expect((await venues.updateVenue(made.slug, { opening_hours: null })).opening_hours).toBeNull();
+      for (const opening_hours of ['10-18', ['10-18'], { Monday: '10-18' }, { Mon: 5 }, { Mon: 'x'.repeat(61) }]) await refused(venues.updateVenue(made.slug, { opening_hours }), /^opening_hours/);
+      await db.venues.delete({ where: { id: made.id } });
+    });
+
     it('a change reaches only the named fields of the venue', async () => {
       const before = await db.venues.findUniqueOrThrow({ where: { id: id.hall } });
       const changed = await venues.updateVenue(`${P}-hall`, {

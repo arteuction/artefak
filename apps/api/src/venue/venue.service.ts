@@ -25,11 +25,25 @@ function venueView({ latitude, longitude, website, is_active, geo_localities, ..
   };
 }
 
-/** The page of one venue. The database stores the opening hours as JSON text, such as {"Mon": "10:00-18:00"}. */
-function venuePage({ opening_hours, ...venue }: Prisma.venuesGetPayload<{ select: typeof PAGE_FIELDS }>) {
+/** The database stores the opening hours as JSON text, such as {"Mon": "10:00-18:00"}. */
+export function hoursOf(stored: string | null): object | null {
   let hours: unknown = null;
-  try { hours = JSON.parse(opening_hours ?? 'null'); } catch { /* a text that nobody can read is no opening hours */ }
-  return { ...venueView(venue), opening_hours: hours && typeof hours === 'object' ? hours : null };
+  try { hours = JSON.parse(stored ?? 'null'); } catch { /* a text that nobody can read is no opening hours */ }
+  return hours && typeof hours === 'object' ? hours : null;
+}
+
+/** The page of one venue. */
+const venuePage = ({ opening_hours, ...venue }: Prisma.venuesGetPayload<{ select: typeof PAGE_FIELDS }>) => ({ ...venueView(venue), opening_hours: hoursOf(opening_hours) });
+
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+/** A short text for each day, in the order of the week. Days without one are left out. */
+function hoursText(value: unknown, field: string): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value) || Object.keys(value!).some((name) => !DAYS.includes(name)))
+    throw new UnprocessableEntityException(`${field} must have a text for some of: ${DAYS.join(', ')}.`);
+  const given = value as Json;
+  const hours = DAYS.flatMap((name) => { const typed = optionalText(given[name], `${field}.${name}`, 60); return typed ? [[name, typed]] : []; });
+  return hours.length ? JSON.stringify(Object.fromEntries(hours)) : null;
 }
 
 @Injectable()
@@ -122,7 +136,7 @@ export class VenueService {
 
 /** Only these fields, one by one: Prisma would also write to the galleries and auctions of a venue if it were given the whole request. */
 function venueFields(dto: Json = {}) {
-  const data: Partial<Pick<Prisma.venuesUncheckedCreateInput, 'address' | 'phone' | 'email' | 'website' | 'description' | 'is_active' | 'latitude' | 'longitude'>> = {};
+  const data: Partial<Pick<Prisma.venuesUncheckedCreateInput, 'address' | 'phone' | 'email' | 'website' | 'description' | 'opening_hours' | 'is_active' | 'latitude' | 'longitude'>> = {};
   const set = <K extends keyof typeof data>(field: K, read: (value: unknown, name: string) => (typeof data)[K]) => {
     if (dto?.[field] !== undefined) data[field] = read(dto[field], field);
   };
@@ -131,6 +145,7 @@ function venueFields(dto: Json = {}) {
   set('email', (v, f) => optionalEmail(v, f, 120));
   set('website', (v, f) => optionalUrl(v, f, 255));
   set('description', (v, f) => optionalText(v, f, 5000));
+  set('opening_hours', hoursText);
   set('is_active', flag);
   set('latitude', (v, f) => optionalDegrees(v, f, 90));
   set('longitude', (v, f) => optionalDegrees(v, f, 180));

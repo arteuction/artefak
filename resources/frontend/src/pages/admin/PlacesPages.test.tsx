@@ -40,14 +40,14 @@ it('makes a venue in a town that was searched by name', async () => {
     mockPost.mockResolvedValue({ data: { id: 9 } });
     show('/admin/venues/new');
     const venue = form('New venue');
-    fill(venue, 'Name', 'Fort'); fill(venue, 'Kind', 'state'); fill(venue, 'Latitude, for the map', '43.99');
+    fill(venue, 'Name', 'Fort'); fill(venue, 'Kind', 'state'); fill(venue, 'Latitude, for the map', '43.99'); fill(venue, 'Open on Monday, for example 10:00-18:00', '10-18');
     fill(venue, 'Search: town or village', 'vid');
     expect(fireEvent.keyDown(venue.getByLabelText('Search: town or village'), { key: 'Enter' })).toBe(false); // searches, and does not send the form
     await venue.findByRole('option', { name: 'Vidin (Vidin)' });
     expect(mockGet).toHaveBeenCalledWith('/admin/localities', { params: { q: 'vid', per_page: 50 } });
     fill(venue, 'Town or village', '40');
     press('Create');
-    await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/venues', { name: 'Fort', type: 'state', geo_locality_id: 40, latitude: 43.99 }));
+    await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/venues', { name: 'Fort', type: 'state', geo_locality_id: 40, latitude: 43.99, opening_hours: { Mon: '10-18', Tue: null, Wed: null, Thu: null, Fri: null, Sat: null, Sun: null } }));
     expect(await screen.findByRole('heading', { name: 'Fort' })).toBeInTheDocument();
     expect(screen.getByTestId('address')).toHaveTextContent('/admin/venues/9');
 });
