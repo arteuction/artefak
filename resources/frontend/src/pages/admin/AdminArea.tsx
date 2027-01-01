@@ -4,6 +4,7 @@ import NotFoundPage from '@/pages/NotFoundPage';
 import ApplicationsPage from './ApplicationsPage';
 import { ArtworksPage, AuctionsPage, ConsignmentsPage, DisputesPage, EvidencePage, LotsPage } from './ArtPages';
 import { AuctionPage, NewAuctionPage } from './AuctionPages';
+import { BookAccessPage, BookCategoriesPage, BookPage, BookReviewsPage, BooksPage, NewBookPage } from './LibraryPages';
 import { MismatchesPage, TransfersPage } from './MoneyPages';
 import OperationsPage from './OperationsPage';
 import RulesPage from './RulesPage';
@@ -22,6 +23,9 @@ const PAGES = [
     ['rules', 'Auction rules', RulesPage],
     ['deliveries', 'Deliveries', DeliveriesPage, '?fulfillment_status=preparing'], // those that we have to send
     ['direct-sales', 'Direct sales', DirectSalesPage, '?status=paid'],
+    ['books', 'Books', BooksPage],
+    ['book-reviews', 'Book reviews', BookReviewsPage, '?state=waiting'],
+    ['book-access', 'Readers', BookAccessPage],
     ['consignments', 'Consignments', ConsignmentsPage],
     ['disputes', 'Disputes', DisputesPage],
     ['settlements', 'Settlements', SettlementsPage],
@@ -55,6 +59,9 @@ export default function AdminArea() {
             <Routes>
                 <Route index element={<Navigate to="/admin/operations" replace />} />
                 {PAGES.map(([path, , Page]) => <Route key={path} path={path} element={<Page />} />)}
+                <Route path="books/new" element={<NewBookPage />} />
+                <Route path="books/:id" element={<BookPage />} />
+                <Route path="book-categories" element={<BookCategoriesPage />} />
                 <Route path="auctions/new" element={<NewAuctionPage />} />
                 <Route path="auctions/:id" element={<AuctionPage />} />
                 <Route path="*" element={<NotFoundPage />} />

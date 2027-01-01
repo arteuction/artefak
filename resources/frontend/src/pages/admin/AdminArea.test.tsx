@@ -47,14 +47,14 @@ describe('AdminArea', () => {
         expect(await screen.findByRole('heading', { level: 1, name: 'Operations' })).toBeInTheDocument();
         expect(address()).toBe('/admin/operations');
         const links = within(screen.getByRole('navigation', { name: 'Administration' })).getAllByRole('link');
-        expect(links).toHaveLength(19);
+        expect(links).toHaveLength(22);
         for (const link of links.slice(1)) {
             fireEvent.click(link);
             expect(await screen.findByText(/Nothing found|None yet/)).toBeInTheDocument();
             expect(screen.getByRole('heading', { level: 1 })).toBeInTheDocument();
             expect(link).toHaveAttribute('aria-current', 'page');
         }
-        expect(new Set(mockGet.mock.calls.map(([url]) => url)).size).toBeGreaterThanOrEqual(21); // 4 of the operations and 17 lists
+        expect(new Set(mockGet.mock.calls.map(([url]) => url)).size).toBeGreaterThanOrEqual(24); // 4 of the operations and 20 lists
     });
 
     it('an unknown page is not found', () => {

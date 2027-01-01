@@ -10,6 +10,7 @@ import { RolesGuard } from '../auth/roles.guard';
 import { ArtworkService } from '../artwork/artwork.service';
 import { ConsignmentService } from '../consignment/consignment.service';
 import { DisputeService } from '../dispute/dispute.service';
+import { BookContentService } from '../library/book-content.service';
 import { PrismaService } from '../prisma.service';
 import { AdminService } from './admin.service';
 import { PanelController } from './panel.controller';
@@ -54,6 +55,10 @@ describeWithDb('Admin pages on MariaDB', () => {
         `DELETE FROM admin_audit_log WHERE actor_id IN ${users}`,
         `DELETE FROM disputes WHERE opened_by IN ${users}`,
         `DELETE FROM consignments WHERE owner_id IN ${users}`,
+        `DELETE FROM book_category_book WHERE book_category_id IN (SELECT id FROM book_categories WHERE slug LIKE '${P}-%')`,
+        `DELETE FROM book_categories WHERE slug LIKE '${P}-%'`,
+        ...['book_entitlements', 'book_reviews', 'book_authors'].map((table) => `DELETE FROM ${table} WHERE book_id IN (SELECT id FROM books WHERE slug LIKE '${P}-%')`),
+        `DELETE FROM books WHERE slug LIKE '${P}-%'`,
         `DELETE FROM sell_now_offers WHERE buyer_id IN ${users}`,
         `DELETE FROM auction_fulfillments WHERE winner_user_id IN ${users}`,
         `DELETE FROM bids WHERE user_id IN ${users}`,
@@ -167,6 +172,38 @@ describeWithDb('Admin pages on MariaDB', () => {
     expect((await panel.directSales({ q: `${P} stone` })).data).toEqual([expect.objectContaining({ ...people, id: sale.id, status: 'paid', price_cents: 950n })]);
     expect((await panel.directSales({ q: `${P} boss`, status: 'closed' })).data).toEqual([]);
     await expect(panel.directSales({ status: 'submitted' })).rejects.toThrow('must be one of');
+  });
+
+  it('lists books, their readers, reviews and categories', async () => {
+    const content = new BookContentService(db, { enabled: false } as any);
+    const [art, hidden] = await Promise.all(['Art', 'Hidden'].map((name, i) => db.book_categories.create({ data: { name: `${P} ${name}`, slug: `${P}-${name}`, is_active: i === 0 } })));
+    await expect(content.createBook({ owner_id: Number(ana), title: `${P} Book`, category_ids: [Number(art.id), 999_999_999] })).rejects.toThrow('does not exist');
+    const { data: made } = await content.createBook({ owner_id: Number(ana), title: `${P} Book`, price_cents: 900, category_ids: [Number(art.id), Number(art.id)] });
+    const id = Number(made.id);
+    const shown = async () => (await panel.book(id)).data;
+    expect((await shown()).category_ids).toEqual([art.id]);
+    await content.updateBook(String(id), { edition: '2' });
+    expect((await shown()).category_ids).toEqual([art.id]);
+    await content.updateBook(String(id), { category_ids: [Number(hidden.id)] });
+    await content.addAuthor(String(id), { id: Number(boss), role: 'admin' }, { author_id: Number(ana), share_bps: 10_000 });
+    await db.book.update({ where: { id: made.id }, data: { access_password: 'hash' } });
+    expect(await shown()).toMatchObject({ id: made.id, category_ids: [hidden.id], owner: { id: ana }, authors: [{ share_bps: 10_000, author: { name: `${P} Ana` } }], files: [], edition: '2' });
+    expect(await shown()).not.toHaveProperty('access_password');
+    await expect(panel.book(999_999_999)).rejects.toThrow('not found');
+    await db.book.update({ where: { id: made.id }, data: { status: 'published' } });
+    await expect(content.updateBook(String(id), { price_cents: 0 })).rejects.toThrow('Set a price'); // it is on sale
+
+    const access = await db.book_entitlements.create({ data: { book_id: made.id, user_id: boss, source: 'admin' } });
+    await db.book_entitlements.create({ data: { book_id: made.id, user_id: ana, source: 'paid', revoked_at: new Date() } });
+    expect((await panel.books({ q: `${P} ana`, status: 'published' })).data).toEqual([expect.objectContaining({ id: made.id, authors: [`${P} Ana`], files: 0, readers: 1, price_cents: 900 })]);
+    expect((await panel.bookEntitlements({ book_id: String(id) })).meta.total).toBe(2);
+    expect((await panel.bookEntitlements({ q: `${P} boss`, source: 'admin' })).data).toEqual([expect.objectContaining({ id: access.id, revoked_at: null, book: { id: made.id, title: `${P} Book` }, user: expect.objectContaining({ id: boss }) })]);
+
+    const review = await db.book_reviews.create({ data: { book_id: made.id, user_id: boss, rating: 4, headline: 'Good' } });
+    await db.book_reviews.create({ data: { book_id: made.id, user_id: ana, rating: 1, deleted_at: new Date() } });
+    expect((await panel.bookReviews({ q: `${P} book`, state: 'waiting' })).data).toEqual([expect.objectContaining({ id: review.id, rating: 4, is_approved: false, book: { id: made.id, title: `${P} Book` }, user: { id: boss, name: `${P} Boss` } })]);
+    expect((await panel.bookReviews({ q: `${P} book`, state: 'approved' })).data).toEqual([]);
+    expect((await panel.bookCategories()).data).toEqual(expect.arrayContaining([expect.objectContaining({ id: hidden.id, is_active: false, books: 1 }), expect.objectContaining({ id: art.id, books: 0 })]));
   });
 
   it('lists consignments with the people, and everybody else sees only their own', async () => {

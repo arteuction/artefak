@@ -613,3 +613,5 @@ The routes for shipping, delivery and closing existed, but no page used them. Ad
 - **Direct sales** (`GET /admin/direct-sales`): works that were sold at a fixed price or by an offer. The website does not ask these buyers for an address, so the staff agrees on it by e-mail. Then it records the delivery and closes the sale, which makes the buyer the owner.
 
 The server still refuses a step when the payment was given back or is disputed.
+
+Admins also have pages for the library: books with their description, price, categories, authors and files, the readers and how they got a book, and the reviews that wait. People are chosen by their e-mail address. The lists are `GET /admin/books`, `/admin/book-entitlements`, `/admin/book-reviews` and `/admin/book-categories`. A book can have categories now (`category_ids`), which no route could set before. A file goes from the browser to the storage, and the server publishes it only when its SHA-256 is the announced one. The price of a published book cannot be removed unless the book becomes free.
