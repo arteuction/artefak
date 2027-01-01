@@ -4,10 +4,11 @@
  *
  *   DATABASE_URL=mysql://… node dist/commands/check-sales.js [--from=2026-01-01]
  *
- * It ends with 1 when something differs.
+ * It ends with 1 when something differs, or when there are no sales.
  */
 import { parseArgs } from 'node:util';
 import type { PrismaClient } from '@prisma/client';
+import { STANDARD_PROFILE } from '../art-lot/lot-rules';
 import { Money } from '../settlement/money';
 import { refundParts } from '../settlement/refund-split';
 import { SettlementCalculator } from '../settlement/settlement-calculator';
@@ -31,18 +32,21 @@ const page = (db: Reader, after: bigint, from: Date | undefined) => db.settlemen
 });
 type Sale = Awaited<ReturnType<typeof page>>[number];
 
-/** The price that the buyer agreed to, by payment. For a book it is the part that is divided: without tax and fees. */
-async function prices(db: Reader, sales: Sale[]): Promise<Map<string, number>> {
+/** `cents` of a book is the part that is divided: without tax and fees. */
+export interface Agreed { cents: number; profile?: string }
+
+/** What the buyer agreed to, by payment. The profile of a lot can have changed after an auction, so a bid has none. */
+async function agreements(db: Reader, sales: Sale[]): Promise<Map<string, Agreed>> {
   const where = { stripe_payment_intent_id: { in: sales.map((sale) => sale.stripe_payment_intent_id) } };
   const [offers, bids, books] = [
     await db.sell_now_offers.findMany({ where, select: { stripe_payment_intent_id: true, agreed_price_cents: true, offered_price_cents: true } }),
     await db.bid.findMany({ where, select: { stripe_payment_intent_id: true, amount_cents: true } }),
-    await db.book_purchases.findMany({ where, select: { stripe_payment_intent_id: true, split_base_cents: true } }),
+    await db.book_purchases.findMany({ where, select: { stripe_payment_intent_id: true, split_base_cents: true, profile_key: true } }),
   ];
   return new Map([
-    ...offers.map((one) => [one.stripe_payment_intent_id!, Number(one.agreed_price_cents ?? one.offered_price_cents)] as const),
-    ...bids.map((one) => [one.stripe_payment_intent_id!, Number(one.amount_cents)] as const),
-    ...books.map((one) => [one.stripe_payment_intent_id!, one.split_base_cents] as const),
+    ...offers.map((one) => [one.stripe_payment_intent_id!, { cents: Number(one.agreed_price_cents ?? one.offered_price_cents), profile: STANDARD_PROFILE }] as const),
+    ...bids.map((one) => [one.stripe_payment_intent_id!, { cents: Number(one.amount_cents) }] as const),
+    ...books.map((one) => [one.stripe_payment_intent_id!, { cents: one.split_base_cents, profile: one.profile_key }] as const),
   ]);
 }
 
@@ -52,20 +56,27 @@ const inOrder = (refunds: Sale['refunds']) => {
   return [...refunds].sort((a, b) => (first(a) < first(b) ? -1 : 1));
 };
 
-export function compareSale(sale: Sale, price: number | undefined): Difference[] {
+const RECIPIENTS = ['artist', 'fund', 'ops', 'author', 'co_author'];
+/** The lines as their unique key sorts them. Who reads them without an order can get this one, and a cent that two lines have equal right to goes to the first. */
+const byKey = (lines: Sale['settlement_lines']) => lines.map((_, i) => i).sort((a, b) =>
+  RECIPIENTS.indexOf(lines[a]!.recipient_type) - RECIPIENTS.indexOf(lines[b]!.recipient_type) || Number((lines[a]!.legal_entity_id ?? -1n) - (lines[b]!.legal_entity_id ?? -1n)));
+
+export function compareSale(sale: Sale, agreed: Agreed | undefined): Difference[] {
   const found: Difference[] = [];
   const compare = (what: string, stored: string | number, calculated: string | number) => { if (stored !== calculated) found.push({ settlement: sale.id, what, stored, calculated }); };
   const lines = sale.settlement_lines;
   const credits = sale.ledger_entries.filter(({ type }) => type === 'credit');
   const debits = sale.ledger_entries.filter(({ type }) => type === 'debit');
 
-  compare('price', sale.gross_cents, price ?? 'no offer, bid or book has this payment');
+  compare('price', sale.gross_cents, agreed?.cents ?? 'no offer, bid or book has this payment');
+  if (agreed?.profile) compare('profile', sale.profile_key, agreed.profile);
   try {
     const result = new SettlementCalculator().calculate(Money.fromCents(sale.gross_cents, sale.currency), SplitProfile.fromKey(sale.profile_key));
     const of = (...types: string[]) => sum(lines.filter((line) => types.includes(line.recipient_type)));
     compare('share of the artist', sale.artist_cents, result.artist.cents);
     compare('share of the fund', sale.fund_cents, result.fund.cents);
     compare('share of the operations', sale.ops_cents, result.ops.cents);
+    compare('version of the profile', sale.profile_version, result.profileVersion);
     compare('percentages', [sale.artist_bps, sale.fund_bps, sale.ops_bps].join('/'), [result.artistBps, result.fundBps, result.opsBps].join('/'));
     compare('lines of the artist or the authors', of('artist', 'author', 'co_author'), result.artist.cents);
     compare('lines of the fund', of('fund'), result.fund.cents);
@@ -83,7 +94,11 @@ export function compareSale(sale: Sale, price: number | undefined): Difference[]
   let before = lines.map(() => 0);
   for (const refund of inOrder(sale.refunds)) {
     const stored = lines.map((line) => sum(refund.refund_lines.filter((part) => part.settlement_line_id === line.id)));
-    compare(`refund ${refund.id}`, stored.join('/'), refundParts(lines.map((line) => line.amount_cents), before, refunded, refund.amount_cents).join('/'));
+    const divided = (order: number[]) => {
+      const parts = refundParts(order.map((i) => lines[i]!.amount_cents), order.map((i) => before[i]!), refunded, refund.amount_cents);
+      return lines.map((_, i) => parts[order.indexOf(i)]).join('/');
+    };
+    if (stored.join('/') !== divided(byKey(lines))) compare(`refund ${refund.id}`, stored.join('/'), divided(lines.map((_, i) => i)));
     for (const part of refund.refund_lines) {
       const own = debits.filter((entry) => entry.refund_line_id === part.id);
       compare(`debit of refund line ${part.id}`, own.map((entry) => entry.amount_cents).join(' and ') || 'none', String(part.amount_cents));
@@ -100,28 +115,42 @@ export function compareSale(sale: Sale, price: number | undefined): Difference[]
 export async function checkSales(db: Reader, from?: Date): Promise<Result> {
   const result: Result = { sales: 0, refunds: 0, differences: [] };
   for (let after = 0n, sales: Sale[]; (sales = await page(db, after, from)).length > 0; after = sales.at(-1)!.id) {
-    const price = await prices(db, sales);
+    const agreed = await agreements(db, sales);
     for (const sale of sales) {
       result.sales++;
       result.refunds += sale.refunds.length;
-      result.differences.push(...compareSale(sale, price.get(sale.stripe_payment_intent_id)));
+      result.differences.push(...compareSale(sale, agreed.get(sale.stripe_payment_intent_id)));
     }
   }
   return result;
 }
 
+/** The 31st of February is refused: it would leave out the first days of March. */
+export function dayOf(text: string | undefined): Date | undefined {
+  if (text === undefined) return undefined;
+  const day = new Date(`${text}T00:00:00Z`);
+  if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== text) throw new Error('--from has to be a day, such as 2026-01-31.');
+  return day;
+}
+
+/** Without a sale nothing was compared, and that is no proof. */
+export function verdict({ sales, refunds, differences }: Result): { text: string; fine: boolean } {
+  if (sales === 0) return { text: 'There are no sales, so nothing was compared.', fine: false };
+  const different = new Set(differences.map(({ settlement }) => settlement)).size;
+  return { text: `${sales} sale(s) and ${refunds} refund(s) were calculated again. ${different ? `${different} sale(s) differ.` : 'All of them are the same, to the cent.'}`, fine: different === 0 };
+}
+
 async function main(): Promise<void> {
   const { values } = parseArgs({ options: { from: { type: 'string' } } });
-  const from = values.from === undefined ? undefined : new Date(`${values.from}T00:00:00Z`);
-  if (from && Number.isNaN(from.getTime())) throw new Error('--from has to be a day, such as 2026-01-31.');
+  const from = dayOf(values.from);
   if (!process.env.DATABASE_URL) throw new Error('Set DATABASE_URL.');
   const db = readOnlyClient(process.env.DATABASE_URL);
   try {
-    const { sales, refunds, differences } = await checkSales(db, from);
-    for (const { settlement, what, stored, calculated } of differences) console.log(`sale ${settlement}, ${what}: written ${stored}, calculated ${calculated}`);
-    const different = new Set(differences.map(({ settlement }) => settlement)).size;
-    console.log(`${sales} sale(s) and ${refunds} refund(s) were calculated again. ${different ? `${different} sale(s) differ.` : 'All of them are the same, to the cent.'}`);
-    if (different) process.exitCode = 1;
+    const result = await checkSales(db, from);
+    for (const { settlement, what, stored, calculated } of result.differences) console.log(`sale ${settlement}, ${what}: written ${stored}, calculated ${calculated}`);
+    const { text, fine } = verdict(result);
+    console.log(text);
+    if (!fine) process.exitCode = 1;
   } finally {
     await db.$disconnect();
   }

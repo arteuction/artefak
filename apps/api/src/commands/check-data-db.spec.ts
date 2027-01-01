@@ -191,6 +191,29 @@ describeDb('check-data on MariaDB', () => {
     })).toEqual({ 'sales whose parts are not the whole': 2, 'sales with more given back than paid': 1, 'refunds that have been waiting for days': 1 });
   });
 
+  it('finds shares that nobody sends or takes back', async () => {
+    expect(await more(async (tx) => {
+      const { id: settlement_id } = await tx.settlements.create({ data: sale(1, 4500 * 6) });
+      const { id: refund_id } = await tx.refunds.create({ data: { settlement_id, stripe_refund_id: `re_${P}_ok`, amount_cents: 5400, refund_status: 'succeeded' } as any });
+      const { id: failed } = await tx.refunds.create({ data: { settlement_id, stripe_refund_id: `re_${P}_no`, amount_cents: 1, refund_status: 'failed' } as any });
+      const line = async (n: number, data: object, parts: [bigint, number, string][], order = false) => {
+        const { id } = await tx.settlement_lines.create({ data: { settlement_id, recipient_type: 'artist', legal_entity_id: BigInt(n), amount_cents: 4500, ...data } as any });
+        for (const [refund, amount_cents, status] of parts) {
+          const { id: refund_line_id } = await tx.refund_lines.create({ data: { refund_id: refund, settlement_line_id: id, amount_cents, status, recipient_type: 'artist' } as any });
+          if (order) await tx.transfer_reversal_orders.create({ data: { refund_line_id, stripe_transfer_id: 'x', amount_cents, idempotency_key: `${P}-${n}`, status: 'pending' } as any });
+        }
+      };
+      const account = { stripe_account_id: 'acct_x' };
+      await line(1, { ...account, status: 'canceled' }, [[refund_id, 450, 'pending']]); // stopped, and 40.50 are owed
+      await line(2, { ...account, status: 'canceled' }, [[refund_id, 4500, 'reversed']]); // right: nothing is left
+      await line(3, { status: 'canceled' }, [[refund_id, 450, 'pending']]); // it has no account, so nothing was to be sent
+      await line(4, { ...account, status: 'reversed', stripe_transfer_id: `tr_${P}_4` }, [[refund_id, 450, 'pending']]); // nobody asked for it
+      await line(5, { ...account, status: 'reversal_pending', stripe_transfer_id: `tr_${P}_5` }, [[refund_id, 450, 'pending']], true); // right: it is asked for
+      await line(6, { ...account, status: 'transferred', stripe_transfer_id: `tr_${P}_6` }, [[failed, 450, 'pending'], [refund_id, 0, 'pending']]); // right: nothing was given back
+    })).toEqual({ 'shares that were stopped although a part of them is still owed': 1, 'refunds that were not taken back from a share that was already sent': 1 });
+    expect(stopping).toEqual([]);
+  });
+
   it('finds what somebody will ask about', async () => {
     const found = await more(async (tx) => {
       const user = (n: number, password: string, domain = 'test.invalid') => ({ name: 'x', email: `${P}_${n}@${domain}`, password });

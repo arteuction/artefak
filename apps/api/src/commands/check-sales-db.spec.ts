@@ -6,10 +6,41 @@ import { RefundService } from '../settlement/refund.service';
 import { saleRecipients } from '../settlement/sale-recipients';
 import { SettlementCalculator } from '../settlement/settlement-calculator';
 import { SplitProfile } from '../settlement/split-profile';
-import { type Result, checkSales } from './check-sales';
+import { type Result, checkSales, compareSale, dayOf, verdict } from './check-sales';
 
 const describeDb = process.env.DATABASE_URL ? describe : describe.skip;
 const P = 'checksales';
+
+describe('check-sales', () => {
+  it('a cent that two lines have equal right to can be at either of them', () => {
+    // A book of 10.00 with two authors. Of a refund of 3.35 they get 1.675 and 1.005, and the others 0.335 each.
+    const line = (id: number, recipient_type: string, legal_entity_id: number | null, amount_cents: number) => ({ id: BigInt(id), recipient_type, legal_entity_id: legal_entity_id === null ? null : BigInt(legal_entity_id), amount_cents });
+    const lines = [line(1, 'author', 7, 500), line(2, 'co_author', 3, 300), line(3, 'fund', null, 100), line(4, 'ops', null, 100)];
+    const sale = (parts: number[]) => ({
+      id: 1n, gross_cents: 1000, currency: 'EUR', profile_key: 'library_80_10_10', profile_version: 1, artist_bps: 8000, fund_bps: 1000, ops_bps: 1000, artist_cents: 800, fund_cents: 100, ops_cents: 100, status: 'partially_refunded',
+      settlement_lines: lines,
+      ledger_entries: [...lines.map(({ id, amount_cents }) => ({ type: 'credit', settlement_line_id: id, amount_cents })), ...parts.map((amount_cents, i) => ({ type: 'debit', refund_line_id: BigInt(i + 1), amount_cents }))],
+      refunds: [{ id: 9n, amount_cents: 335, refund_lines: parts.map((amount_cents, i) => ({ id: BigInt(i + 1), settlement_line_id: BigInt(i + 1), amount_cents })) }],
+    }) as unknown as Parameters<typeof compareSale>[0];
+    const look = (parts: number[]) => compareSale(sale(parts), { cents: 1000, profile: 'library_80_10_10' }).map(({ what, stored, calculated }) => `${what}: ${stored} / ${calculated}`);
+    expect(look([168, 101, 33, 33])).toEqual([]);
+    expect(look([167, 100, 34, 34])).toEqual([]);
+    expect(look([166, 101, 34, 34])).toEqual(['refund 9: 166/101/34/34 / 168/101/33/33']);
+  });
+
+  it('without a sale nothing is proved', () => {
+    expect(verdict({ sales: 0, refunds: 0, differences: [] })).toEqual({ text: 'There are no sales, so nothing was compared.', fine: false });
+    expect(verdict({ sales: 2, refunds: 1, differences: [] }).fine).toBe(true);
+    const difference = { settlement: 5n, what: 'price', stored: 1, calculated: 2 };
+    expect(verdict({ sales: 2, refunds: 1, differences: [difference, difference] })).toEqual({ text: '2 sale(s) and 1 refund(s) were calculated again. 1 sale(s) differ.', fine: false });
+  });
+
+  it('takes only days that exist', () => {
+    expect(dayOf(undefined)).toBeUndefined();
+    expect(dayOf('2026-02-28')).toEqual(new Date('2026-02-28T00:00:00Z'));
+    for (const wrong of ['2026-02-31', '2026-1-1', 'yesterday', '']) expect(() => dayOf(wrong)).toThrow('--from has to be a day');
+  });
+});
 
 describeDb('check-sales on MariaDB', () => {
   let db: PrismaService;
@@ -63,8 +94,13 @@ describeDb('check-sales on MariaDB', () => {
     expect(words(await look((tx) => tx.sell_now_offers.updateMany({ where: { stripe_payment_intent_id: `pi_${P}` }, data: { agreed_price_cents: 33334n } })))).toEqual(['price: 33333 / 33334']);
     expect(words(await look((tx) => tx.sell_now_offers.deleteMany({ where: { stripe_payment_intent_id: `pi_${P}` } })))).toEqual(['price: 33333 / no offer, bid or book has this payment']);
     expect(words(await look((tx, { settlement_id: id }) => tx.settlements.update({ where: { id }, data: { artist_cents: 15000 } })))).toEqual(['share of the artist: 15000 / 14999']);
-    expect(words(await look((tx, { settlement_id: id }) => tx.settlements.update({ where: { id }, data: { profile_key: 'other' } })))).toEqual([expect.stringMatching(/^calculation: other, EUR \/ Unknown split profile/)]);
+    expect(words(await look((tx, { settlement_id: id }) => tx.settlements.update({ where: { id }, data: { profile_key: 'other' } })))).toEqual(['profile: other / social_pilot_45_45_10', expect.stringMatching(/^calculation: other, EUR \/ Unknown split profile/)]);
     expect(words(await look((tx, { settlement_id: id }) => tx.settlements.update({ where: { id }, data: { currency: 'BGN' } })))).toEqual([expect.stringMatching(/^calculation: .*BGN \/ Only EUR/)]);
+  });
+
+  it('finds a sale that was divided with the profile of another kind of sale', async () => {
+    expect(words(await look((tx) => tx.book_purchases.updateMany({ where: { idempotency_key: P }, data: { profile_key: 'social_pilot_45_45_10' } }), { kind: 'book' }))).toEqual(['profile: library_80_10_10 / social_pilot_45_45_10']);
+    expect(words(await look((tx, { settlement_id: id }) => tx.settlements.update({ where: { id }, data: { profile_version: 2 } })))).toEqual(['version of the profile: 2 / 1']);
   });
 
   it('finds lines and entries of the ledger that do not belong together', async () => {
