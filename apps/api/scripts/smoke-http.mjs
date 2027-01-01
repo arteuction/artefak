@@ -55,12 +55,13 @@ async function cleanup() {
   }
 }
 
-const server = spawn(process.execPath, [fileURLToPath(new URL('../dist/main.js', import.meta.url))], {
-  env: { ...process.env, NODE_ENV: 'test', PORT, SCHEDULER_ENABLED: 'false', THROTTLE_LIMIT: '100000', JWT_SECRET: 'smoke-test-only-secret-0123456789abcdef', STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET },
+const start = (extra = {}) => spawn(process.execPath, [fileURLToPath(new URL('../dist/main.js', import.meta.url))], {
+  env: { ...process.env, NODE_ENV: 'test', PORT, SCHEDULER_ENABLED: 'false', THROTTLE_LIMIT: '100000', JWT_SECRET: 'smoke-test-only-secret-0123456789abcdef', STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET, ...extra },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let output = '';
-for (const stream of [server.stdout, server.stderr]) stream.on('data', (chunk) => { output += chunk; });
+const listen = (child) => { for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; }); return child; };
+let server = listen(start());
 
 const call = (method, path, { body, headers = {} } = {}) => fetch(BASE + path, {
   method,
@@ -173,18 +174,35 @@ try {
     check(list.status === 200 && (await list.json()).meta?.current_page === 1, `${path}: an impossible page is the first page: ${list.status}`);
   }
 
-  for (const route of routes) {
+  const callAll = async (kind) => { for (const route of routes) {
     const path = route.replace(/\{[^}]+\}/g, '1');
     let status;
     try { status = (await call('GET', path, { headers: { authorization: `Bearer ${token}` } })).status; } catch (error) { status = error.name; }
-    if (status === 501) { unavailable.push(route); continue; } // honest: the route says that it does not work yet
-    if (!(status < 500)) check(false, `GET ${route}: ${status}`);
-  }
+    if (status === 501) { if (!kind) unavailable.push(route); continue; } // honest: the route says that it does not work yet
+    if (!(status < 500)) check(false, `${kind}GET ${route}: ${status}`);
+  } };
+  await callAll('');
   const wrong = [];
   for (let i = 0; i < 11; i++) wrong.push((await call('POST', '/api/v1/auth/login', { body: { email: EMAIL, password: 'wrong' } })).status);
   check(wrong[0] === 401 && wrong.at(-1) === 429, `guessing a password is stopped: ${wrong.join(' ')}`);
   const elsewhere = await call('POST', '/api/v1/auth/login', { body: { email: EMAIL, password }, headers: { 'x-forwarded-for': '203.0.113.9' } });
   check(elsewhere.status === 200, `another visitor behind the same proxy can still sign in: ${elsewhere.status}`);
+
+  // The same routes on an instance that only reads: none of them may write, because the database refuses it.
+  const stopped = new Promise((done) => { server.once('exit', done); });
+  server.kill();
+  await stopped;
+  server = listen(start({ READ_ONLY: 'true' }));
+  await waitUntilReady();
+  const refused = await call('POST', '/api/v1/auth/login', { body: { email: EMAIL, password } });
+  check(refused.status === 503, `an instance that only reads refuses to sign in: ${refused.status}`);
+  await callAll('only reading: ');
+  process.env.READ_ONLY = 'true';
+  const reader = new PrismaService();
+  delete process.env.READ_ONLY;
+  const write = await reader.user.updateMany({ where: { email: EMAIL }, data: { name: 'Written' } }).then(() => 'written', (error) => (/read.only/i.test(JSON.stringify(error) + error.message) ? 'refused' : error.message));
+  await reader.$disconnect();
+  check(write === 'refused', `the database refuses its writes: ${write}`);
 
   check(true, `called all ${routes.length} GET routes, not implemented: ${unavailable.join(', ') || 'none'}`);
 } catch (error) {

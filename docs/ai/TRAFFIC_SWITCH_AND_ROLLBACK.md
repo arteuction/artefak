@@ -54,6 +54,13 @@ Never run Laravel and NestJS consumers for the same job type against the same pr
 
 NestJS crons register at app start. A NestJS instance pointed at a shared DB while Laravel still owns those domains **would run its crons and write**. Start every such instance with `SCHEDULER_ENABLED=false` (supported since 2026-11-11; default is enabled, so the safe value must be set explicitly). Finer per-domain flags do not exist yet — the switch is all-or-nothing for all crons.
 
+**An instance that only reads: `READ_ONLY=true`.** For the time when Laravel still owns the database. Every request other than GET gets 503, no cron runs, and MariaDB refuses every write on its connections. Nobody can sign in there. Use it to compare public answers and speed with real data. Rules:
+
+- Give it a database user that has only `SELECT`. The switch is a second lock, not the first one.
+- It needs no live keys: use test keys of Stripe, and no mail server.
+- The columns that NestJS added are missing until its migrations run. Only pages for staff read them.
+- Any value other than `true` or `false` stops the start, so a typing error cannot make it write.
+
 ## 6. Rollback
 
 1. Remove/comment the NestJS `location` block for the domain; `nginx -t && nginx -s reload`.
