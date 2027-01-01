@@ -604,3 +604,12 @@ A buyer can ask the bank for the money back (a chargeback). The table `payment_d
 - Events can come twice, late, or before the sale is booked. An older one changes nothing.
 
 Open, because somebody has to decide: who bears a lost dispute and the fee of the bank. Until then the ledger stays as it is, shares that were already paid out are not taken back, and the nightly comparison with Stripe can show a difference.
+
+## Section T: The staff finishes sales on the website (2027-01-01)
+
+The routes for shipping, delivery and closing existed, but no page used them. Admins now have two lists:
+
+- **Deliveries** (`GET /admin/deliveries`): lots that were sold in an auction, with the address that the winner gave. The staff records the carrier and the tracking number, and later the delivery. With the delivery the winner becomes the owner.
+- **Direct sales** (`GET /admin/direct-sales`): works that were sold at a fixed price or by an offer. The website does not ask these buyers for an address, so the staff agrees on it by e-mail. Then it records the delivery and closes the sale, which makes the buyer the owner.
+
+The server still refuses a step when the payment was given back or is disputed.

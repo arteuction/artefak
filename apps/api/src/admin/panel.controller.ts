@@ -36,6 +36,12 @@ export class PanelController {
   @Get('auctions') @ApiOperation({ summary: 'All auctions, also drafts' })
   auctions(@Query() query: Json) { return this.panel.auctions(query); }
 
+  @Get('deliveries') @ApiOperation({ summary: 'Lots sold in an auction, with the address of the winner' })
+  deliveries(@Query() query: Json) { return this.panel.deliveries(query); }
+
+  @Get('direct-sales') @ApiOperation({ summary: 'Works sold at a fixed price or by an offer' })
+  directSales(@Query() query: Json) { return this.panel.directSales(query); }
+
   @Get('consignments') @ApiOperation({ summary: 'All consignments' })
   consignments(@Query() query: Json) { return this.panel.consignments(query); }
 

@@ -7,6 +7,7 @@ import { AuctionPage, NewAuctionPage } from './AuctionPages';
 import { MismatchesPage, TransfersPage } from './MoneyPages';
 import OperationsPage from './OperationsPage';
 import RulesPage from './RulesPage';
+import { DeliveriesPage, DirectSalesPage } from './SalesPages';
 import { AuditPage, LedgerPage, PayoutsPage, RefundsPage, SettlementsPage } from './SettlementPages';
 import UsersPage from './UsersPage';
 
@@ -19,6 +20,8 @@ const PAGES = [
     ['lots', 'Lots', LotsPage],
     ['auctions', 'Auctions', AuctionsPage],
     ['rules', 'Auction rules', RulesPage],
+    ['deliveries', 'Deliveries', DeliveriesPage, '?fulfillment_status=preparing'], // those that we have to send
+    ['direct-sales', 'Direct sales', DirectSalesPage, '?status=paid'],
     ['consignments', 'Consignments', ConsignmentsPage],
     ['disputes', 'Disputes', DisputesPage],
     ['settlements', 'Settlements', SettlementsPage],

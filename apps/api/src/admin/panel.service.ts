@@ -19,6 +19,14 @@ const CONSIGNMENT_STATUSES = ['draft', 'active', 'expired', 'terminated', 'compl
 const DISPUTE_STATUSES = ['open', 'under_review', 'resolved', 'dismissed'] as const;
 const EVIDENCE_STATUSES = ['pending', 'verified', 'rejected'] as const;
 
+/** A sold lot of an auction, from the payment to the new owner. */
+const FULFILLMENT_STATUSES = ['awaiting_payment', 'paid', 'preparing', 'shipped', 'delivered', 'payment_failed', 'returned'] as const;
+/** An offer after both sides agreed. */
+const SALE_STATUSES = ['accepted', 'paid', 'delivered', 'closed'] as const;
+/** The staff has to reach both sides about the delivery. */
+const reachable = { select: { id: true, name: true, email: true } } as const;
+const soldLot = { select: { id: true, artworks: { select: { id: true, title: true, slug: true } }, users: reachable, galleries: person } } as const;
+
 /** The lists of the admin pages. They also show what the public ones hide, so every route asks for an admin. */
 @Injectable()
 export class PanelService {
@@ -110,6 +118,42 @@ export class PanelService {
       select: { id: true, title: true, slug: true, status: true, starts_at: true, ends_at: true, created_at: true, _count: { select: { items: true } } },
     }, query);
     return { ...page, data: page.data.map(({ _count, ...auction }) => ({ ...auction, lots: _count.items })) };
+  }
+
+  /** Lots that were sold in an auction, with the address of the winner. */
+  async deliveries(query: Query) {
+    const q = searchText(query);
+    const where: Prisma.AuctionItemWhereInput = {
+      status: 'sold', ...filterOf(query, 'fulfillment_status', FULFILLMENT_STATUSES),
+      ...(q && { OR: [{ art_lots: { artworks: { title: containing(q) } } }, { bids_auction_items_winning_bid_idTobids: { is: { user: { name: containing(q) } } } }, { auction_fulfillments: { shipping_name: containing(q) } }, { auction_fulfillments: { tracking_number: containing(q) } }] }),
+    };
+    const page = await paged(this.prisma.auctionItem, {
+      where, orderBy: [{ updated_at: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true, lot_number: true, fulfillment_status: true, payment_deadline: true, updated_at: true, auction: { select: { id: true, title: true } },
+        bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, user: reachable } }, art_lots: { select: { ...soldLot.select, currency: true } },
+        auction_fulfillments: true,
+      },
+    }, query);
+    return { ...page, data: page.data.map(({ bids_auction_items_winning_bid_idTobids: bid, art_lots: { artworks: artwork, users: seller, galleries: gallery, currency }, auction_fulfillments: delivery, ...item }) => ({
+      ...item, artwork, seller, gallery, buyer: bid?.user ?? null, price_cents: bid?.amount_cents ?? null, currency, delivery,
+    })) };
+  }
+
+  /** Works that were sold at a fixed price or by an offer. Here nobody is asked for an address. */
+  async directSales(query: Query) {
+    const q = searchText(query);
+    const where: Prisma.sell_now_offersWhereInput = {
+      status: { in: [...SALE_STATUSES] }, ...filterOf(query, 'status', SALE_STATUSES),
+      ...(q && { OR: [{ art_lots: { artworks: { title: containing(q) } } }, { users: { name: containing(q) } }] }),
+    };
+    const page = await paged(this.prisma.sell_now_offers, {
+      where, orderBy: [{ updated_at: 'desc' }, { id: 'desc' }],
+      select: { id: true, status: true, agreed_price_cents: true, offered_price_cents: true, currency: true, notes: true, created_at: true, updated_at: true, users: reachable, art_lots: soldLot },
+    }, query);
+    return { ...page, data: page.data.map(({ users: buyer, art_lots: { artworks: artwork, users: seller, galleries: gallery }, agreed_price_cents, offered_price_cents, ...sale }) => ({
+      ...sale, artwork, seller, gallery, buyer, price_cents: agreed_price_cents ?? offered_price_cents,
+    })) };
   }
 
   async consignments(query: Query) {
