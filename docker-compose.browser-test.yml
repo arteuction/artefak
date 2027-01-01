@@ -1,0 +1,35 @@
+# The installation of docker-compose.nestjs.yml with a stand-in for Stripe, for the test in a browser.
+# Never for real people: here everybody can say that they have paid. How to use it: resources/frontend/e2e/README.md
+services:
+  stripe-stand-in:
+    image: node:22-alpine
+    command: [node, /stripe/stand-in.mjs]
+    environment:
+      CERTIFICATES: /certificates
+      WEBHOOK_URL: http://api:3000/api/v1/stripe/webhook
+      WEBHOOK_SECRET: whsec_browser_test_only
+    volumes:
+      - ./resources/frontend/e2e/stripe:/stripe:ro
+      - ./resources/frontend/e2e/certificates:/certificates:ro
+    ports: ["127.0.0.1:12111:12111"]
+    networks:
+      default: { aliases: [api.stripe.com] } # only for the containers of this installation
+    healthcheck:
+      test: [CMD, wget, -qO-, http://127.0.0.1:12111/health]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  api:
+    environment:
+      STRIPE_SECRET_KEY: sk_test_stand_in
+      STRIPE_WEBHOOK_SECRET: whsec_browser_test_only
+      NODE_EXTRA_CA_CERTS: /certificates/cert.pem
+    volumes: ["./resources/frontend/e2e/certificates:/certificates:ro"]
+    depends_on:
+      stripe-stand-in: { condition: service_healthy }
+
+  website:
+    build:
+      args:
+        VITE_STRIPE_KEY: pk_test_stand_in

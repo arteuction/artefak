@@ -570,3 +570,44 @@ jobs:
       - name: What the containers said
         if: failure()
         run: docker compose -f docker-compose.nestjs.yml ps -a; docker compose -f docker-compose.nestjs.yml logs --tail 100
+
+  # Job 8: the way of a buyer in a real browser. Stripe is a stand-in, everything else is real.
+  browser:
+    name: The way of a buyer in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: resources/frontend/package-lock.json
+
+      - name: A certificate for the stand-in
+        run: |
+          mkdir -p resources/frontend/e2e/certificates
+          cd resources/frontend/e2e/certificates
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=api.stripe.com -addext subjectAltName=DNS:api.stripe.com -keyout key.pem -out cert.pem
+          chmod 644 key.pem cert.pem
+
+      - name: Start everything
+        run: docker compose -f docker-compose.nestjs.yml -f docker-compose.browser-test.yml up -d --build --wait website
+
+      - name: Get the browser
+        working-directory: resources/frontend
+        run: |
+          npm ci --legacy-peer-deps
+          npm run typecheck:browser
+          npx playwright install --with-deps chromium
+
+      - name: Register, sell, pay, give back, bid and win
+        working-directory: resources/frontend
+        run: npm run test:browser
+
+      - name: What the containers said
+        if: failure()
+        run: docker compose -f docker-compose.nestjs.yml -f docker-compose.browser-test.yml logs --tail 100
