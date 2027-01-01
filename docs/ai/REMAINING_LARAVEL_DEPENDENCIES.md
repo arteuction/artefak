@@ -522,6 +522,8 @@ Other things are only named, because waiting for them would not help. They can b
 - The sale gets the date of that day. The nightly comparison with Stripe then reports this one day as different, and the admins hear of it for up to 30 days. Do all of them on the same day.
 - The command never takes money: it refuses the event that captures the winning bids of an auction. Nothing writes the settlement of a bid whose money was taken by hand.
 
+**Past sales**: `node dist/commands/check-sales.js` (also read-only, `--from=2026-01-01` for a part of them) calculates every sale and every refund again and compares them with what was written down: the price with the offer, bid or book, the shares, each line, each entry of the ledger and the status. It prints numbers of rows and amounts, and ends with 1 when something differs. It replaces the "10 past transactions" of `PRODUCTION_CUTOVER_PLAN.md` with all of them. It was tried on 390 sales with 774 refunds (180 of them of a few cents) that the code of Laravel wrote in the throwaway database. It does not check how co-authors divide their part, because their shares may have changed since.
+
 The command sees Laravel's queue only when it is in the database. With `QUEUE_CONNECTION=redis`, let the worker finish it first.
 
 It also names lots that are open for bids now, passwords in another format, images without small copies, and no admin with a confirmed address.
