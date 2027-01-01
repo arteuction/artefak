@@ -86,7 +86,10 @@ test('the artist adds two works with pictures and offers them for sale', async (
         await expect(page.getByText('Image uploaded successfully.')).toBeVisible();
 
         await page.getByRole('button', { name: 'Submit for review' }).click();
+        // Leaving the page too early would stop the request.
+        const submitted = page.waitForResponse((answer) => answer.url().endsWith('/submit') && answer.ok());
         await page.getByRole('button', { name: 'Confirm submission' }).click();
+        await submitted;
         await page.goto('/dashboard');
         await page.getByRole('link', { name: `Sell: ${title}` }).click();
         if (title === DIRECT) {
