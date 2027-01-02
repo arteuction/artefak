@@ -1,16 +1,6 @@
-import {
-  Controller,
-  Get, Post,
-  Param,
-  Query, Body,
-  ParseIntPipe,
-  DefaultValuePipe,
-  UseGuards, HttpCode,
-} from '@nestjs/common';
+import { Controller, Get, Post, Param, Query, ParseIntPipe, DefaultValuePipe, UseGuards, NotImplementedException } from '@nestjs/common';
 import { ApiOperation, ApiQuery, ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { CurrentUser } from '../auth/current-user.decorator';
-import { AuthenticatedUser } from '../auth/auth.types';
 import { AuctionService } from './auction.service';
 
 @ApiTags('auctions')
@@ -59,17 +49,12 @@ export class AuctionController {
     return this.auctionService.listBidsForItem(auction, item);
   }
 
+  /** Laravel stores the maximum, but nothing ever bids for the user. Better to refuse than to promise (L13). */
   @Post(':auction/items/:item/max-bid')
-  @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Place proxy (max) bid on auction item' })
-  maxBid(
-    @Param('auction') _auction: string,
-    @Param('item', ParseIntPipe) _item: number,
-    @Body() _body: Record<string, unknown>,
-    @CurrentUser() _user: AuthenticatedUser,
-  ) {
-    return { status: 'max_bid_placed', proxy_active: true };
+  @ApiOperation({ summary: 'Maximum bid: not available' })
+  maxBid() {
+    throw new NotImplementedException('Automatic bidding up to a maximum is not available.');
   }
 }

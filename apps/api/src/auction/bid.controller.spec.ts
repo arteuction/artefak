@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Phase 0.3U â€” BidController unit tests (no DB)
  *
  * BID1  POST /auctions/1/items/1/bids (auth, valid amount)  â€” 201 with bid_id
@@ -18,7 +18,8 @@ import { Strategy as JwtStrategy, ExtractJwt } from 'passport-jwt';
 import { PassportStrategy } from '@nestjs/passport';
 import { Injectable } from '@nestjs/common';
 import { BidController } from './bid.controller';
-import { BidConcurrencyService, BidRejected } from './bid-concurrency.service';
+import { BidRejected } from './bid-concurrency.service';
+import { BidPaymentService } from './bid-payment.service';
 import jwt from 'jsonwebtoken';
 
 const { sign } = jwt;
@@ -51,7 +52,7 @@ describe('Phase 0.3U â€” BidController', () => {
       controllers: [BidController],
       providers: [
         TestJwtStrategy,
-        { provide: BidConcurrencyService, useValue: mockBidService },
+        { provide: BidPaymentService, useValue: mockBidService },
       ],
     }).compile();
 
@@ -72,7 +73,7 @@ describe('Phase 0.3U â€” BidController', () => {
       method: 'POST',
       url: '/api/v1/auctions/1/items/1/bids',
       headers: { authorization: `Bearer ${buyerToken}` },
-      payload: { amount_cents: 5000 },
+      payload: { amount_cents: 5000, payment_method_id: 'pm_1' },
     });
     expect(res.statusCode).toBe(201);
     const body = JSON.parse(res.payload);
@@ -96,7 +97,7 @@ describe('Phase 0.3U â€” BidController', () => {
       method: 'POST',
       url: '/api/v1/auctions/1/items/1/bids',
       headers: { authorization: `Bearer ${buyerToken}` },
-      payload: { amount_cents: 0 },
+      payload: { amount_cents: 0, payment_method_id: 'pm_1' },
     });
     expect(res.statusCode).toBe(400);
   });
@@ -108,7 +109,7 @@ describe('Phase 0.3U â€” BidController', () => {
       method: 'POST',
       url: '/api/v1/auctions/1/items/1/bids',
       headers: { authorization: `Bearer ${buyerToken}` },
-      payload: { amount_cents: 100 },
+      payload: { amount_cents: 100, payment_method_id: 'pm_1' },
     });
     expect(res.statusCode).toBe(422);
   });
@@ -117,8 +118,17 @@ describe('Phase 0.3U â€” BidController', () => {
     const res = await (app as NestFastifyApplication).inject({
       method: 'POST',
       url: '/api/v1/auctions/1/items/1/bids',
-      payload: { amount_cents: 5000 },
+      payload: { amount_cents: 5000, payment_method_id: 'pm_1' },
     });
     expect(res.statusCode).toBe(401);
   });
+
+  it.each([{ amount_cents: 'abc', payment_method_id: 'pm_1' }, { amount_cents: 5000 }, { amount_cents: 5000, payment_method_id: 'card' }])(
+    'BID6: refuses %j with 400', async (payload) => {
+      const res = await (app as NestFastifyApplication).inject({
+        method: 'POST', url: '/api/v1/auctions/1/items/1/bids', headers: { authorization: `Bearer ${buyerToken}` }, payload,
+      });
+      expect(res.statusCode).toBe(400);
+      expect(mockBidService.placeBid).not.toHaveBeenCalled();
+    });
 });

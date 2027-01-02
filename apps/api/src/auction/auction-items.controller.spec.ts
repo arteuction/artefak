@@ -17,6 +17,8 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { Injectable } from '@nestjs/common';
 import { AuctionItemsController } from './auction-items.controller';
 import { AuctionService } from './auction.service';
+import { AuctionFulfillmentService } from './auction-fulfillment.service';
+import { BidPaymentService } from './bid-payment.service';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 
 const JWT_SECRET = 'test-auction-items-secret';
@@ -35,14 +37,20 @@ const mockService = {
   getBidHistory: async () => [
     { id: 1, amount_cents: 50000, status: 'accepted', bid_type: 'live', created_at: null },
   ],
-  reAuthorizeItem: async (id: number) => ({ id, payment_re_authorized: true }),
-  shipItem: async (id: number) => ({ id, fulfillment_status: 'shipped', updated_at: null }),
-  confirmDelivery: async (id: number) => ({ id, fulfillment_status: 'delivered', updated_at: null }),
   createCheckoutSession: async (_itemId: number, _userId: number, _body: Record<string, unknown>) => ({
     checkout_url: 'https://checkout.stripe.com/test/cs_test123',
     amount_cents: 25000,
     currency: 'eur',
   }),
+};
+
+const mockPayments = {
+  reAuthorize: async (_item: number, _user: number, pm: string) => ({ bid: { id: 1, payment_status: 'authorized', pm } }),
+};
+const mockFulfillment = {
+  ship: async (id: number, body: any) => ({ auction_item_id: id, carrier: body.carrier }),
+  confirmDelivery: async (id: number) => ({ auction_item_id: id, delivered_at: '2026-01-01' }),
+  saveAddress: async (id: number, userId: number) => ({ auction_item_id: id, winner_user_id: userId }),
 };
 
 import jwt from 'jsonwebtoken';
@@ -58,7 +66,8 @@ describe('Phase 0.3S — Auction items controller', () => {
     const module: TestingModule = await Test.createTestingModule({
       imports: [PassportModule, JwtModule.register({ secret: JWT_SECRET })],
       controllers: [AuctionItemsController],
-      providers: [{ provide: AuctionService, useValue: mockService }, TestJwtStrategy],
+      providers: [{ provide: AuctionService, useValue: mockService },
+        { provide: BidPaymentService, useValue: mockPayments }, { provide: AuctionFulfillmentService, useValue: mockFulfillment }, TestJwtStrategy],
     }).compile();
 
     app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
@@ -76,34 +85,26 @@ describe('Phase 0.3S — Auction items controller', () => {
     expect(Array.isArray(body)).toBe(true);
   });
 
-  it('AI2: POST /auction-items/:item/re-authorize returns 200', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/auction-items/1/re-authorize',
-      headers: { authorization: `Bearer ${makeToken()}` },
-    });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.payment_re_authorized).toBe(true);
+  const post = (action: string, role: string, payload: object = {}) => app.inject({
+    method: 'POST', url: `/api/v1/auction-items/1/${action}`, payload, headers: { authorization: `Bearer ${makeToken(role)}` },
   });
 
-  it('AI3: POST /auction-items/:item/ship returns 200', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/auction-items/1/ship',
-      headers: { authorization: `Bearer ${makeToken()}` },
-    });
+  it('AI2: re-authorize needs a Stripe payment method', async () => {
+    expect((await post('re-authorize', 'buyer')).statusCode).toBe(400);
+    const res = await post('re-authorize', 'buyer', { payment_method_id: 'pm_1' });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.fulfillment_status).toBe('shipped');
+    expect(res.json().bid).toMatchObject({ payment_status: 'authorized', pm: 'pm_1' });
   });
 
-  it('AI4: POST /auction-items/:item/confirm-delivery returns 200', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/auction-items/1/confirm-delivery',
-      headers: { authorization: `Bearer ${makeToken()}` },
-    });
+  it.each(['ship', 'confirm-delivery'])('AI3: %s is for staff only', async (action) => {
+    expect((await post(action, 'buyer')).statusCode).toBe(403);
+    expect((await post(action, 'operator', { carrier: 'DHL' })).statusCode).toBe(200);
+  });
+
+  it('AI4: shipping-address passes the signed-in user', async () => {
+    const res = await post('shipping-address', 'buyer', { name: 'A' });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.fulfillment_status).toBe('delivered');
+    expect(res.json()).toMatchObject({ winner_user_id: 1 });
   });
 
   it('AI5: POST /auction-items/:item/checkout-session returns 201 with checkout_url', async () => {

@@ -21,6 +21,8 @@ const fn = () => jest.fn() as any;
 
 const mockTx = {
   $queryRaw: fn(),
+  $queryRawUnsafe: fn(),
+  domain_events: { create: fn() },
   bid: { findFirst: fn(), updateMany: fn(), create: fn() },
 };
 
@@ -47,7 +49,7 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
 
   it('BC1: placeBid — item not found: throws BidRejected', async () => {
     mockPrisma.$transaction.mockImplementationOnce(async (fn: any) => {
-      mockTx.$queryRaw.mockResolvedValueOnce([]); // no rows
+      mockTx.$queryRawUnsafe.mockResolvedValueOnce([]); // no rows
       return fn(mockTx);
     });
     await expect(svc.placeBid({ auctionItemId: 999, bidderId: 1, amountCents: BigInt(5000) }))
@@ -56,8 +58,8 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
 
   it('BC2: placeBid — item status not open: throws BidRejected', async () => {
     mockPrisma.$transaction.mockImplementationOnce(async (fn: any) => {
-      mockTx.$queryRaw.mockResolvedValueOnce([{
-        id: 1, status: 'closed', bid_increment_cents: null,
+      mockTx.$queryRawUnsafe.mockResolvedValueOnce([{
+        id: 1, status: 'closed', auction_status: 'live', bid_increment_cents: null,
         auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null,
       }]);
       return fn(mockTx);
@@ -68,8 +70,8 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
 
   it('BC3: placeBid — auction ended: throws BidRejected', async () => {
     mockPrisma.$transaction.mockImplementationOnce(async (fn: any) => {
-      mockTx.$queryRaw.mockResolvedValueOnce([{
-        id: 1, status: 'open', bid_increment_cents: null,
+      mockTx.$queryRawUnsafe.mockResolvedValueOnce([{
+        id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: null,
         auction_ended: 1, starting_bid_cents: BigInt(1000), ruleset_increment: null,
       }]);
       return fn(mockTx);
@@ -80,12 +82,12 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
 
   it('BC4: placeBid — below minimum: throws BidRejected', async () => {
     mockPrisma.$transaction.mockImplementationOnce(async (fn: any) => {
-      mockTx.$queryRaw
+      mockTx.$queryRawUnsafe
         .mockResolvedValueOnce([{
-          id: 1, status: 'open', bid_increment_cents: BigInt(500),
+          id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: BigInt(500),
           auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null,
-        }])
-        .mockResolvedValueOnce([{ max_amount: BigInt(2000) }]); // current best = 2000, min = 2500
+        }]);
+      mockTx.$queryRaw.mockResolvedValueOnce([{ max_amount: BigInt(2000) }]); // current best = 2000, min = 2500
       return fn(mockTx);
     });
     await expect(svc.placeBid({ auctionItemId: 1, bidderId: 1, amountCents: BigInt(2100) }))
@@ -95,12 +97,12 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
   it('BC5: placeBid — first bid above starting: accepted', async () => {
     const STUB_BID = { id: BigInt(99), amount_cents: BigInt(1500), status: 'accepted' };
     mockPrisma.$transaction.mockImplementationOnce(async (fn: any) => {
-      mockTx.$queryRaw
+      mockTx.$queryRawUnsafe
         .mockResolvedValueOnce([{
-          id: 1, status: 'open', bid_increment_cents: BigInt(500),
+          id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: BigInt(500),
           auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null,
-        }])
-        .mockResolvedValueOnce([{ max_amount: null }]); // no prior bids
+        }]);
+      mockTx.$queryRaw.mockResolvedValueOnce([{ max_amount: null }]); // no prior bids
       mockTx.bid.create.mockResolvedValueOnce(STUB_BID);
       return fn(mockTx);
     });
@@ -112,12 +114,12 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
   it('BC6: placeBid — second bid outbids first and marks previous outbid', async () => {
     const STUB_BID = { id: BigInt(100), amount_cents: BigInt(2500), status: 'accepted' };
     mockPrisma.$transaction.mockImplementationOnce(async (fn: any) => {
-      mockTx.$queryRaw
+      mockTx.$queryRawUnsafe
         .mockResolvedValueOnce([{
-          id: 1, status: 'open', bid_increment_cents: BigInt(500),
+          id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: BigInt(500),
           auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null,
-        }])
-        .mockResolvedValueOnce([{ max_amount: BigInt(2000) }]); // existing best = 2000, min = 2500
+        }]);
+      mockTx.$queryRaw.mockResolvedValueOnce([{ max_amount: BigInt(2000) }]); // existing best = 2000, min = 2500
       mockTx.bid.updateMany.mockResolvedValueOnce({ count: 1 });
       mockTx.bid.create.mockResolvedValueOnce(STUB_BID);
       return fn(mockTx);
