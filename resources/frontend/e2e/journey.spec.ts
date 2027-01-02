@@ -140,7 +140,7 @@ test('a buyer makes an offer, the artist accepts it, and the buyer pays', async 
     expect((await stripe()).sessions).toHaveLength(1); // the second click opened the same page
 
     await artist.page.goto('/dashboard/sales');
-    await expect(artist.page.getByRole('listitem').filter({ hasText: DIRECT })).toContainText('Sold.');
+    await expect(artist.page.getByRole('listitem').filter({ hasText: DIRECT })).toContainText('Sold for €250.05. The buyer has paid.');
 });
 
 test('the staff sees the shares, and money that was given back', async () => {
