@@ -253,8 +253,7 @@ describe('Phase 0.3U — AdminController', () => {
   });
 
   it.each([
-    ['GET', 'settlements/1/statement'], ['POST', 'books'], ['PATCH', 'books/1'], ['POST', 'book-categories'], ['PATCH', 'book-categories/1'],
-    ['DELETE', 'book-categories/1'], ['GET', 'books/1/reviews/pending'], ['PATCH', 'books/1/reviews/1/approve'], ['DELETE', 'books/1/reviews/1'],
+    ['GET', 'settlements/1/statement'],
   ])('%s %s says that it does not work yet', async (method, url) => {
     expect((await inject(method, url)).statusCode).toBe(501);
   });

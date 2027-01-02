@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { LibraryService } from './library.service';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
@@ -55,9 +56,10 @@ export class LibraryController {
 
   /** GET /api/v1/books/:slug */
   @Get(':slug')
-  @ApiOperation({ summary: 'Show a published book by slug' })
-  async show(@Param('slug') slug: string) {
-    const book = await this.library.getBook(slug);
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiOperation({ summary: 'Show a published book by slug or id' })
+  async show(@Param('slug') slug: string, @CurrentUser() user?: AuthenticatedUser) {
+    const book = await this.library.getBook(slug, user?.id);
     if (!book) throw new NotFoundException(`Book "${slug}" not found`);
     return book;
   }
@@ -71,8 +73,8 @@ export class LibraryController {
   @Roles('admin', 'operator')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Publish a book (admin/operator)' })
-  async publish(@Param('slug') slug: string) {
-    return this.library.publishBook(slug);
+  async publish(@Param('slug') slug: string, @CurrentUser() user: AuthenticatedUser, @Body() body?: { review_note?: string }) {
+    return this.library.publishBook(slug, user.id, body?.review_note);
   }
 
   @Patch(':slug/unpublish')
@@ -81,8 +83,8 @@ export class LibraryController {
   @Roles('admin', 'operator')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Unpublish a book (admin/operator)' })
-  async unpublish(@Param('slug') slug: string) {
-    return this.library.unpublishBook(slug);
+  async unpublish(@Param('slug') slug: string, @CurrentUser() user: AuthenticatedUser, @Body() body?: { review_note?: string }) {
+    return this.library.unpublishBook(slug, user.id, body?.review_note);
   }
 
   @Get(':slug/reviews')
@@ -103,7 +105,7 @@ export class LibraryController {
   async createReview(
     @Param('slug') slug: string,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { rating: number; comment?: string },
+    @Body() body: { rating?: number; headline?: string; body?: string },
   ) {
     return this.library.createReview(slug, user.id, body);
   }
@@ -135,16 +137,15 @@ export class LibraryController {
   }
 
   @Post(':slug/grant')
-  @HttpCode(200)
+  @HttpCode(201)
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin', 'operator')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Grant book access to a user (admin/operator)' })
   async grant(
     @Param('slug') slug: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { user_id: number },
+    @Body() body: { user_id?: number },
   ) {
-    return this.library.grantAccess(slug, user.id, body.user_id);
+    return this.library.grantAccess(slug, body?.user_id);
   }
 }

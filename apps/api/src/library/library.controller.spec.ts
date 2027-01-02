@@ -196,7 +196,7 @@ describe('Phase 0.3U — LibraryController', () => {
     expect(body).toHaveProperty('status', 'ok');
   });
 
-  it('LB12: POST /books/my-book/grant (admin) returns 200', async () => {
+  it('LB12: POST /books/my-book/grant (admin) returns 201', async () => {
     const adminToken = sign({ sub: 1, role: 'admin' }, TEST_SECRET, { expiresIn: '1h' });
     const res = await (app as NestFastifyApplication).inject({
       method: 'POST',
@@ -204,7 +204,7 @@ describe('Phase 0.3U — LibraryController', () => {
       headers: { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' },
       payload: JSON.stringify({ user_id: 42 }),
     });
-    expect(res.statusCode).toBe(200);
+    expect(res.statusCode).toBe(201);
     const body = JSON.parse(res.payload);
     expect(body).toHaveProperty('status', 'ok');
   });
