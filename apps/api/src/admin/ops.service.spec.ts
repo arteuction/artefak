@@ -19,6 +19,8 @@ const mockPrisma = {
   domain_events: { findMany: fn(), findFirst: fn(), count: fn(), update: fn() },
   transfer_outbox: { findMany: fn(), findUnique: fn(), updateMany: fn(), count: fn() },
   reserves: { findMany: fn(), count: fn() },
+  consignments: { count: fn() },
+  donor_fiscal_years: { findMany: fn() },
   $transaction: fn(),
 };
 
@@ -35,12 +37,12 @@ describe('Phase 0.3V — OpsService', () => {
   beforeEach(() => { jest.clearAllMocks(); });
 
   it('OP1: summary — counts via $transaction', async () => {
-    mockPrisma.$transaction.mockResolvedValueOnce([3, 1, 2]);
+    mockPrisma.$transaction.mockResolvedValueOnce([3, 1, 2, 5, [{ donor_id: 1n }]]);
     const result = await svc.summary();
     expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
     expect(result.data.pending_domain_events).toBe(3);
     expect(result.data.failed_outbox).toBe(1);
-    expect(result.data.open_reserves).toBe(2);
+    expect(result.data).toMatchObject({ open_reserves: 2, active_consignments: 5, fy_incomplete_donors: 1 });
   });
 
   it('OP2: pendingDomainEvents — queries domain_events status=pending', async () => {

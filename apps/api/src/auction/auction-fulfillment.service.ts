@@ -1,5 +1,6 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { optionalText, text } from '../common/input';
 import { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 
@@ -111,13 +112,3 @@ const ITEM = {
   bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true } },
 } as const;
 type LockedItem = Prisma.AuctionItemGetPayload<{ include: typeof ITEM }>;
-
-function text(value: unknown, field: string, max: number): string {
-  if (typeof value !== 'string' || value.trim() === '' || value.trim().length > max)
-    throw new UnprocessableEntityException(`${field} is required, with at most ${max} characters.`);
-  return value.trim();
-}
-
-function optionalText(value: unknown, field: string, max: number): string | null {
-  return value === undefined || value === null || value === '' ? null : text(value, field, max);
-}

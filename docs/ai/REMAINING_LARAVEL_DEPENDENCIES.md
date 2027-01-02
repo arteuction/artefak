@@ -181,6 +181,11 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | L12 | `PlaceBid` and `ReAuthorizeBid` accept a payment that still waits for the bank's confirmation (`requires_action`) as authorized, so a bid can win without reserved money | NestJS accepts only `requires_capture` |
 | L13 | A maximum bid is stored, but nothing bids for the user. The ruleset switches for it are ignored, and raising it a second time fails on a unique key | NestJS answers 501 until automatic bidding exists |
 | L14 | A won item can never be shipped: `ShipAuctionItem` needs a delivery record, which only `FulfillAuctionItem::createRecord` creates, and nothing calls it. After it, the status would be `preparing`, while `ShipAuctionItem` needs `paid` | NestJS has `POST /auction-items/{item}/shipping-address` for the winner |
+| L15 | Any operator can make themselves or anybody else an admin (`PATCH /admin/users/{user}`), and role changes are not logged | In NestJS only an admin changes roles, not their own, and it is logged |
+| L16 | The ruleset form accepts `highest_wins`, `reject_tie`, `auto_increment` and `cap`, which the columns do not have, and refuses the values that they do have | NestJS accepts the values of the columns |
+| L17 | The ZKPO report reads `donations.donated_at`, a column that does not exist, so it always fails | Fixed in NestJS |
+| L18 | API keys are issued, but no route checks them | Same in NestJS |
+| L19 | Split profiles can be created and deprecated, but settlements use the shares written in the code | Same in NestJS |
 
 **Open, in NestJS:**
 
@@ -265,15 +270,19 @@ Both applications have the same routes: of the 248 in Laravel, NestJS lacks only
 
 Implemented on this date: lots (create, change, lifecycle, bids), consignments, disputes, offers on the seller's lots, paid bids, renewing an expired authorization, shipping and delivery of auction items, and the watchlist, which now uses the same rows as Laravel.
 
+The admin area followed: audit log, roles, rulesets, split profiles, reconciliation, payouts, evidence, API clients, partners, domain events, ArtMetro routes and the operations reports.
+
+These answer 501 instead of a made-up success: the PDF statement of a settlement, managing the library as an admin, recording an impact event of an SDG claim, and a maximum bid.
+
 Still a fixed answer:
 
 | Area | Routes |
 |---|---|
-| Admin | Users, settlement lines and transfer outbox lists; evidence, API clients, partner onboarding and domain events |
 | Library | Categories, authors, files, reviews, purchase, granting and revoking access |
 | Artworks and lots | Provenance graph of a lot, Linked Art, EDM, IIIF, QR codes |
 | Privacy | Data export and erasure requests under `/me` |
-| Impact | Evidence of an impact project, recording an SDG claim |
+| Impact | Evidence of an impact project |
+| Old ArtMetro routes | Artifact page, scans, visits, linking a lot |
 
 ### Bids and payment
 

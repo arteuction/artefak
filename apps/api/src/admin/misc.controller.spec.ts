@@ -1,102 +1,57 @@
-/**
- * Phase 0.3U — Misc stub controllers tests
- *
- * EV1  GET  /evidence               — 200
- * EV2  GET  /evidence/1            — 200 (show)
- * EV3  POST /evidence/1/verify      — 200 { verified: true }
- * AC1  GET  /api-clients            — 200
- * AC2  POST /api-clients            — 201
- * AC3  DELETE /api-clients/1        — 200 { deleted: true }
- * PT1  POST /partners/onboard       — 201 { onboarded: true }
- * DE1  GET  /domain-events          — 200
- * SD1  POST /sdg-claims/1/impact-events — 201 { recorded: true }
- */
-
-import { Test, TestingModule } from '@nestjs/testing';
+/** Evidence, API clients, partners and domain events: who may call them and what they call. */
+import { Test } from '@nestjs/testing';
 import { NestFastifyApplication, FastifyAdapter } from '@nestjs/platform-fastify';
-import { ExecutionContext, INestApplication } from '@nestjs/common';
-import { EvidenceController, ApiClientController, PartnerController, DomainEventController, SdgClaimImpactController } from './misc.controller';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { ApiClientsService } from './api-clients.service';
+import { BackOfficeService } from './back-office.service';
+import { EvidenceController, ApiClientController, PartnerController, DomainEventController, SdgClaimImpactController } from './misc.controller';
 
-const mockJwtGuard = {
-  canActivate: (ctx: ExecutionContext) => {
-    ctx.switchToHttp().getRequest().user = { id: 1, role: 'admin' };
-    return true;
-  },
-};
+let role = 'admin';
+const guard = { canActivate: (ctx: any) => { ctx.switchToHttp().getRequest().user = { id: 7, role }; return true; } };
+const call = (method: string) => (...args: unknown[]) => ({ method, args });
+const office = { evidenceList: call('evidenceList'), evidence: call('evidence'), verifyEvidence: call('verifyEvidence'), domainEvents: call('domainEvents') };
+const clients = { list: call('list'), create: call('create'), revoke: call('revoke'), onboardPartner: call('onboardPartner') };
 
-describe('Phase 0.3U — Misc stub controllers', () => {
-  let app: INestApplication;
+describe('Evidence, API clients, partners and domain events', () => {
+  let app: NestFastifyApplication;
 
   beforeAll(async () => {
-    const module: TestingModule = await Test.createTestingModule({
+    const module = await Test.createTestingModule({
       controllers: [EvidenceController, ApiClientController, PartnerController, DomainEventController, SdgClaimImpactController],
-    })
-      .overrideGuard(JwtAuthGuard)
-      .useValue(mockJwtGuard)
-      .compile();
-
+      providers: [{ provide: BackOfficeService, useValue: office }, { provide: ApiClientsService, useValue: clients }],
+    }).overrideGuard(JwtAuthGuard).useValue(guard).compile();
     app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
-    app.setGlobalPrefix('api/v1');
     await app.init();
-    await (app as NestFastifyApplication).getHttpAdapter().getInstance().ready();
+    await app.getHttpAdapter().getInstance().ready();
   });
-
+  beforeEach(() => { role = 'admin'; });
   afterAll(async () => { await app.close(); });
 
-  it('EV1: GET /evidence returns 200', async () => {
-    const res = await (app as NestFastifyApplication).inject({ method: 'GET', url: '/api/v1/evidence' });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('data');
+  const inject = (method: any, url: string) => app.inject({ method, url, payload: method === 'POST' ? { a: 1 } : undefined });
+
+  it.each([
+    ['GET', '/evidence?type=x', 200, 'evidenceList', [{ type: 'x' }]],
+    ['GET', '/evidence/3', 200, 'evidence', [3]],
+    ['POST', '/evidence/3/verify', 200, 'verifyEvidence', [7, 3, { a: 1 }]],
+    ['GET', '/api-clients', 200, 'list', [{}]],
+    ['POST', '/api-clients', 201, 'create', [7, { a: 1 }]],
+    ['POST', '/partners/onboard', 201, 'onboardPartner', [7, { a: 1 }]],
+    ['GET', '/domain-events', 200, 'domainEvents', [{}]],
+  ])('%s %s answers %i through %s', async (method, url, status, name, args) => {
+    const res = await inject(method, url);
+    expect(res.statusCode).toBe(status);
+    expect(res.json()).toEqual({ method: name, args });
   });
 
-  it('EV2: GET /evidence/1 returns 200 (show)', async () => {
-    const res = await (app as NestFastifyApplication).inject({ method: 'GET', url: '/api/v1/evidence/1' });
-    expect(res.statusCode).toBe(200);
+  it('revoking a key answers 204, and recording an impact event 501', async () => {
+    expect((await inject('DELETE', '/api-clients/3')).statusCode).toBe(204);
+    expect((await inject('POST', '/sdg-claims/1/impact-events')).statusCode).toBe(501);
   });
 
-  it('EV3: POST /evidence/1/verify returns 200 with verified flag', async () => {
-    const res = await (app as NestFastifyApplication).inject({ method: 'POST', url: '/api/v1/evidence/1/verify', payload: {} });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.verified).toBe(true);
+  it('operators see evidence, but no keys, partners or events', async () => {
+    role = 'operator';
+    expect((await inject('GET', '/evidence')).statusCode).toBe(200);
+    for (const [method, url] of [['GET', '/api-clients'], ['POST', '/api-clients'], ['POST', '/partners/onboard'], ['GET', '/domain-events']])
+      expect((await inject(method, url)).statusCode).toBe(403);
   });
-
-  it('AC1: GET /api-clients returns 200', async () => {
-    const res = await (app as NestFastifyApplication).inject({ method: 'GET', url: '/api/v1/api-clients' });
-    expect(res.statusCode).toBe(200);
-  });
-
-  it('AC2: POST /api-clients returns 201', async () => {
-    const res = await (app as NestFastifyApplication).inject({ method: 'POST', url: '/api/v1/api-clients', payload: {} });
-    expect(res.statusCode).toBe(201);
-  });
-
-  it('AC3: DELETE /api-clients/1 returns 200', async () => {
-    const res = await (app as NestFastifyApplication).inject({ method: 'DELETE', url: '/api/v1/api-clients/1' });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.deleted).toBe(true);
-  });
-
-  it('PT1: POST /partners/onboard returns 201', async () => {
-    const res = await (app as NestFastifyApplication).inject({ method: 'POST', url: '/api/v1/partners/onboard', payload: { name: 'Partner X' } });
-    expect(res.statusCode).toBe(201);
-    const body = JSON.parse(res.payload);
-    expect(body.onboarded).toBe(true);
-  });
-
-  it('DE1: GET /domain-events returns 200', async () => {
-    const res = await (app as NestFastifyApplication).inject({ method: 'GET', url: '/api/v1/domain-events' });
-    expect(res.statusCode).toBe(200);
-  });
-
-  it('SD1: POST /sdg-claims/1/impact-events returns 201', async () => {
-    const res = await (app as NestFastifyApplication).inject({ method: 'POST', url: '/api/v1/sdg-claims/1/impact-events', payload: { value: 42 } });
-    expect(res.statusCode).toBe(201);
-    const body = JSON.parse(res.payload);
-    expect(body.recorded).toBe(true);
-  });
-
 });

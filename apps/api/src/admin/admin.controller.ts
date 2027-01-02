@@ -3,9 +3,14 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
+import { CurrentUser } from '../auth/current-user.decorator';
+import type { AuthenticatedUser } from '../auth/auth.types';
+import { notImplemented } from '../common/not-implemented';
 import { AdminService } from './admin.service';
+import { ArtmetroAdminService } from './artmetro-admin.service';
+import { BackOfficeService } from './back-office.service';
 
-const stub = (extra?: object) => ({ status: 'ok', ...extra });
+type Json = Record<string, any>;
 
 @ApiTags('admin')
 @ApiBearerAuth()
@@ -13,22 +18,21 @@ const stub = (extra?: object) => ({ status: 'ok', ...extra });
 @Roles('admin', 'operator')
 @Controller('admin')
 export class AdminController {
-  constructor(private readonly adminService: AdminService) {}
+  constructor(
+    private readonly adminService: AdminService,
+    private readonly office: BackOfficeService,
+    private readonly artmetro: ArtmetroAdminService,
+  ) {}
 
   // ── Audit log ────────────────────────────────────────────────────────────────
 
   @Get('audit-log')
   @ApiOperation({ summary: 'List admin audit log' })
-  auditLog(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.adminService.listAuditLog(page, perPage);
-  }
+  auditLog(@Query() query: Json) { return this.office.auditLog(query); }
 
   @Get('audit-log/:id')
   @ApiOperation({ summary: 'Get audit log entry' })
-  auditLogEntry() { return stub(); }
+  auditLogEntry(@Param('id', ParseIntPipe) id: number) { return this.office.auditEntry(id); }
 
   // ── Settlements ──────────────────────────────────────────────────────────────
 
@@ -49,24 +53,44 @@ export class AdminController {
 
   @Get('settlements/:id/statement')
   @ApiOperation({ summary: 'Get settlement statement' })
-  statement() { return stub(); }
+  statement() { return notImplemented('The PDF statement'); }
 
-  // ── Reconciliation (stubs — requires separate reconciliation engine) ──────────
+  // ── Reconciliation ───────────────────────────────────────────────────────────
 
-  @Get('reconciliation-runs') @ApiOperation({ summary: 'List reconciliation runs' }) reconRuns() { return { data: [], meta: { total: 0 } }; }
-  @Get('reconciliation-runs/:id') @ApiOperation({ summary: 'Get reconciliation run' }) reconRun() { return stub(); }
-  @Post('reconciliation-runs') @HttpCode(201) @ApiOperation({ summary: 'Create reconciliation run' }) createReconRun() { return stub(); }
-  @Get('reconciliation-mismatches') @ApiOperation({ summary: 'List mismatches' }) mismatches() { return { data: [], meta: { total: 0 } }; }
-  @Get('reconciliation-mismatches/:id') @ApiOperation({ summary: 'Get mismatch' }) mismatch() { return stub(); }
-  @Patch('reconciliation-mismatches/:id') @ApiOperation({ summary: 'Update mismatch' }) updateMismatch() { return stub(); }
+  @Get('reconciliation-runs') @ApiOperation({ summary: 'List reconciliation runs' })
+  reconRuns(@Query() query: Json) { return this.office.reconciliationRuns(query); }
 
-  // ── ArtMetro (stubs) ──────────────────────────────────────────────────────────
+  @Get('reconciliation-runs/:id') @ApiOperation({ summary: 'Get reconciliation run' })
+  reconRun(@Param('id', ParseIntPipe) id: number) { return this.office.reconciliationRun(id); }
 
-  @Post('artmetro/routes') @HttpCode(201) @ApiOperation({ summary: 'Create artmetro route' }) createRoute() { return stub(); }
-  @Patch('artmetro/routes/:route') @ApiOperation({ summary: 'Update artmetro route' }) updateRoute() { return stub(); }
-  @Patch('artmetro/routes/:route/publish') @ApiOperation({ summary: 'Toggle artmetro route publish' }) toggleRoute() { return stub(); }
-  @Post('artmetro/routes/:route/stops') @HttpCode(201) @ApiOperation({ summary: 'Add stop to artmetro route' }) addStop() { return stub(); }
-  @Delete('artmetro/routes/:route/stops/:stop') @HttpCode(200) @ApiOperation({ summary: 'Remove stop from artmetro route' }) removeStop() { return stub(); }
+  @Post('reconciliation-runs') @HttpCode(201) @ApiOperation({ summary: 'Compare our totals of a period with those of Stripe' })
+  createReconRun(@CurrentUser() user: AuthenticatedUser, @Body() body: Json) { return this.office.reconcile(user.id, body); }
+
+  @Get('reconciliation-mismatches') @ApiOperation({ summary: 'List mismatches' })
+  mismatches(@Query() query: Json) { return this.office.mismatches(query); }
+
+  @Get('reconciliation-mismatches/:id') @ApiOperation({ summary: 'Get mismatch' })
+  mismatch(@Param('id', ParseIntPipe) id: number) { return this.office.mismatch(id); }
+
+  @Patch('reconciliation-mismatches/:id') @ApiOperation({ summary: 'Update mismatch' })
+  updateMismatch(@Param('id', ParseIntPipe) id: number, @Body() body: Json) { return this.office.updateMismatch(id, body); }
+
+  // ── ArtMetro ─────────────────────────────────────────────────────────────────
+
+  @Post('artmetro/routes') @HttpCode(201) @ApiOperation({ summary: 'Create artmetro route' })
+  createRoute(@Body() body: Json) { return this.artmetro.createRoute(body); }
+
+  @Patch('artmetro/routes/:route') @ApiOperation({ summary: 'Update artmetro route' })
+  updateRoute(@Param('route', ParseIntPipe) id: number, @Body() body: Json) { return this.artmetro.updateRoute(id, body); }
+
+  @Patch('artmetro/routes/:route/publish') @ApiOperation({ summary: 'Toggle artmetro route publish' })
+  toggleRoute(@Param('route', ParseIntPipe) id: number) { return this.artmetro.togglePublish(id); }
+
+  @Post('artmetro/routes/:route/stops') @HttpCode(201) @ApiOperation({ summary: 'Add stop to artmetro route' })
+  addStop(@Param('route', ParseIntPipe) id: number, @Body() body: Json) { return this.artmetro.addStop(id, body); }
+
+  @Delete('artmetro/routes/:route/stops/:stop') @HttpCode(204) @ApiOperation({ summary: 'Remove stop from artmetro route' })
+  removeStop(@Param('route', ParseIntPipe) id: number, @Param('stop', ParseIntPipe) stopId: number) { return this.artmetro.removeStop(id, stopId); }
 
   // ── Users ────────────────────────────────────────────────────────────────────
 
@@ -90,8 +114,9 @@ export class AdminController {
   updateUser(
     @Param('user', ParseIntPipe) userId: number,
     @Body() body: { role?: string; name?: string },
+    @CurrentUser() actor: AuthenticatedUser,
   ) {
-    return this.adminService.updateUser(userId, body);
+    return this.adminService.updateUser(userId, body, actor);
   }
 
   // ── Ledger & refunds ──────────────────────────────────────────────────────────
@@ -114,11 +139,16 @@ export class AdminController {
     return this.adminService.listRefunds(page, perPage);
   }
 
-  // ── Split profiles (stubs — complex ruleset logic) ───────────────────────────
+  // ── Split profiles ───────────────────────────────────────────────────────────
 
-  @Get('split-profiles') @ApiOperation({ summary: 'List split profiles' }) splitProfiles() { return { data: [], meta: { total: 0 } }; }
-  @Post('split-profiles') @HttpCode(201) @ApiOperation({ summary: 'Create split profile' }) createSplitProfile() { return stub(); }
-  @Patch('split-profiles/:id/deprecate') @ApiOperation({ summary: 'Deprecate split profile' }) deprecateSplitProfile() { return stub(); }
+  @Get('split-profiles') @ApiOperation({ summary: 'List split profiles' })
+  splitProfiles(@Query() query: Json) { return this.office.splitProfiles(query); }
+
+  @Post('split-profiles') @HttpCode(201) @ApiOperation({ summary: 'Create split profile version' })
+  createSplitProfile(@CurrentUser() user: AuthenticatedUser, @Body() body: Json) { return this.office.createSplitProfile(user.id, body); }
+
+  @Patch('split-profiles/:id/deprecate') @ApiOperation({ summary: 'Deprecate split profile' })
+  deprecateSplitProfile(@CurrentUser() user: AuthenticatedUser, @Param('id', ParseIntPipe) id: number) { return this.office.deprecateSplitProfile(user.id, id); }
 
   // ── Settlement lines ──────────────────────────────────────────────────────────
 
@@ -138,23 +168,30 @@ export class AdminController {
     return this.adminService.disburseSettlementLine(id);
   }
 
-  // ── Books / book categories (stubs) ──────────────────────────────────────────
+  // ── Books / book categories (not implemented yet) ──────────────────────────────────────────
 
-  @Post('books') @HttpCode(201) @ApiOperation({ summary: 'Create book (admin)' }) createBook() { return stub(); }
-  @Patch('books/:book') @ApiOperation({ summary: 'Update book (admin)' }) updateBook() { return stub(); }
-  @Post('book-categories') @HttpCode(201) @ApiOperation({ summary: 'Create book category (admin)' }) createBookCategory() { return stub(); }
-  @Patch('book-categories/:category') @ApiOperation({ summary: 'Update book category' }) updateBookCategory() { return stub(); }
-  @Delete('book-categories/:category') @HttpCode(200) @ApiOperation({ summary: 'Delete book category' }) deleteBookCategory() { return stub(); }
-  @Get('books/:book/reviews/pending') @ApiOperation({ summary: 'List pending book reviews' }) pendingReviews() { return { data: [], meta: { total: 0 } }; }
-  @Patch('books/:book/reviews/:review/approve') @ApiOperation({ summary: 'Approve book review' }) approveReview() { return stub(); }
-  @Delete('books/:book/reviews/:review') @HttpCode(200) @ApiOperation({ summary: 'Delete book review' }) deleteReview() { return stub(); }
+  @Post('books') @HttpCode(201) @ApiOperation({ summary: 'Create book (admin)' }) createBook() { return notImplemented('Managing the library'); }
+  @Patch('books/:book') @ApiOperation({ summary: 'Update book (admin)' }) updateBook() { return notImplemented('Managing the library'); }
+  @Post('book-categories') @HttpCode(201) @ApiOperation({ summary: 'Create book category (admin)' }) createBookCategory() { return notImplemented('Managing the library'); }
+  @Patch('book-categories/:category') @ApiOperation({ summary: 'Update book category' }) updateBookCategory() { return notImplemented('Managing the library'); }
+  @Delete('book-categories/:category') @HttpCode(200) @ApiOperation({ summary: 'Delete book category' }) deleteBookCategory() { return notImplemented('Managing the library'); }
+  @Get('books/:book/reviews/pending') @ApiOperation({ summary: 'List pending book reviews' }) pendingReviews() { return notImplemented('Managing the library'); }
+  @Patch('books/:book/reviews/:review/approve') @ApiOperation({ summary: 'Approve book review' }) approveReview() { return notImplemented('Managing the library'); }
+  @Delete('books/:book/reviews/:review') @HttpCode(200) @ApiOperation({ summary: 'Delete book review' }) deleteReview() { return notImplemented('Managing the library'); }
 
-  // ── Rulesets (stubs) ──────────────────────────────────────────────────────────
+  // ── Rulesets ─────────────────────────────────────────────────────────────────
 
-  @Get('rulesets') @ApiOperation({ summary: 'List rulesets' }) rulesets() { return { data: [], meta: { total: 0 } }; }
-  @Get('rulesets/:ruleset') @ApiOperation({ summary: 'Get ruleset' }) ruleset() { return stub(); }
-  @Post('rulesets') @HttpCode(201) @ApiOperation({ summary: 'Create ruleset' }) createRuleset() { return stub(); }
-  @Patch('rulesets/:ruleset') @ApiOperation({ summary: 'Update ruleset' }) updateRuleset() { return stub(); }
+  @Get('rulesets') @ApiOperation({ summary: 'List rulesets' })
+  rulesets() { return this.office.rulesets(); }
+
+  @Get('rulesets/:ruleset') @ApiOperation({ summary: 'Get ruleset' })
+  ruleset(@Param('ruleset', ParseIntPipe) id: number) { return this.office.ruleset(id); }
+
+  @Post('rulesets') @HttpCode(201) @ApiOperation({ summary: 'Create ruleset' })
+  createRuleset(@Body() body: Json) { return this.office.createRuleset(body); }
+
+  @Patch('rulesets/:ruleset') @ApiOperation({ summary: 'Update ruleset' })
+  updateRuleset(@Param('ruleset', ParseIntPipe) id: number, @Body() body: Json) { return this.office.updateRuleset(id, body); }
 
   // ── Transfer outbox ───────────────────────────────────────────────────────────
 
@@ -173,10 +210,13 @@ export class AdminController {
     return this.adminService.getTransferOutboxItem(id);
   }
 
-  // ── Connected payouts (stubs) ─────────────────────────────────────────────────
+  // ── Connected payouts ────────────────────────────────────────────────────────
 
-  @Get('connected-payouts') @ApiOperation({ summary: 'List connected payouts' }) connectedPayouts() { return { data: [], meta: { total: 0 } }; }
-  @Get('connected-payouts/:id') @ApiOperation({ summary: 'Get connected payout' }) connectedPayout() { return stub(); }
+  @Get('connected-payouts') @ApiOperation({ summary: 'List connected payouts' })
+  connectedPayouts(@Query() query: Json) { return this.office.connectedPayouts(query); }
+
+  @Get('connected-payouts/:id') @ApiOperation({ summary: 'Get connected payout' })
+  connectedPayout(@Param('id', ParseIntPipe) id: number) { return this.office.connectedPayout(id); }
 
   // ── Auctions admin ────────────────────────────────────────────────────────────
 
