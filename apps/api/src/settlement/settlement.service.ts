@@ -57,7 +57,7 @@ export class SettlementService {
       this.prisma.settlements.findMany({
         skip,
         take: perPage,
-        orderBy: { created_at: 'desc' },
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
         include: { settlement_lines: { select: { id: true, recipient_type: true, amount_cents: true, status: true } } },
       }),
       this.prisma.settlements.count(),

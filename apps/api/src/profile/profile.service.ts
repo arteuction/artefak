@@ -80,7 +80,7 @@ export class ProfileService {
           artworks: { select: { id: true, title: true, slug: true, medium: true } },
           galleries: { select: { id: true, name: true, slug: true } },
         },
-        orderBy: [{ created_at: 'desc' }],
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
         skip,
         take: perPage,
       }),
@@ -139,7 +139,7 @@ export class ProfileService {
 
   private async offers(where: Prisma.sell_now_offersWhereInput, page: number, per_page: number) {
     const { data, meta } = await paged(this.prisma.sell_now_offers, {
-      where, orderBy: [{ created_at: 'desc' }],
+      where, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
       select: {
         id: true, art_lot_id: true, buyer_id: true, offered_price_cents: true, counter_price_cents: true, agreed_price_cents: true,
         currency: true, status: true, expires_at: true, notes: true, created_at: true, updated_at: true, stripe_payment_intent_id: true,

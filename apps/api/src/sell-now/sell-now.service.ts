@@ -116,7 +116,7 @@ export class SellNowService {
             },
           },
         },
-        orderBy: [{ created_at: 'desc' }],
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
         skip,
         take: perPage,
       }),

@@ -147,7 +147,7 @@ export class AuctionService {
       select: {
         id: true, amount_cents: true, status: true, created_at: true, // not the type: others would learn of an automatic bid
       },
-      orderBy: [{ created_at: 'desc' }],
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
     });
   }
 

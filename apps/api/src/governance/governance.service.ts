@@ -25,7 +25,7 @@ export class GovernanceService {
     return this.prisma.governance_policies.findMany({
       where: { is_active: true },
       select: { id: true, type: true, version: true, effective_from: true, content_url: true, created_at: true },
-      orderBy: [{ effective_from: 'desc' }],
+      orderBy: [{ effective_from: 'desc' }, { id: 'desc' }],
     });
   }
 

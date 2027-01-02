@@ -24,7 +24,7 @@ export class ArtistService {
           id: true, display_name: true, slug: true, bio: true,
           website: true, instagram_handle: true, status: true, created_at: true,
         },
-        orderBy: [{ display_name: 'asc' }],
+        orderBy: [{ display_name: 'asc' }, { id: 'asc' }],
         skip,
         take: perPage,
       }),

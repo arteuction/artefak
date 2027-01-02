@@ -95,7 +95,7 @@ export class DonationService {
           id: true, donation_recipient_id: true, donated_cents: true, currency: true, impact_project_id: true, created_at: true,
           donation_recipients: { select: { id: true, name: true, eik: true } },
         },
-        orderBy: [{ created_at: 'asc' }],
+        orderBy: [{ created_at: 'asc' }, { id: 'asc' }],
       }),
     ]);
     return {

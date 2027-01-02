@@ -168,7 +168,7 @@ export class SchedulerService {
     const due = await this.prisma.transfer_outbox.findMany({
       where: { status: 'pending' as any, next_attempt_at: { lte: now } },
       select: { id: true, settlement_line_id: true },
-      orderBy: [{ next_attempt_at: 'asc' }],
+      orderBy: [{ next_attempt_at: 'asc' }, { id: 'asc' }],
       take: 20,
     });
 
