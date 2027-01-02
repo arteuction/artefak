@@ -175,14 +175,6 @@ export class SchedulerService {
 
   private async handleDomainEvent(eventType: string, payload: unknown): Promise<void> {
     switch (eventType) {
-      case 'artwork.derivatives_requested': {
-        const p = payload as { artwork_id: number; slug: string };
-        this.logger.log(`Generating derivatives for artwork ${p.slug} (id=${p.artwork_id})`);
-        // Real derivative generation (resize, watermark) would dispatch to an image
-        // processing worker here. For now we log and mark complete so the outbox
-        // does not retry indefinitely; the image pipeline is an M2 infrastructure task.
-        break;
-      }
       case 'artwork.published':
       case 'auction.closed':
       case 'bid.won':

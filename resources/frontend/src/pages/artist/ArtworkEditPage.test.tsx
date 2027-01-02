@@ -28,7 +28,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 });
 
 vi.mock('@/components/ArtworkImageUpload', () => ({
-    default: () => <div data-testid="image-upload-mock" />,
+    default: ({ onComplete }: { onComplete: () => void }) => <button data-testid="image-upload-mock" onClick={onComplete}>upload</button>,
 }));
 
 // ── Wrapper ───────────────────────────────────────────────────────────────────
@@ -114,6 +114,17 @@ describe('ArtworkEditPage — form pre-population', () => {
         render(<Wrapper><ArtworkEditPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изгрев над София' }));
         expect(screen.getByTestId('image-upload-mock')).toBeInTheDocument();
+    });
+
+    it('shows the new image as soon as it was checked', async () => {
+        vi.stubEnv('VITE_STORAGE_URL', 'https://cdn.test');
+        mockGet.mockResolvedValueOnce({ data: makeArtwork({ status: 'draft', title: 'Boat', image_derivatives: null }) })
+            .mockResolvedValue({ data: makeArtwork({ status: 'draft', title: 'Boat', image_derivatives: { thumb: 'a/thumb.webp' } }) });
+        render(<Wrapper><ArtworkEditPage /></Wrapper>);
+        fireEvent.click(await screen.findByTestId('image-upload-mock'));
+        expect(await screen.findByRole('img', { name: 'Boat' })).toHaveAttribute('src', 'https://cdn.test/a/thumb.webp');
+        expect(screen.getByText('Image uploaded successfully.')).toBeInTheDocument();
+        vi.unstubAllEnvs();
     });
 
     it('does not show image upload for listed artwork', async () => {

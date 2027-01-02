@@ -8,6 +8,8 @@ import { NotFoundException, UnprocessableEntityException } from '@nestjs/common'
 import { ArtLotService } from './art-lot/art-lot.service';
 import { ArtistService } from './artist/artist.service';
 import { ArtworkService } from './artwork/artwork.service';
+import { ArtworkImageService } from './artwork/artwork-image.service';
+import sharp from 'sharp';
 import { AuctionService } from './auction/auction.service';
 import { BidConcurrencyService } from './auction/bid-concurrency.service';
 import { nextBidCents } from './auction/next-bid';
@@ -61,7 +63,7 @@ describeWithDb('What the website reads, on MariaDB', () => {
     const [{ name }] = await db.$queryRaw<[{ name: string }]>`SELECT DATABASE() AS name`;
     if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
     await cleanup();
-    artworks = new ArtworkService(db, { enabled: false } as any);
+    artworks = new ArtworkService(db);
     auctions = new AuctionService(db, {} as any); profile = new ProfileService(db);
 
     for (const [key, role] of [['artist', 'artist'], ['buyer', 'buyer'], ['rival', 'buyer']] as const)
@@ -132,6 +134,18 @@ describeWithDb('What the website reads, on MariaDB', () => {
     const mine = await profile.getMyArtworks(n('artist'), 1, 50);
     expect(mine.data.find((work) => work.id === created.id)).toMatchObject({ title: 'Stone', year_created: 1950, status: 'draft' });
     await db.artworks.deleteMany({ where: { title: { in: ['Stone', 'Камък'] }, user_id: id.artist } });
+  });
+
+  it('an uploaded picture is shown on the page of the artwork', async () => {
+    const work = await artworks.createArtwork(n('artist'), { title: 'Снимка' });
+    const files = new Map<string, Buffer>([[`quarantine/${work.id}/0b0e7a52-6f0d-4a43-9d6e-0f3b7a6c1d11`, await sharp({ create: { width: 30, height: 20, channels: 3, background: 'red' } }).png().toBuffer()]]);
+    const s3 = { read: async (key: string) => files.get(key) ?? null, write: async (key: string, bytes: Buffer) => { files.set(key, bytes); }, remove: async (key: string) => { files.delete(key); } };
+    const images = new ArtworkImageService(db, s3 as any, artworks);
+    const { image_derivatives: copies } = await images.confirm(work.slug, { id: n('artist'), role: 'artist' }, { key: [...files.keys()][0] });
+    expect(await artworks.showArtwork(work.slug, { id: n('artist'), role: 'artist' })).toMatchObject({ primary_image_status: 'confirmed', image_derivatives: copies });
+    expect(files.has(copies!.large)).toBe(true);
+    expect(await images.makeCopies(work.slug, { id: n('artist'), role: 'artist' })).toEqual({ image_derivatives: copies });
+    await db.artworks.delete({ where: { id: work.id } });
   });
 
   it('the page of an artist has the profile, the works and the last sales', async () => {

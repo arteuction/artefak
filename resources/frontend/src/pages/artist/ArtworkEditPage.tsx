@@ -1,8 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api';
-import type { Artwork } from '@/lib/api';
+import { api, imageUrl, type Artwork } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
 import { Button, Input, Spinner, Badge } from '@/components/ui';
 import ArtworkImageUpload from '@/components/ArtworkImageUpload';
@@ -48,6 +47,11 @@ export default function ArtworkEditPage() {
         enabled: !!slug,
     });
 
+    const imageChanged = () => {
+        void queryClient.invalidateQueries({ queryKey: ['artwork-edit', slug] });
+        void queryClient.invalidateQueries({ queryKey: ['my-artworks'] });
+    };
+
     const saveMutation = useMutation({
         mutationFn: async (data: Partial<EditPayload>) => {
             const res = await api.patch<Artwork>(`/artworks/${slug}`, data);
@@ -84,6 +88,7 @@ export default function ArtworkEditPage() {
     }
 
     const canSubmit = artwork.status === 'draft';
+    const image = imageUrl(artwork.image_derivatives?.thumb);
     const original = isOriginal ?? artwork.is_original;
 
     const handleSave = (e: FormEvent<HTMLFormElement>) => {
@@ -122,14 +127,19 @@ export default function ArtworkEditPage() {
             {canSubmit && (
                 <section className="mb-8">
                     <h2 className="text-base font-medium mb-3">Artwork image</h2>
+                    {image && <img src={image} alt={artwork.title} className="mb-3 h-40 w-40 rounded-[var(--radius-sm)] object-cover" />}
                     {uploadDone ? (
                         <div className="rounded-[var(--radius-lg)] border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">
-                            Image uploaded successfully. It will be processed for display shortly.
+                            Image uploaded successfully.
                         </div>
                     ) : (
                         <ArtworkImageUpload
                             artworkId={artwork.id}
-                            onComplete={() => setUploadDone(true)}
+                            onComplete={() => {
+                                setUploadDone(true);
+                                imageChanged();
+                            }}
+                            onLateChange={imageChanged}
                         />
                     )}
                 </section>

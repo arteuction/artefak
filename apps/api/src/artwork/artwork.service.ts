@@ -1,7 +1,6 @@
 import { Injectable, NotFoundException, ForbiddenException, BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
-import { S3Service } from '../s3/s3.service';
 import { PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
 import type { PublicArtwork } from './museum-formats';
 import { ARTWORK_FIELDS, artworkInput, artworkSlug, artworkView, MEDIUMS, WITH_ARTIST } from './artwork-view';
@@ -27,10 +26,7 @@ const canEdit = (artwork: { user_id: bigint }, user: Viewer | null) =>
 
 @Injectable()
 export class ArtworkService {
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly s3: S3Service,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   async listArtworks(query: ArtworksQuery = {}) {
     const { status, medium, artist_id: artistId, search = query.q, page = 1, perPage = 20 } = query;
@@ -72,7 +68,7 @@ export class ArtworkService {
   }
 
   /** The owner, admins and operators may change an artwork (Laravel ArtworkPolicy). */
-  private async getEditableArtwork(idOrSlug: string, userId: number, role: string) {
+  async getEditableArtwork(idOrSlug: string, userId: number, role: string) {
     const artwork = await this.getArtwork(idOrSlug);
     if (!canEdit(artwork, { id: userId, role })) throw new ForbiddenException();
     return artwork;
@@ -306,122 +302,6 @@ export class ArtworkService {
       orderBy: [{ transferred_at: 'desc' }],
     });
     return { data };
-  }
-
-  private static readonly ALLOWED_IMAGE_TYPES = new Set([
-    'image/jpeg', 'image/png', 'image/webp', 'image/tiff',
-  ]);
-  private static readonly MAX_IMAGE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
-
-  async presignImage(artworkIdOrSlug: string, user: Viewer, dto: { filename: string; content_type: string; size_bytes?: number }) {
-    const artwork = await this.getEditableArtwork(artworkIdOrSlug, user.id, user.role);
-
-    if (!ArtworkService.ALLOWED_IMAGE_TYPES.has(dto.content_type)) {
-      throw new BadRequestException(
-        `Unsupported image type "${dto.content_type}". Allowed: ${[...ArtworkService.ALLOWED_IMAGE_TYPES].join(', ')}`
-      );
-    }
-    if (dto.size_bytes !== undefined && dto.size_bytes > ArtworkService.MAX_IMAGE_SIZE_BYTES) {
-      throw new BadRequestException(`Image exceeds 50 MB limit (received ${dto.size_bytes} bytes)`);
-    }
-
-    // Upload to a private quarantine prefix — originals are never publicly accessible
-    // until content validation (magic bytes, decode check) has passed.
-    // See S3_SECURITY_VALIDATION.md for the full quarantine pipeline design.
-    const ext = dto.filename.split('.').pop() ?? 'bin';
-    const quarantineKey = `quarantine/${String(artwork.id)}/${Date.now()}.${ext}`;
-    const upload_url = this.s3.enabled
-      ? await this.s3.presignUpload(quarantineKey, dto.content_type)
-      : this.s3.stubUploadUrl(quarantineKey);
-    return { upload_url, key: quarantineKey, expires_in: 3600 };
-  }
-
-  async confirmImage(artworkIdOrSlug: string, user: Viewer, dto: { key: string }) {
-    const artwork = await this.getEditableArtwork(artworkIdOrSlug, user.id, user.role);
-
-    // Validate the key belongs to this artwork's quarantine prefix
-    if (typeof dto?.key !== 'string' || !dto.key.startsWith(`quarantine/${String(artwork.id)}/`)) {
-      throw new BadRequestException('key must be a quarantine key for this artwork');
-    }
-
-    // Image is uploaded but not yet verified — status remains pending_verification.
-    // It will not be served publicly until approveImage() is called by admin/operator
-    // after content validation (magic bytes, decode check).
-    await this.prisma.artworks.update({
-      where: { id: artwork.id },
-      data: {
-        primary_image_key: dto.key,
-        primary_image_status: 'processing', // quarantine → processing → confirmed
-        updated_at: new Date(),
-      },
-    });
-    return { confirmed: true, status: 'processing', updated_at: new Date().toISOString() };
-  }
-
-  /**
-   * Called by the image-processing worker (or admin override) after content validation.
-   * Sets primary_image_key to the permanent (non-quarantine) key and marks it confirmed.
-   */
-  async approveImage(artworkIdOrSlug: string, role: string, dto: { approved_key: string }) {
-    if (role !== 'admin' && role !== 'operator') throw new ForbiddenException('Insufficient permissions');
-    const artwork = await this.getArtwork(artworkIdOrSlug);
-
-    // Approved key must be in the permanent artworks/ prefix, not quarantine/
-    if (dto.approved_key.startsWith('quarantine/')) {
-      throw new BadRequestException('approved_key must be a permanent (non-quarantine) key');
-    }
-
-    await this.prisma.artworks.update({
-      where: { id: artwork.id },
-      data: {
-        primary_image_key: dto.approved_key,
-        primary_image_status: 'confirmed',
-        updated_at: new Date(),
-      },
-    });
-    return { approved: true, key: dto.approved_key, updated_at: new Date().toISOString() };
-  }
-
-  /**
-   * Returns a presigned GET URL for an artwork image.
-   * Refuses if primary_image_status is not 'confirmed' — originals are never
-   * publicly accessible before content validation passes.
-   */
-  async getImageUrl(artworkIdOrSlug: string, user: Viewer | null = null) {
-    const artwork = await this.getVisibleArtwork(artworkIdOrSlug, user);
-
-    if (artwork.primary_image_status !== 'confirmed') {
-      throw new ForbiddenException('Image is not yet approved for public access');
-    }
-    if (!artwork.primary_image_key) {
-      throw new NotFoundException('No image uploaded for this artwork');
-    }
-
-    const url = this.s3.enabled
-      ? await this.s3.presignDownload(artwork.primary_image_key)
-      : this.s3.stubDownloadUrl(artwork.primary_image_key);
-    return { url, expires_in: 3600 };
-  }
-
-  async generateDerivatives(artworkIdOrSlug: string, _userId: number, role: string) {
-    if (role !== 'admin' && role !== 'operator') throw new ForbiddenException();
-    const artwork = await this.getArtwork(artworkIdOrSlug);
-    if (!artwork) throw new NotFoundException(`Artwork not found: ${artworkIdOrSlug}`);
-
-    await this.prisma.domain_events.create({
-      data: {
-        event_type: 'artwork.derivatives_requested',
-        aggregate_type: 'artwork',
-        aggregate_id: artwork.id,
-        idempotency_key: `artwork.derivatives_requested:${String(artwork.id)}:${Date.now()}`,
-        payload: JSON.stringify({ artwork_id: Number(artwork.id), slug: artwork.slug }),
-        status: 'pending' as any,
-        attempt: 0,
-        next_attempt_at: new Date(),
-      },
-    });
-
-    return { queued: true };
   }
 
   async listArtLots(artworkIdOrSlug: string, user: Viewer | null = null) {

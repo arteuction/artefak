@@ -107,7 +107,7 @@ export class BookContentService {
         },
       });
     });
-    return { data: file, upload_url: await this.s3.presignUpload(file.path, mime, 300) };
+    return { data: file, upload_url: await this.s3.presignUpload(file.path, mime, size, 300) };
   }
 
   /** Step 2: a file is published only when the stored object is the announced one. */

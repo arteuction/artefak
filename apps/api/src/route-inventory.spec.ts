@@ -164,11 +164,10 @@ const PUBLIC_ROUTES = [
   'GET /api/v1/lots/1/qr',
   // ArtMetro legacy stubs (public)
   'GET /api/v1/artmetro/artifacts/test-token',
-  // Artwork image URL (public, returns 403 for non-active but not 404)
-  'GET /api/v1/artworks/1/images/url',
 ];
 
 const AUTH_ROUTES = [
+  'GET /api/v1/artworks/1/images/url',
   'GET /api/v1/me',
   'GET /api/v1/me/bids',
   'GET /api/v1/me/watchlist',

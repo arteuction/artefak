@@ -8,6 +8,8 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { notImplemented } from '../common/not-implemented';
 import { qrSvg } from '../common/public-urls';
+import { PerMinute } from '../common/rate-limit';
+import { ArtworkImageService } from './artwork-image.service';
 import { ArtworkService, ArtworksQuery } from './artwork.service';
 import { IIIF_PRESENTATION, LD_JSON, europeanaEdm, iiifManifest, linkedArt } from './museum-formats';
 import { ListQueryPipe } from '../common/list-query';
@@ -15,7 +17,10 @@ import { ListQueryPipe } from '../common/list-query';
 @ApiTags('artworks')
 @Controller('artworks')
 export class ArtworkController {
-  constructor(private readonly artworkService: ArtworkService) {}
+  constructor(
+    private readonly artworkService: ArtworkService,
+    private readonly images: ArtworkImageService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List artworks (public, non-deleted)' })
@@ -188,46 +193,36 @@ export class ArtworkController {
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Get presigned URL for artwork image upload' })
-  presignImage(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { filename: string; content_type: string }) {
-    return this.artworkService.presignImage(artwork, user, body);
+  @ApiOperation({ summary: 'Get an address to upload the image of an artwork' })
+  presignImage(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { content_type: string; size_bytes: number }) {
+    return this.images.presign(artwork, user, body);
   }
 
   @Post(':artwork/images/confirm')
+  @PerMinute(10)
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Confirm artwork image upload' })
+  @ApiOperation({ summary: 'Check the uploaded image and show it' })
   confirmImage(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { key: string }) {
-    return this.artworkService.confirmImage(artwork, user, body);
+    return this.images.confirm(artwork, user, body);
   }
 
   @Post(':artwork/images/derivatives')
+  @PerMinute(10)
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Generate image derivatives for artwork' })
+  @ApiOperation({ summary: 'Make the public copies of the image again' })
   generateDerivatives(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser) {
-    return this.artworkService.generateDerivatives(artwork, user.id, user.role);
-  }
-
-  @Post(':artwork/images/approve')
-  @HttpCode(200)
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Approve and activate artwork image (admin/operator only)' })
-  approveImage(
-    @Param('artwork') artwork: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { approved_key: string },
-  ) {
-    return this.artworkService.approveImage(artwork, user.role, body);
+    return this.images.makeCopies(artwork, user);
   }
 
   @Get(':artwork/images/url')
-  @UseGuards(OptionalJwtAuthGuard)
-  @ApiOperation({ summary: 'Get presigned GET URL for approved artwork image' })
-  getImageUrl(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
-    return this.artworkService.getImageUrl(artwork, user);
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get an address of the original image (the artist and staff)' })
+  getImageUrl(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.images.originalUrl(artwork, user);
   }
 }
