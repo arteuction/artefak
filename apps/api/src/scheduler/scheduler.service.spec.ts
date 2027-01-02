@@ -44,7 +44,8 @@ const mockPrisma = {
   auctionItem:  { update: fn() },
   transfer_outbox: { findMany: fn(), findUniqueOrThrow: fn(), update: fn() },
   transfer_reversal_orders: { findMany: fn() },
-  settlement_lines: { findUnique: fn() },
+  settlement_lines: { findUnique: fn(), findUniqueOrThrow: fn() },
+  payment_disputes: { count: fn() },
 };
 
 const mockStripe = { enabled: false, createTransfer: jest.fn() as any, createTransferReversal: jest.fn() as any, retrieveTransfer: jest.fn() as any, findTransferByGroup: jest.fn() as any, listReversals: jest.fn() as any };
@@ -85,6 +86,8 @@ describe('Phase 0.5 — SchedulerService', () => {
     // The claim runs in a transaction; the lists of statements are recorded by $executeRaw.
     mockPrisma.$transaction.mockImplementation(async (work: any) => (typeof work === 'function' ? work(mockPrisma) : work));
     mockPrisma.settlement_lines.findUnique.mockResolvedValue({ status: 'processing' });
+    mockPrisma.settlement_lines.findUniqueOrThrow.mockResolvedValue({ settlements: { stripe_payment_intent_id: 'pi_1' } });
+    mockPrisma.payment_disputes.count.mockResolvedValue(0);
     mockPrisma.$queryRaw.mockResolvedValue([{ status: 'processing' }]); // the locked line
     mockStripeEnabled.listReversals.mockResolvedValue([]);
   });

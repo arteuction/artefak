@@ -50,6 +50,7 @@ describe('settlements', () => {
                 { id: 2, recipient_type: 'fund', name: null, amount_cents: 4500, refunded_cents: 0, currency: 'EUR', status: 'pending', stripe_transfer_id: null },
             ],
             refunds: [{ id: 9, amount_cents: 2000, currency: 'EUR', refund_status: 'succeeded' }],
+            payment_disputes: [{ id: 4, amount_cents: 9001, currency: 'EUR', status: 'needs_response', reason: 'product_not_received', evidence_due_by: '2027-02-03T10:00:00Z' }],
         } };
     });
 
@@ -64,10 +65,11 @@ describe('settlements', () => {
         const shares = within(await screen.findByRole('list', { name: 'Shares' })).getAllByRole('listitem');
         expect(shares.map((row) => row.textContent)).toEqual([expect.stringMatching(/^Artist: Ana.*45\.01.*Transferred.*refunded.*9\.00, left.*36\.01$/), expect.stringMatching(/^Fund.*45\.00.*Pending$/)]);
         expect(within(screen.getByRole('list', { name: 'Refunds' })).getByText(/20\.00/)).toBeInTheDocument();
+        expect(screen.getByRole('list', { name: 'Disputes at the bank' })).toHaveTextContent(/product not received.*90\.01.*Needs response.*Answer in Stripe before .*2027/i);
         expect(screen.getByText(/45\.01 \(45%\)/)).toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Ledger entries' })).toHaveAttribute('href', '/admin/ledger?settlement_id=5');
         expect(screen.queryByText('Author')).not.toBeInTheDocument();
-        answers['/admin/settlements/6'] = { data: { settlement_lines: [], refunds: [] } };
+        answers['/admin/settlements/6'] = { data: { settlement_lines: [], refunds: [], payment_disputes: [] } };
         fireEvent.click(screen.getByRole('button', { name: 'Details of number 6' }));
         expect(screen.getByText('Author')).toBeInTheDocument();
     });

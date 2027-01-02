@@ -594,3 +594,13 @@ Every controller, guard and money path was read by two reviewers, and each findi
 - **Books.** When the whole price is given back, the download ends. Open: for a book with tax the settlement has the price without tax, so a refund of the whole price is refused and stays visible as a failed event. How tax is given back has to be decided together with the split of books.
 
 Open, because somebody has to decide: how long a buyer may take to pay, how long a seller may take after a reserve that was not met, and whether staff of a gallery may bid on its lots.
+
+## Section S: Payments disputed at the bank (2027-01-01)
+
+A buyer can ask the bank for the money back (a chargeback). The table `payment_disputes` (migration `20270101000002`, only NestJS writes it) keeps one row for each dispute of Stripe. The endpoint at Stripe has to send `charge.dispute.created`, `.updated`, `.closed`, `.funds_withdrawn` and `.funds_reinstated` too.
+
+- While a dispute is open, and after it is lost, the work is not delivered, the sale is not closed and no share is paid out. A transfer that waits is asked about again every hour, and that is no attempt. After `won`, `warning_closed` or `prevented` everything goes on.
+- Admins get the alert `payment_disputed`, and the page of settlements shows the amount, the reason and the last day for an answer. The answer itself is given in Stripe.
+- Events can come twice, late, or before the sale is booked. An older one changes nothing.
+
+Open, because somebody has to decide: who bears a lost dispute and the fee of the bank. Until then the ledger stays as it is, shares that were already paid out are not taken back, and the nightly comparison with Stripe can show a difference.

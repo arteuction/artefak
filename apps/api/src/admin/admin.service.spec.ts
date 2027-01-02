@@ -35,6 +35,7 @@ const mockPrisma = {
   transfer_outbox: { findMany: fn(), count: fn(), findUnique: fn(), findFirst: fn(), updateMany: fn(), groupBy: fn() },
   settlement_lines: { findMany: fn(), count: fn(), findUnique: fn(), update: fn() },
   admin_audit_log: { findMany: fn(), count: fn() },
+  payment_disputes: { count: jest.fn(async () => 0), findMany: jest.fn(async () => []) } as any,
   activity_log: { create: fn() }, $queryRaw: fn(),
   $transaction: fn(),
 };
@@ -87,7 +88,7 @@ describe('Phase 0.6 — AdminService', () => {
   it('AS7: disburseSettlementLine — only a pending line with a pending transfer', async () => {
     mockPrisma.settlement_lines.findUnique.mockResolvedValueOnce({ id: 1n, status: 'transferred' });
     await expect(svc.disburseSettlementLine(1)).rejects.toThrow(UnprocessableEntityException);
-    mockPrisma.settlement_lines.findUnique.mockResolvedValueOnce({ id: 1n, status: 'pending' });
+    mockPrisma.settlement_lines.findUnique.mockResolvedValueOnce({ id: 1n, status: 'pending', settlements: { stripe_payment_intent_id: 'pi_1' } });
     mockPrisma.transfer_outbox.findFirst.mockResolvedValueOnce(null);
     await expect(svc.disburseSettlementLine(1)).rejects.toThrow(UnprocessableEntityException);
   });
@@ -155,7 +156,7 @@ describe('Phase 0.6 — AdminService', () => {
   });
 
   it('AS29: disburseSettlementLine — releases the transfer and leaves the line to the cron', async () => {
-    mockPrisma.settlement_lines.findUnique.mockResolvedValueOnce({ id: 2n, status: 'pending' });
+    mockPrisma.settlement_lines.findUnique.mockResolvedValueOnce({ id: 2n, status: 'pending', settlements: { stripe_payment_intent_id: 'pi_2' } });
     mockPrisma.transfer_outbox.findFirst.mockResolvedValueOnce({ id: 9n });
     mockPrisma.transfer_outbox.updateMany.mockResolvedValueOnce({ count: 1 });
     expect(await svc.disburseSettlementLine(2)).toEqual({ message: 'Transfer queued.', outbox_id: 9, line_id: 2 });

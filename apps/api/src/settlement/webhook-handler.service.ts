@@ -5,6 +5,7 @@ import { StripeService } from '../stripe/stripe.service';
 import { EmailService } from '../email/email.service';
 import { ConnectedPayoutService } from './connected-payout.service';
 import { FinalizeBookPurchaseService } from './finalize-book-purchase.service';
+import { recordPaymentDispute } from './payment-disputes';
 import { RefundService, UnknownPayment } from './refund.service';
 import { SettleAuctionService } from './settle-auction.service';
 import { SettleSellNowService } from './settle-sell-now.service';
@@ -21,6 +22,7 @@ export const HANDLED_EVENTS = [
   'checkout.session.completed', 'checkout.session.async_payment_succeeded',
   'payment_intent.succeeded', 'payment_intent.amount_capturable_updated', 'payment_intent.payment_failed',
   'charge.refunded', 'refund.created', 'refund.updated', 'refund.failed',
+  'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed', 'charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated',
   'payout.paid', 'payout.failed', 'payout.canceled',
 ] as const;
 
@@ -107,6 +109,13 @@ export class WebhookHandlerService {
       case 'refund.updated':
       case 'refund.failed':
         return this.handleRefund(event.data?.object ?? {}, event.data?.object?.payment_intent, event.id);
+      case 'charge.dispute.created':
+      case 'charge.dispute.updated':
+      case 'charge.dispute.closed':
+      case 'charge.dispute.funds_withdrawn':
+      case 'charge.dispute.funds_reinstated':
+        if (!await recordPaymentDispute(this.prisma, event)) this.logger.error(`${event.id}: a disputed payment without a payment_intent. Look at it in Stripe.`);
+        return;
       case 'payout.paid':
         return this.handlePayout(event, 'paid');
       case 'payout.failed':

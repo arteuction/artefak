@@ -3,6 +3,8 @@ import { Cron } from '@nestjs/schedule';
 import { isErased } from '../auth/erased-user';
 import { EmailService } from '../email/email.service';
 import { claimMail, sendClaimed } from '../email/mail-record';
+import { SETTLED_FOR_US } from '../settlement/payment-disputes';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { BidGateway } from '../realtime/bid.gateway';
 
@@ -73,7 +75,7 @@ export async function openProblems(prisma: PrismaService): Promise<Problem[]> {
   const old = new Date(now - 10 * MINUTE);
   const abandoned = new Date(now - 5 * MINUTE);
 
-  const [transfers, reversals, stuck, failed, transferLeases, reversalLeases, unknownRefunds, policies, complaints, winners, [{ days }]] = await Promise.all([
+  const [transfers, reversals, stuck, failed, transferLeases, reversalLeases, unknownRefunds, policies, complaints, winners, [{ days }], [{ disputed }]] = await Promise.all([
     prisma.transfer_outbox.count({ where: { status: 'failed' } }),
     prisma.transfer_reversal_orders.count({ where: { status: 'failed' } }),
     prisma.domain_events.count({ where: { status: { in: ['pending', 'processing'] }, created_at: { lt: old } } }),
@@ -96,6 +98,10 @@ export async function openProblems(prisma: PrismaService): Promise<Problem[]> {
       WHERE r.run_by IS NULL AND r.status IN ('mismatched', 'error') AND r.created_at > ${new Date(now - 30 * 24 * 60 * MINUTE)}
         AND NOT EXISTS (SELECT 1 FROM reconciliation_runs n WHERE n.period_start = r.period_start AND n.period_end = r.period_end
                           AND n.id > r.id AND (n.run_by IS NULL OR n.status = 'matched'))`,
+    // Of our sales only: other websites can use the same account of Stripe. A lost one counts for 30 days, because nobody can close it.
+    prisma.$queryRaw<[{ disputed: bigint }]>`
+      SELECT COUNT(*) AS disputed FROM payment_disputes d JOIN settlements s ON s.stripe_payment_intent_id = d.stripe_payment_intent_id
+      WHERE d.status NOT IN (${Prisma.join(SETTLED_FOR_US)}) AND (d.status <> 'lost' OR d.last_event_at > ${new Date(now - 30 * 24 * 60 * MINUTE)})`,
   ]);
 
   return ([
@@ -110,5 +116,6 @@ export async function openProblems(prisma: PrismaService): Promise<Problem[]> {
     ['escalation_waiting', complaints, 'escalated dispute(s) are waiting for over 7 days.'],
     ['winner_must_renew', winners, 'won lot(s) have no card reservation any more. The winner has to confirm the payment again.'],
     ['reconciliation_open', Number(days), 'day(s) of the last 30 differ from Stripe or were not compared with it.'],
+    ['payment_disputed', Number(disputed), 'payment(s) are disputed at the bank, or were lost there in the last 30 days. Answer in Stripe before the last day.'],
   ] as [string, number, string][]).map(([alert_type, count, text]) => ({ alert_type, count, message: `${count} ${text}` }));
 }
