@@ -2,7 +2,10 @@ import { useState, type FormEvent } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api, imageUrl, type Artwork } from '@/lib/api';
-import { errorMessage } from '@/lib/errors';
+import { errorMessage, isMissing } from '@/lib/errors';
+import { useAuth } from '@/context/AuthContext';
+import Action from '@/components/admin/Action';
+import { LIVE } from '@/components/admin/live';
 import { Button, Input, Spinner, Badge } from '@/components/ui';
 import ArtworkImageUpload from '@/components/ArtworkImageUpload';
 import { useDocTitle } from '@/lib/useDocTitle';
@@ -38,15 +41,16 @@ export default function ArtworkEditPage() {
     const [uploadDone, setUploadDone] = useState(false);
     /** Null until the artist changes it. */
     const [isOriginal, setIsOriginal] = useState<boolean | null>(null);
-    const [submitRequested, setSubmitRequested] = useState(false);
+    const { user, loading } = useAuth();
 
-    const { data: artwork, isLoading } = useQuery({
+    const { data: artwork, isLoading, error } = useQuery({
         queryKey: ['artwork-edit', slug],
         queryFn: async () => {
             const res = await api.get<Artwork>(`/artworks/${slug}`);
             return res.data;
         },
-        enabled: !!slug,
+        enabled: !!slug && !!user,
+        ...LIVE,
     });
 
     const imageChanged = () => {
@@ -55,6 +59,7 @@ export default function ArtworkEditPage() {
     };
 
     const saveMutation = useMutation({
+        networkMode: 'always',
         mutationFn: async (data: Partial<EditPayload>) => {
             const res = await api.patch<Artwork>(`/artworks/${slug}`, data);
             return res.data;
@@ -65,17 +70,14 @@ export default function ArtworkEditPage() {
         },
     });
 
-    const submitMutation = useMutation({
-        mutationFn: async () => {
-            const res = await api.post<Artwork>(`/artworks/${slug}/submit`);
-            return res.data;
-        },
-        onSuccess: () => {
-            void queryClient.invalidateQueries({ queryKey: ['artwork-edit', slug] });
-            void queryClient.invalidateQueries({ queryKey: ['my-artworks'] });
-            setSubmitRequested(false);
-        },
-    });
+    /** A step of the work itself. The button reads this page again. */
+    const change = async (step: 'submit' | 'archive' | 'restore', body?: object) => {
+        await api.post(`/artworks/${slug}/${step}`, body);
+        void queryClient.invalidateQueries({ queryKey: ['my-artworks'] });
+    };
+
+    if (loading) return null;
+    if (!user) return <p className="py-16 text-center"><Link to="/login" className="underline">Sign in</Link> to edit your work.</p>;
 
     if (isLoading) {
         return (
@@ -86,10 +88,14 @@ export default function ArtworkEditPage() {
     }
 
     if (!artwork) {
-        return <p className="text-red-600">Artwork not found.</p>;
+        return <p role="alert" className="text-red-600">{isMissing(error) ? 'Artwork not found.' : errorMessage(error, 'The artwork could not be loaded. Please try again.')}</p>;
+    }
+    const isStaff = user.role === 'admin' || user.role === 'operator';
+    if (artwork.artist.id !== user.id && !isStaff) {
+        return <p>Only the artist can edit this work. <Link to={`/artworks/${artwork.slug}`} className="underline">See the work</Link></p>;
     }
 
-    const canSubmit = artwork.status === 'draft';
+    const hidden = artwork.status === 'draft' || artwork.status === 'archived';
     const image = imageUrl(artwork.image_derivatives?.thumb);
     const original = isOriginal ?? artwork.is_original;
 
@@ -125,27 +131,26 @@ export default function ArtworkEditPage() {
                 </Badge>
             </div>
 
-            {/* Image upload — only for draft artworks */}
-            {canSubmit && (
-                <section className="mb-8">
-                    <h2 className="text-base font-medium mb-3">Artwork image</h2>
-                    {image && <img src={image} alt={artwork.title} className="mb-3 h-40 w-40 rounded-[var(--radius-sm)] object-cover" />}
-                    {uploadDone ? (
-                        <div className="rounded-[var(--radius-lg)] border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">
-                            Image uploaded successfully.
-                        </div>
-                    ) : (
-                        <ArtworkImageUpload
-                            artworkId={artwork.id}
-                            onComplete={() => {
-                                setUploadDone(true);
-                                imageChanged();
-                            }}
-                            onLateChange={imageChanged}
-                        />
-                    )}
-                </section>
-            )}
+            {artwork.status === 'archived' && <p className="mb-6 text-sm">This work is not on the website. Visitors do not see it.</p>}
+
+            <section className="mb-8">
+                <h2 className="text-base font-medium mb-3">Artwork image</h2>
+                {image && <img src={image} alt={artwork.title} className="mb-3 h-40 w-40 rounded-[var(--radius-sm)] object-cover" />}
+                {uploadDone ? (
+                    <div className="rounded-[var(--radius-lg)] border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">
+                        Image uploaded successfully.
+                    </div>
+                ) : (
+                    <ArtworkImageUpload
+                        artworkId={artwork.id}
+                        onComplete={() => {
+                            setUploadDone(true);
+                            imageChanged();
+                        }}
+                        onLateChange={imageChanged}
+                    />
+                )}
+            </section>
 
             {/* Edit form */}
             <form onSubmit={handleSave} className="space-y-5">
@@ -230,7 +235,7 @@ export default function ArtworkEditPage() {
                 )}
 
                 {saveMutation.isError && (
-                    <p className="text-sm text-red-600">
+                    <p role="alert" className="text-sm text-red-600">
                         {errorMessage(saveMutation.error, 'Failed to save. Please try again.')}
                     </p>
                 )}
@@ -243,56 +248,25 @@ export default function ArtworkEditPage() {
                         Save changes
                     </Button>
 
-                    {canSubmit && !submitRequested && (
-                        <Button
-                            type="button"
-                            onClick={() => setSubmitRequested(true)}
-                        >
-                            Submit for review
-                        </Button>
-                    )}
                 </div>
             </form>
 
-            {/* Submission confirmation */}
-            {submitRequested && (
-                <div className="mt-6 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-bg-subtle)] p-5">
-                    <p className="font-medium mb-1">Submit this artwork for review?</p>
-                    <p className="text-sm text-[var(--color-text-muted)] mb-4">
-                        Once submitted, you won&apos;t be able to edit the artwork until it has been reviewed.
-                    </p>
-                    <div className="flex gap-3">
-                        <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => setSubmitRequested(false)}
-                        >
-                            Cancel
-                        </Button>
-                        <Button
-                            size="sm"
-                            loading={submitMutation.isPending}
-                            onClick={() => submitMutation.mutate()}
-                        >
-                            Confirm submission
-                        </Button>
-                    </div>
-                    {submitMutation.isError && (
-                        <p className="text-xs text-red-600 mt-2">Submission failed. Please try again.</p>
-                    )}
-                </div>
-            )}
-
-            {!canSubmit && artwork.status !== 'archived' && (
-                <p className="mt-6 text-sm text-[var(--color-text-muted)]">
-                    This artwork is{' '}
-                    <span className="font-medium">{STATUS_LABEL[artwork.status] ?? artwork.status}</span>
-                    {' '}and cannot be edited.{' '}
-                    <Link to={`/artworks/${artwork.slug}`} className="underline hover:no-underline">
-                        View public page →
-                    </Link>
-                </p>
-            )}
+            {/* An Action has a form of its own, so it stands outside the one above. */}
+            <div className="mt-8 flex flex-wrap items-start gap-3 border-t border-[var(--color-border)] pt-6">
+                {artwork.status === 'draft' && (
+                    <Action reads="artwork-edit" label="Publish" about={artwork.title} run={() => change('submit')}
+                        question={`${artwork.image_derivatives ? '' : 'The work has no picture yet. It is better to add one first. '}Everybody sees the work at once. Save your changes before you publish it.`} />
+                )}
+                {artwork.status === 'listed' && (
+                    <Action reads="artwork-edit" label="Take off the website" about={artwork.title} run={(reason) => change('archive', reason ? { reason } : undefined)} note={isStaff ? 'The reason' : undefined}
+                        question="Visitors do not see the work any more. You keep it here, and can put it back later." />
+                )}
+                {artwork.status === 'archived' && (
+                    <Action reads="artwork-edit" label="Put back as a draft" about={artwork.title} run={() => change('restore')}
+                        question="You can then change the work and publish it again. Until then visitors do not see it." />
+                )}
+                {!hidden && <Link to={`/artworks/${artwork.slug}`} className="text-sm underline hover:no-underline">View public page →</Link>}
+            </div>
         </div>
     );
 }

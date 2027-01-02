@@ -67,6 +67,10 @@ export default function ArtworkImageUpload({ artworkId, onComplete, onLateChange
                     const { data } = await api.post<{ upload_url: string; key: string }>(`/artworks/${artworkId}/images/presign`, {
                         content_type: request.contentType,
                         size_bytes: instance.getFiles()[0].size, // the storage takes exactly this many bytes
+                    }).catch((error) => {
+                        const reason = errorMessage(error, 'The upload could not begin. Please try again.');
+                        setRefusal(reason);
+                        throw new Error(reason);
                     });
                     return { url: data.upload_url, key: data.key };
                 },

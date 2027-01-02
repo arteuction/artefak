@@ -1,18 +1,19 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { PaginatedResponse, Publication } from '@/lib/api';
 import { Badge, EmptyState, Spinner } from '@/components/ui';
+import { LIVE } from '@/components/admin/live';
+import Pages from '@/components/Pages';
+import { errorMessage } from '@/lib/errors';
+import { price } from '@/lib/format';
 import { useDocTitle } from '@/lib/useDocTitle';
-
-function formatEur(cents: number, currency = 'EUR'): string {
-    return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
-}
 
 function AccessBadge({ access, isFree, priceCents, currency }: { access?: string; isFree: boolean; priceCents: number; currency: string }) {
     if (access === 'purchased') return <Badge variant="sold">Purchased</Badge>;
     if (isFree || access === 'free') return <Badge variant="default">Free</Badge>;
-    return <span className="text-sm font-medium text-[var(--color-text)]">{formatEur(priceCents, currency)}</span>;
+    return <span className="text-sm font-medium text-[var(--color-text)]">{price(priceCents, currency)}</span>;
 }
 
 function primaryAuthorName(pub: Publication): string | null {
@@ -62,10 +63,11 @@ function PublicationCard({ pub }: { pub: Publication }) {
 
 export default function PublicationListPage() {
     useDocTitle('Books');
-    const { data, isLoading } = useQuery({
-        queryKey: ['publications'],
+    const [page, setPage] = useState(1);
+    const { data, isLoading, isError, error } = useQuery({
+        queryKey: ['publications', 'list', page], placeholderData: keepPreviousData, ...LIVE,
         queryFn: async () => {
-            const res = await api.get<PaginatedResponse<Publication>>('/books');
+            const res = await api.get<PaginatedResponse<Publication>>('/books', { params: { page } });
             return res.data;
         },
     });
@@ -79,6 +81,8 @@ export default function PublicationListPage() {
                     <Spinner size="lg" />
                 </div>
             )}
+
+            {isError && <p role="alert" className="text-sm text-red-600">{errorMessage(error, 'The books could not be loaded. Please try again.')}</p>}
 
             {data && data.data.length === 0 && (
                 <EmptyState
@@ -94,6 +98,8 @@ export default function PublicationListPage() {
                     ))}
                 </div>
             )}
+
+            {data && <Pages page={page} last={data.meta.last_page} onChange={setPage} />}
         </div>
     );
 }

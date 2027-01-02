@@ -90,6 +90,13 @@ describe('ArtworkImageUpload', () => {
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
 
+    it('says why no image can be uploaded now', async () => {
+        post.mockRejectedValue(Object.assign(new Error('422'), { isAxiosError: true, response: { status: 422, data: { message: 'The picture cannot change while the work is for sale.' } } }));
+        await expect(s3.uppy.upload()).rejects.toThrow();
+        expect(await screen.findByRole('alert')).toHaveTextContent('The picture cannot change while the work is for sale.');
+        expect(done).not.toHaveBeenCalled();
+    });
+
     it('does not check a file that did not arrive', async () => {
         post.mockRejectedValue(new Error('Network Error'));
         await expect(s3.uppy.upload()).rejects.toThrow();

@@ -3,14 +3,14 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, useEffect } from 'react';
 import { api } from '@/lib/api';
 import type { Publication } from '@/lib/api';
-import { errorMessage } from '@/lib/errors';
+import { errorMessage, isMissing } from '@/lib/errors';
+import { price } from '@/lib/format';
 import { useAuth } from '@/context/AuthContext';
 import { useDocTitle } from '@/lib/useDocTitle';
+import { LIVE } from '@/components/admin/live';
 import { Badge, Button, Spinner } from '@/components/ui';
-
-function formatEur(cents: number, currency = 'EUR'): string {
-    return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
-}
+import { downloadBook } from './download';
+import Reviews from './Reviews';
 
 export default function PublicationDetailPage() {
     const { slug } = useParams<{ slug: string }>();
@@ -27,8 +27,8 @@ export default function PublicationDetailPage() {
         }
     }, [paymentResult, slug, queryClient]);
 
-    const { data: pub, isLoading } = useQuery({
-        queryKey: ['publication', slug],
+    const { data: pub, isLoading, error } = useQuery({
+        queryKey: ['publication', slug], ...LIVE,
         queryFn: async () => {
             const res = await api.get<Publication>(`/books/${slug}`);
             return res.data;
@@ -60,14 +60,7 @@ export default function PublicationDetailPage() {
         mutationFn: async () => {
             // A free book also needs an entitlement. Asking for it again is harmless.
             if (pub!.is_free && pub!.access !== 'purchased') await api.post(`/books/${pub!.slug}/purchase`);
-            const res = await api.get<{ url: string }>(`/my-books/${pub!.id}/download-url`);
-            return res.data;
-        },
-        onSuccess: ({ url }) => {
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = pub?.title ?? 'publication';
-            a.click();
+            await downloadBook(pub!.id, pub!.title);
         },
     });
 
@@ -80,7 +73,8 @@ export default function PublicationDetailPage() {
     }
 
     if (!pub) {
-        return <p className="text-red-600">Publication not found.</p>;
+        return isMissing(error) ? <p className="text-red-600">Publication not found.</p>
+            : <p role="alert" className="text-red-600">{errorMessage(error, 'This book could not be loaded. Please try again.')}</p>;
     }
 
     const isFree = pub.is_free;
@@ -141,7 +135,7 @@ export default function PublicationDetailPage() {
                         )}
                         <dt className="text-[var(--color-text-faint)]">Price</dt>
                         <dd className="font-medium">
-                            {isFree ? 'Free' : notForSale ? 'Not for sale' : formatEur(pub.price_cents, pub.currency)}
+                            {isFree ? 'Free' : notForSale ? 'Not for sale' : price(pub.price_cents, pub.currency)}
                         </dd>
                     </dl>
 
@@ -156,7 +150,7 @@ export default function PublicationDetailPage() {
                             </Button>
                             {pub.access === 'purchased' && (
                                 <span className="text-sm text-[var(--color-text-muted)]">
-                                    You own this publication.
+                                    You own this publication. <Link to="/library/mine" className="underline underline-offset-2">My books</Link>
                                 </span>
                             )}
                         </div>
@@ -164,12 +158,12 @@ export default function PublicationDetailPage() {
                         <div className="space-y-3">
                             {!purchasing ? (
                                 <Button onClick={() => setPurchasing(true)}>
-                                    Buy for {formatEur(pub.price_cents, pub.currency)}
+                                    Buy for {price(pub.price_cents, pub.currency)}
                                 </Button>
                             ) : (
                                 <div className="rounded-[var(--radius-md)] border border-[var(--color-border)] p-4 space-y-3">
                                     <p className="text-sm font-medium">
-                                        Confirm purchase: {formatEur(pub.price_cents, pub.currency)}
+                                        Confirm purchase: {price(pub.price_cents, pub.currency)}
                                     </p>
                                     <p className="text-xs text-[var(--color-text-muted)]">
                                         You will pay on the secure page of Stripe.
@@ -215,6 +209,8 @@ export default function PublicationDetailPage() {
                     )}
                 </div>
             </div>
+
+            <Reviews key={pub.slug} book={pub} />
         </div>
     );
 }

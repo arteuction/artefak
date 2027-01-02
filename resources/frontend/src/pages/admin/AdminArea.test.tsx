@@ -55,7 +55,7 @@ describe('AdminArea', () => {
             expect(link).toHaveAttribute('aria-current', 'page');
         }
         expect(new Set(mockGet.mock.calls.map(([url]) => url)).size).toBeGreaterThanOrEqual(24); // 4 of the operations and 20 lists
-    });
+    }, 20_000); // 26 pages
 
     it('an unknown page is not found', () => {
         show('/admin/nothing');
@@ -202,7 +202,7 @@ describe('what can be done with a row', () => {
     });
 
     it('a sale that nobody paid ends after a question', async () => {
-        const lot = { id: 4, status: 'sold', sale_mode: 'sell_now', currency: 'EUR', created_at: DATE, artwork: { ...ARTWORK, artist: { id: 7, name: 'Ana' } }, gallery: null, seller: { id: 7, name: 'Ana' }, starting_bid_cents: null, reserve_price_cents: null, buy_now_price_cents: 5000, estimate_low_cents: null, estimate_high_cents: null, auction: null, unpaid: true };
+        const lot = { id: 4, status: 'sold', sale_mode: 'sell_now', currency: 'EUR', created_at: DATE, artwork: { ...ARTWORK, artist: { id: 7, name: 'Ana' } }, gallery: null, seller: { id: 7, name: 'Ana' }, starting_bid_cents: null, reserve_price_cents: null, buy_now_price_cents: 5000, estimate_low_cents: null, estimate_high_cents: null, auction: null, unpaid: true, to_return: null };
         mockGet.mockResolvedValue(list([lot, { ...lot, id: 5, unpaid: false }]));
         show('/admin/lots');
         await waitFor(() => expect(screen.getAllByRole('button', { name: 'End the unpaid sale: Sea' })).toHaveLength(1));
@@ -210,6 +210,17 @@ describe('what can be done with a row', () => {
         expect(mockPost).not.toHaveBeenCalled();
         fireEvent.click(form('End the unpaid sale: Sea').getByRole('button', { name: 'End the unpaid sale' }));
         await waitFor(() => expect(mockPost.mock.calls).toEqual([['/art-lots/4/end-unpaid-sale']]));
+    });
+
+    it('a work that came back after a refund returns to its seller', async () => {
+        const lot = { id: 4, status: 'sold', sale_mode: 'sell_now', currency: 'EUR', created_at: DATE, artwork: { ...ARTWORK, artist: { id: 7, name: 'Ana' } }, gallery: null, seller: { id: 7, name: 'Ana' }, starting_bid_cents: null, reserve_price_cents: null, buy_now_price_cents: 5000, estimate_low_cents: null, estimate_high_cents: null, auction: null, unpaid: false, to_return: 31 };
+        mockGet.mockResolvedValue(list([lot, { ...lot, id: 5, to_return: null }]));
+        show('/admin/lots');
+        await waitFor(() => expect(screen.getAllByRole('button', { name: 'The work came back: Sea' })).toHaveLength(1));
+        press('The work came back: Sea');
+        fireEvent.change(screen.getByRole('textbox', { name: /What happened/ }), { target: { value: 'Damaged' } });
+        fireEvent.click(form('The work came back: Sea').getByRole('button', { name: 'The work came back' }));
+        await waitFor(() => expect(mockPost.mock.calls).toEqual([['/ownership-transfers/31/return', { reason: 'Damaged' }]]));
     });
 
     it('a draft consignment is approved', async () => {

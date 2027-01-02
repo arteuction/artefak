@@ -8,10 +8,11 @@
  * state for non-draft artworks, breadcrumb.
  */
 
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AuthContext } from '@/context/AuthContext';
 import ArtworkEditPage from './ArtworkEditPage';
 
 // ── Fakes ─────────────────────────────────────────────────────────────────────
@@ -37,13 +38,18 @@ function makeQueryClient() {
     return new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 }
 
-function Wrapper({ slug = 'test-work', children }: { slug?: string; children: React.ReactNode }) {
+const ANA = { id: 1, name: 'Ana', email: 'a@test.com', role: 'artist' };
+const refused = (status: number, message: string) => Object.assign(new Error('x'), { isAxiosError: true, response: { status, data: { message } } });
+
+function Wrapper({ slug = 'test-work', user = ANA, children }: { slug?: string; user?: object | null; children: React.ReactNode }) {
     return (
         <MemoryRouter initialEntries={[`/dashboard/artworks/${slug}/edit`]}>
             <QueryClientProvider client={makeQueryClient()}>
-                <Routes>
-                    <Route path="/dashboard/artworks/:slug/edit" element={children} />
-                </Routes>
+                <AuthContext.Provider value={{ user: user as never, loading: false, refresh: async () => {} }}>
+                    <Routes>
+                        <Route path="/dashboard/artworks/:slug/edit" element={children} />
+                    </Routes>
+                </AuthContext.Provider>
             </QueryClientProvider>
         </MemoryRouter>
     );
@@ -55,6 +61,8 @@ function makeArtwork(overrides: Record<string, unknown> = {}) {
         title: 'Изгрев над София',
         slug: 'test-work',
         status: 'draft',
+        artist: { id: 1, name: 'Ana', profile_slug: null },
+        image_derivatives: null,
         medium: 'painting',
         dimensions: '80 × 60 cm',
         year_created: 2024,
@@ -80,7 +88,7 @@ describe('ArtworkEditPage — loading and not-found', () => {
     });
 
     it('shows not-found message on API error', async () => {
-        mockGet.mockRejectedValue(new Error('404'));
+        mockGet.mockRejectedValue(refused(404, 'Not found'));
         render(<Wrapper><ArtworkEditPage /></Wrapper>);
         await waitFor(() => expect(screen.getByText(/artwork not found/i)).toBeInTheDocument());
     });
@@ -127,11 +135,24 @@ describe('ArtworkEditPage — form pre-population', () => {
         vi.unstubAllEnvs();
     });
 
-    it('does not show image upload for listed artwork', async () => {
+    it('a listed work can be changed too, also its image', async () => {
         mockGet.mockResolvedValue({ data: makeArtwork({ status: 'listed' }) });
         render(<Wrapper><ArtworkEditPage /></Wrapper>);
-        await waitFor(() => screen.getByRole('heading', { name: 'Изгрев над София' }));
-        expect(screen.queryByTestId('image-upload-mock')).not.toBeInTheDocument();
+        expect(await screen.findByTestId('image-upload-mock')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+        expect(screen.queryByText(/cannot be edited/)).not.toBeInTheDocument();
+    });
+
+    it('is only for the artist', async () => {
+        mockGet.mockResolvedValue({ data: makeArtwork({ status: 'listed', artist: { id: 2, name: 'Bo', profile_slug: null } }) });
+        const { unmount } = render(<Wrapper><ArtworkEditPage /></Wrapper>);
+        expect(await screen.findByText(/Only the artist can edit this work/)).toBeInTheDocument();
+        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+        unmount();
+        mockGet.mockClear();
+        render(<Wrapper user={null}><ArtworkEditPage /></Wrapper>);
+        expect(screen.getByRole('link', { name: 'Sign in' })).toBeInTheDocument();
+        expect(mockGet).not.toHaveBeenCalled();
     });
 });
 
@@ -169,76 +190,74 @@ describe('ArtworkEditPage — save changes', () => {
     });
 });
 
-// ── 4. Submit for review ──────────────────────────────────────────────────────
+// ── 4. Steps of the work ──────────────────────────────────────────────────────
 
-describe('ArtworkEditPage — submit for review', () => {
-    it('shows Submit for review button for draft artwork', async () => {
-        mockGet.mockResolvedValue({ data: makeArtwork() });
-        render(<Wrapper><ArtworkEditPage /></Wrapper>);
-        await waitFor(() => screen.getByRole('heading', { name: 'Изгрев над София' }));
-        expect(screen.getByRole('button', { name: /submit for review/i })).toBeInTheDocument();
-    });
+describe('ArtworkEditPage — on and off the website', () => {
+    const open = async (fields: object, user: object = ANA) => {
+        mockGet.mockResolvedValue({ data: makeArtwork({ title: 'Sea', ...fields }) });
+        render(<Wrapper user={user}><ArtworkEditPage /></Wrapper>);
+        await screen.findByRole('heading', { name: 'Sea' });
+    };
+    const ask = (label: string) => {
+        fireEvent.click(screen.getByRole('button', { name: `${label}: Sea` }));
+        return screen.getByRole('form', { name: `${label}: Sea` });
+    };
+    const agree = (label: string) => fireEvent.click(within(screen.getByRole('form', { name: `${label}: Sea` })).getByRole('button', { name: label }));
+    const steps = () => ['Publish', 'Take off the website', 'Put back as a draft'].filter((label) => screen.queryByRole('button', { name: `${label}: Sea` }));
 
-    it('clicking Submit for review shows confirmation dialog', async () => {
-        mockGet.mockResolvedValue({ data: makeArtwork() });
-        render(<Wrapper><ArtworkEditPage /></Wrapper>);
-        await waitFor(() => screen.getByRole('heading', { name: 'Изгрев над София' }));
-
-        fireEvent.click(screen.getByRole('button', { name: /submit for review/i }));
-        expect(screen.getByText(/submit this artwork for review/i)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /confirm submission/i })).toBeInTheDocument();
-    });
-
-    it('Cancel button in dialog hides the confirmation', async () => {
-        mockGet.mockResolvedValue({ data: makeArtwork() });
-        render(<Wrapper><ArtworkEditPage /></Wrapper>);
-        await waitFor(() => screen.getByRole('heading', { name: 'Изгрев над София' }));
-
-        fireEvent.click(screen.getByRole('button', { name: /submit for review/i }));
-        fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
-        expect(screen.queryByText(/submit this artwork for review/i)).not.toBeInTheDocument();
-    });
-
-    it('Confirm submission calls api.post /artworks/:slug/submit', async () => {
-        mockGet.mockResolvedValue({ data: makeArtwork() });
-        mockPost.mockResolvedValue({ data: makeArtwork({ status: 'pending' }) });
-        render(<Wrapper><ArtworkEditPage /></Wrapper>);
-        await waitFor(() => screen.getByRole('heading', { name: 'Изгрев над София' }));
-
-        fireEvent.click(screen.getByRole('button', { name: /submit for review/i }));
-        fireEvent.click(screen.getByRole('button', { name: /confirm submission/i }));
-
-        await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/artworks/test-work/submit'));
-    });
-
-    it('shows submission error message when submit fails', async () => {
-        mockGet.mockResolvedValue({ data: makeArtwork() });
-        mockPost.mockRejectedValue(new Error('Server error'));
-        render(<Wrapper><ArtworkEditPage /></Wrapper>);
-        await waitFor(() => screen.getByRole('heading', { name: 'Изгрев над София' }));
-
-        fireEvent.click(screen.getByRole('button', { name: /submit for review/i }));
-        fireEvent.click(screen.getByRole('button', { name: /confirm submission/i }));
-
-        await waitFor(() => expect(screen.getByText(/submission failed/i)).toBeInTheDocument());
-    });
-});
-
-// ── 5. Non-draft artwork ──────────────────────────────────────────────────────
-
-describe('ArtworkEditPage — non-draft artworks', () => {
-    it('does not show Submit for review for listed artwork', async () => {
-        mockGet.mockResolvedValue({ data: makeArtwork({ status: 'listed' }) });
-        render(<Wrapper><ArtworkEditPage /></Wrapper>);
-        await waitFor(() => screen.getByRole('heading', { name: 'Изгрев над София' }));
-        expect(screen.queryByRole('button', { name: /submit for review/i })).not.toBeInTheDocument();
-    });
-
-    it('shows readonly message with link to public page for listed artwork', async () => {
-        mockGet.mockResolvedValue({ data: makeArtwork({ status: 'listed' }) });
-        render(<Wrapper><ArtworkEditPage /></Wrapper>);
-        await waitFor(() => screen.getByRole('heading', { name: 'Изгрев над София' }));
-        expect(screen.getByText(/this artwork is/i)).toBeInTheDocument();
+    it('publishes a draft after a question, and asks for a picture without forcing it', async () => {
+        mockPost.mockResolvedValue({ data: {} });
+        await open({});
+        expect(steps()).toEqual(['Publish']);
+        expect(ask('Publish')).toHaveTextContent(/no picture yet.*Everybody sees the work at once/);
+        expect(mockPost).not.toHaveBeenCalled();
+        mockGet.mockResolvedValue({ data: makeArtwork({ title: 'Sea', status: 'listed' }) });
+        agree('Publish');
+        expect(await screen.findByText('Listed')).toBeInTheDocument();
+        expect(mockPost.mock.calls).toEqual([['/artworks/test-work/submit', undefined]]);
         expect(screen.getByRole('link', { name: /view public page/i })).toHaveAttribute('href', '/artworks/test-work');
+    });
+
+    it('does not ask for a picture that is there', async () => {
+        await open({ image_derivatives: { thumb: 'a.webp' } });
+        expect(ask('Publish')).not.toHaveTextContent(/picture/);
+    });
+
+    it('takes a work off the website and puts it back as a draft', async () => {
+        mockPost.mockResolvedValue({ data: {} });
+        await open({ status: 'listed' });
+        expect(steps()).toEqual(['Take off the website']);
+        ask('Take off the website');
+        mockGet.mockResolvedValue({ data: makeArtwork({ title: 'Sea', status: 'archived' }) });
+        agree('Take off the website');
+        expect(await screen.findByText(/This work is not on the website/)).toBeInTheDocument();
+        expect(steps()).toEqual(['Put back as a draft']);
+        expect(screen.queryByRole('link', { name: /view public page/i })).not.toBeInTheDocument();
+        ask('Put back as a draft');
+        mockGet.mockResolvedValue({ data: makeArtwork({ title: 'Sea' }) });
+        agree('Put back as a draft');
+        expect(await screen.findByText('Draft')).toBeInTheDocument();
+        expect(mockPost.mock.calls).toEqual([['/artworks/test-work/archive', undefined], ['/artworks/test-work/restore', undefined]]);
+    });
+
+    it('our staff gives a reason', async () => {
+        mockPost.mockResolvedValue({ data: {} });
+        await open({ status: 'listed' }, { ...ANA, id: 9, role: 'admin' });
+        ask('Take off the website');
+        fireEvent.change(screen.getByLabelText('The reason'), { target: { value: 'Not their own work' } });
+        agree('Take off the website');
+        await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/artworks/test-work/archive', { reason: 'Not their own work' }));
+    });
+
+    it('shows why the server refuses, and keeps what was typed', async () => {
+        await open({ status: 'listed' });
+        mockPost.mockRejectedValue(refused(422, 'The work is for sale. Take it back first.'));
+        ask('Take off the website'); agree('Take off the website');
+        expect(await screen.findByText('The work is for sale. Take it back first.')).toBeInTheDocument();
+        mockPatch.mockRejectedValue(refused(422, 'The text and the picture cannot change while the work is for sale.'));
+        fireEvent.change(screen.getByLabelText(/^Title/), { target: { value: 'Sea 2' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        expect(await screen.findByText('The text and the picture cannot change while the work is for sale.')).toBeInTheDocument();
+        expect(screen.getByLabelText(/^Title/)).toHaveValue('Sea 2');
     });
 });

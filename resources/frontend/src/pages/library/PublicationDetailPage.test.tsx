@@ -13,6 +13,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AxiosError } from 'axios';
 import { AuthContext } from '@/context/AuthContext';
 import type { AuthUser } from '@/lib/auth';
 import PublicationDetailPage from './PublicationDetailPage';
@@ -88,8 +89,20 @@ function makePub(overrides: Record<string, unknown> = {}) {
     };
 }
 
+const REVIEW = { id: 3, user_id: 9, rating: 4, headline: 'Worth it', body: 'I read it twice.', created_at: '2026-05-04T10:00:00Z', user: { id: 9, name: 'Ana' } };
+const MISSING = new AxiosError('x', undefined, undefined, undefined, { status: 404, data: { message: 'x' } } as never);
+
+/** The book, its reviews, and the file if somebody asks for it. */
+function answer(book: object, file?: () => Promise<unknown>, reviews: object[] = []) {
+    mockGet.mockImplementation(async (url: string) => {
+        if (url.endsWith('/download-url')) return file!();
+        if (url.endsWith('/reviews')) return { data: { data: reviews, meta: { current_page: 1, last_page: 1, per_page: 20, total: reviews.length } } };
+        return { data: book };
+    });
+}
+
 beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
 });
 
 // ── 1. Loading / not-found ────────────────────────────────────────────────────
@@ -101,10 +114,14 @@ describe('PublicationDetailPage — loading and not-found', () => {
         expect(screen.getByRole('status')).toBeInTheDocument();
     });
 
-    it('shows not-found message on API error', async () => {
-        mockGet.mockRejectedValue(new Error('404'));
-        render(<Wrapper><PublicationDetailPage /></Wrapper>);
+    it('says "not found" only when there is no such book', async () => {
+        mockGet.mockRejectedValue(MISSING);
+        const { unmount } = render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => expect(screen.getByText(/publication not found/i)).toBeInTheDocument());
+        unmount();
+        mockGet.mockRejectedValue(new Error('offline'));
+        render(<Wrapper><PublicationDetailPage /></Wrapper>);
+        expect(await screen.findByRole('alert')).toHaveTextContent('This book could not be loaded.');
     });
 });
 
@@ -112,55 +129,55 @@ describe('PublicationDetailPage — loading and not-found', () => {
 
 describe('PublicationDetailPage — metadata', () => {
     it('renders publication title as heading', async () => {
-        mockGet.mockResolvedValue({ data: makePub() });
+        answer(makePub());
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => expect(screen.getByRole('heading', { name: 'Изкуство и природа' })).toBeInTheDocument());
     });
 
     it('shows author name', async () => {
-        mockGet.mockResolvedValue({ data: makePub() });
+        answer(makePub());
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getByText('Мария Иванова')).toBeInTheDocument();
     });
 
     it('shows description', async () => {
-        mockGet.mockResolvedValue({ data: makePub() });
+        answer(makePub());
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getByText('Подробно описание на книгата.')).toBeInTheDocument();
     });
 
     it('shows page count', async () => {
-        mockGet.mockResolvedValue({ data: makePub() });
+        answer(makePub());
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getByText('180')).toBeInTheDocument();
     });
 
     it('shows EUR price in metadata', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ price_cents: 1200 }) });
+        answer(makePub({ price_cents: 1200 }));
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getAllByText(/€12\.00/).length).toBeGreaterThan(0);
     });
 
     it('shows Free for is_free publication', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ is_free: true, access: 'free' }) });
+        answer(makePub({ is_free: true, access: 'free' }));
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getByText(/^Free$/)).toBeInTheDocument();
     });
 
     it('shows Published badge for published status', async () => {
-        mockGet.mockResolvedValue({ data: makePub() });
+        answer(makePub());
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getByText('Published')).toBeInTheDocument();
     });
 
     it('breadcrumb links to /library', async () => {
-        mockGet.mockResolvedValue({ data: makePub() });
+        answer(makePub());
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getByRole('link', { name: /library/i })).toHaveAttribute('href', '/library');
@@ -171,7 +188,7 @@ describe('PublicationDetailPage — metadata', () => {
 
 describe('PublicationDetailPage — unauthenticated', () => {
     it('shows Sign in to purchase link for unauthenticated user', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ access: 'none' }) });
+        answer(makePub({ access: 'none' }));
         render(<Wrapper user={null}><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getByRole('link', { name: /sign in to purchase/i })).toBeInTheDocument();
@@ -182,14 +199,14 @@ describe('PublicationDetailPage — unauthenticated', () => {
 
 describe('PublicationDetailPage — buy flow', () => {
     it('shows Buy button for authenticated user without access', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ price_cents: 1200, access: 'none' }) });
+        answer(makePub({ price_cents: 1200, access: 'none' }));
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getByRole('button', { name: /buy for/i })).toBeInTheDocument();
     });
 
     it('clicking Buy shows confirmation dialog', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ price_cents: 1200, access: 'none' }) });
+        answer(makePub({ price_cents: 1200, access: 'none' }));
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
 
@@ -199,7 +216,7 @@ describe('PublicationDetailPage — buy flow', () => {
     });
 
     it('Cancel in confirmation dialog hides it', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ access: 'none' }) });
+        answer(makePub({ access: 'none' }));
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
 
@@ -209,7 +226,7 @@ describe('PublicationDetailPage — buy flow', () => {
     });
 
     it('Confirm calls POST /books/:slug/checkout-session', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ access: 'none' }) });
+        answer(makePub({ access: 'none' }));
         mockPost.mockResolvedValue({ data: { url: 'https://checkout.stripe.com/test' } });
 
         // mock window.location.href setter
@@ -228,7 +245,7 @@ describe('PublicationDetailPage — buy flow', () => {
     });
 
     it('shows purchase error message on failure', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ access: 'none' }) });
+        answer(makePub({ access: 'none' }));
         mockPost.mockRejectedValue(new Error('Server error'));
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
@@ -244,7 +261,7 @@ describe('PublicationDetailPage — buy flow', () => {
 
 describe('PublicationDetailPage — download', () => {
     it('shows Download button for purchased publication', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ access: 'purchased', status: 'published' }) });
+        answer(makePub({ access: 'purchased', status: 'published' }));
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getByRole('button', { name: /download/i })).toBeInTheDocument();
@@ -252,16 +269,14 @@ describe('PublicationDetailPage — download', () => {
     });
 
     it('shows Download for free publication', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ is_free: true, access: 'free', status: 'published' }) });
+        answer(makePub({ is_free: true, access: 'free', status: 'published' }));
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Изкуство и природа' }));
         expect(screen.getByRole('button', { name: /download/i })).toBeInTheDocument();
     });
 
     it('a free book is added to the library of the reader before the download', async () => {
-        mockGet
-            .mockResolvedValueOnce({ data: makePub({ is_free: true, access: 'free', status: 'published' }) })
-            .mockResolvedValueOnce({ data: { url: 'https://example.com/file.pdf' } });
+        answer(makePub({ is_free: true, access: 'free', status: 'published' }), async () => ({ data: { url: 'https://example.com/file.pdf' } }));
         mockPost.mockResolvedValue({ data: {} });
 
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
@@ -271,23 +286,21 @@ describe('PublicationDetailPage — download', () => {
     });
 
     it('a book with neither a price nor the free mark is not offered', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ is_free: false, price_cents: 0, access: 'none', status: 'published' }) });
+        answer(makePub({ is_free: false, price_cents: 0, access: 'none', status: 'published' }));
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         expect(await screen.findByText('Not for sale')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /download|buy/i })).not.toBeInTheDocument();
     });
 
     it('a guest is asked to sign in for a free book', async () => {
-        mockGet.mockResolvedValue({ data: makePub({ is_free: true, access: 'none', status: 'published' }) });
+        answer(makePub({ is_free: true, access: 'none', status: 'published' }));
         render(<Wrapper user={null}><PublicationDetailPage /></Wrapper>);
         expect(await screen.findByRole('link', { name: /sign in to download/i })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /download/i })).not.toBeInTheDocument();
     });
 
     it('Download calls GET /my-books/:id/download-url', async () => {
-        mockGet
-            .mockResolvedValueOnce({ data: makePub({ access: 'purchased', status: 'published' }) })
-            .mockResolvedValueOnce({ data: { url: 'https://cdn.example.com/book.pdf' } });
+        answer(makePub({ access: 'purchased', status: 'published' }), async () => ({ data: { url: 'https://cdn.example.com/book.pdf' } }));
 
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('button', { name: /download/i }));
@@ -297,14 +310,54 @@ describe('PublicationDetailPage — download', () => {
     });
 
     it('shows download error message on failure', async () => {
-        mockGet
-            .mockResolvedValueOnce({ data: makePub({ access: 'purchased', status: 'published' }) })
-            .mockRejectedValueOnce(new Error('Download failed'));
+        answer(makePub({ access: 'purchased', status: 'published' }), async () => { throw new Error('Download failed'); });
 
         render(<Wrapper><PublicationDetailPage /></Wrapper>);
         await waitFor(() => screen.getByRole('button', { name: /download/i }));
 
         fireEvent.click(screen.getByRole('button', { name: /download/i }));
         await waitFor(() => expect(screen.getByText(/download failed/i)).toBeInTheDocument());
+    });
+});
+
+// ── 6. Reviews ────────────────────────────────────────────────────────────────
+
+describe('PublicationDetailPage — reviews', () => {
+    const write = async () => {
+        const form = await screen.findByRole('form', { name: 'Write a review' });
+        fireEvent.change(screen.getByLabelText('Your rating'), { target: { value: '5' } });
+        fireEvent.change(screen.getByLabelText('Headline (optional)'), { target: { value: ' Good ' } });
+        fireEvent.submit(form);
+    };
+
+    it('everybody reads them, and only who has the book can write', async () => {
+        answer(makePub({ avg_rating: '4.00', review_count: 1 }), undefined, [REVIEW]);
+        render(<Wrapper><PublicationDetailPage /></Wrapper>);
+        expect(await screen.findByText('I read it twice.')).toBeInTheDocument();
+        expect(screen.getByText('4.0 out of 5, from one review')).toBeInTheDocument();
+        expect(screen.getByText('Ana, 4 May 2026')).toBeInTheDocument();
+        expect(screen.queryByRole('form', { name: 'Write a review' })).not.toBeInTheDocument();
+    });
+
+    it('a reader sends one, and is told that we read it first', async () => {
+        answer(makePub({ access: 'purchased' }));
+        mockPost.mockResolvedValue({ data: {} });
+        render(<Wrapper><PublicationDetailPage /></Wrapper>);
+        await write();
+        await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('We read your review first.'));
+        expect(mockPost.mock.calls).toEqual([['/books/test-book/reviews', { rating: 5, headline: 'Good', body: null }]]);
+    });
+
+    it('a refusal shows its reason, and who already wrote is not asked again', async () => {
+        answer(makePub({ is_free: true, access: 'free' }));
+        mockPost.mockRejectedValue(new AxiosError('x', undefined, undefined, undefined, { status: 422, data: { message: 'You have already submitted a review for this book.' } } as never));
+        const { unmount } = render(<Wrapper><PublicationDetailPage /></Wrapper>);
+        await write();
+        expect(await screen.findByRole('alert')).toHaveTextContent('already submitted');
+        unmount();
+        answer(makePub({ access: 'purchased' }), undefined, [{ ...REVIEW, user_id: BUYER.id }]);
+        render(<Wrapper><PublicationDetailPage /></Wrapper>);
+        await screen.findByText('I read it twice.');
+        expect(screen.queryByRole('form', { name: 'Write a review' })).not.toBeInTheDocument();
     });
 });

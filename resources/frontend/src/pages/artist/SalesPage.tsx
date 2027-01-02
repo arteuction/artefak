@@ -98,7 +98,10 @@ export default function SalesPage() {
     );
     return (
         <div className="max-w-3xl">
-            <h1 className="mb-6 text-3xl font-semibold">My sales</h1>
+            <div className="mb-6 flex flex-wrap items-baseline justify-between gap-3">
+                <h1 className="text-3xl font-semibold">My sales</h1>
+                <Link to="/dashboard/income" className={`text-sm ${LINK}`}>My income</Link>
+            </div>
             {isLoading && <div className="flex justify-center py-16"><Spinner size="lg" /></div>}
             {isError && <p role="alert" className="mb-4 text-sm text-red-600">{errorMessage(error, 'Your sales could not be loaded. Please try again.')}</p>}
             {data?.meta.total === 0 && <EmptyState title="Nothing for sale yet" description="Choose one of your artworks and press Sell." action={<Link to="/dashboard" className={BUTTON}>My artworks</Link>} />}

@@ -12,6 +12,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AxiosError } from 'axios';
 import VenueDetailPage from './VenueDetailPage';
 
 // ── Fake API ──────────────────────────────────────────────────────────────────
@@ -88,10 +89,14 @@ describe('VenueDetailPage — loading and not-found', () => {
         expect(screen.getByRole('status')).toBeInTheDocument();
     });
 
-    it('shows not-found on API error', async () => {
-        mockGet.mockRejectedValue(new Error('404'));
-        render(<Wrapper><VenueDetailPage /></Wrapper>);
+    it('says "not found" only when there is no such venue', async () => {
+        mockGet.mockRejectedValue(new AxiosError('x', undefined, undefined, undefined, { status: 404, data: { message: 'x' } } as never));
+        const { unmount } = render(<Wrapper><VenueDetailPage /></Wrapper>);
         await waitFor(() => expect(screen.getByText(/venue not found/i)).toBeInTheDocument());
+        unmount();
+        mockGet.mockRejectedValue(new Error('offline'));
+        render(<Wrapper><VenueDetailPage /></Wrapper>);
+        expect(await screen.findByRole('alert')).toHaveTextContent('This venue could not be loaded.');
     });
 });
 
@@ -113,6 +118,12 @@ describe('VenueDetailPage — venue metadata', () => {
         render(<Wrapper><VenueDetailPage /></Wrapper>);
         await screen.findByRole('heading', { name: 'Национална галерия' });
         expect(screen.queryByRole('region', { name: 'Opening hours' })).not.toBeInTheDocument();
+    });
+
+    it('shows the exhibitions that are open now', async () => {
+        mockGet.mockResolvedValue({ data: makeVenue({ exhibitions: [{ id: 3, title: 'Winter', starts_at: '2026-12-01T00:00:00Z', ends_at: '2027-01-31T00:00:00Z', description: null }] }) });
+        render(<Wrapper><VenueDetailPage /></Wrapper>);
+        expect(await screen.findByRole('region', { name: 'Exhibitions' })).toHaveTextContent('Winter1 Dec 2026 to 31 Jan 2027');
     });
 
     it('shows city', async () => {

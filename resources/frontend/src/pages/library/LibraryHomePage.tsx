@@ -4,11 +4,12 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { PaginatedResponse, Publication } from '@/lib/api';
 import { Badge, EmptyState, Spinner } from '@/components/ui';
+import { LIVE } from '@/components/admin/live';
+import Pages from '@/components/Pages';
+import { useAuth } from '@/context/AuthContext';
+import { errorMessage } from '@/lib/errors';
+import { price } from '@/lib/format';
 import { useDocTitle } from '@/lib/useDocTitle';
-
-function formatEur(cents: number, currency = 'EUR'): string {
-    return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
-}
 
 function AccessBadge({ access, isFree, priceCents, currency }: {
     access?: string;
@@ -18,7 +19,7 @@ function AccessBadge({ access, isFree, priceCents, currency }: {
 }) {
     if (access === 'purchased') return <Badge variant="sold">Purchased</Badge>;
     if (isFree || access === 'free') return <Badge variant="default">Free</Badge>;
-    return <span className="text-sm font-medium">{formatEur(priceCents, currency)}</span>;
+    return <span className="text-sm font-medium">{price(priceCents, currency)}</span>;
 }
 
 function BookCoverPlaceholder({ className = '' }: { className?: string }) {
@@ -102,29 +103,29 @@ export default function LibraryHomePage() {
     useDocTitle('Library');
     const [searchInput, setSearchInput] = useState('');
     const [searchQ, setSearchQ] = useState('');
+    const [page, setPage] = useState(1);
+    const { user } = useAuth();
 
     const handleSearch = (e: React.FormEvent) => {
         e.preventDefault();
-        const q = searchInput.trim();
-        if (q) {
-            setSearchQ(q);
-        } else {
-            setSearchQ('');
-        }
+        setSearchQ(searchInput.trim());
+        setPage(1);
     };
 
-    const { data: featured, isLoading: featuredLoading } = useQuery({
-        queryKey: ['publications', 'featured'],
+    const { data: featured, isLoading: featuredLoading, isError: featuredFailed } = useQuery({
+        queryKey: ['publications', 'featured'], ...LIVE,
         queryFn: async () => {
             const res = await api.get<PaginatedResponse<Publication>>('/books?featured=1&per_page=12');
             return res.data.data;
         },
     });
 
-    const { data: all, isLoading: allLoading } = useQuery({
-        queryKey: ['publications', 'all', searchQ],
+    const { data: all, isLoading: allLoading, isError: allFailed, error: allError } = useQuery({
+        queryKey: ['publications', 'all', searchQ, page], ...LIVE,
+        // The old page stays while the next one loads, but not under the heading of another search.
+        placeholderData: (previous, query) => (query?.queryKey[2] === searchQ ? previous : undefined),
         queryFn: async () => {
-            const params = new URLSearchParams({ per_page: '24' });
+            const params = new URLSearchParams({ per_page: '24', page: String(page) });
             if (searchQ) params.set('q', searchQ);
             const res = await api.get<PaginatedResponse<Publication>>(`/books?${params}`);
             return res.data;
@@ -159,12 +160,13 @@ export default function LibraryHomePage() {
                 </form>
                 {searchQ && (
                     <button
-                        onClick={() => { setSearchQ(''); setSearchInput(''); }}
+                        onClick={() => { setSearchQ(''); setSearchInput(''); setPage(1); }}
                         className="mt-3 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)] underline"
                     >
                         Clear search
                     </button>
                 )}
+                {user && <p className="mt-4 text-sm"><Link to="/library/mine" className="underline underline-offset-2">My books</Link></p>}
             </section>
 
             {/* Featured books — only shown when no active search */}
@@ -180,7 +182,9 @@ export default function LibraryHomePage() {
                         </div>
                     )}
 
-                    {!featuredLoading && !hasFeatured && (
+                    {featuredFailed && <p role="alert" className="text-sm text-red-600">The featured books could not be loaded.</p>}
+
+                    {!featuredLoading && !featuredFailed && !hasFeatured && (
                         <p className="text-sm text-[var(--color-text-faint)]">No featured publications yet.</p>
                     )}
 
@@ -219,6 +223,8 @@ export default function LibraryHomePage() {
                     </div>
                 )}
 
+                {allFailed && <p role="alert" className="text-sm text-red-600">{errorMessage(allError, 'The books could not be loaded. Please try again.')}</p>}
+
                 {all && all.data.length === 0 && (
                     <EmptyState
                         title={searchQ ? 'No results' : 'No publications yet'}
@@ -238,11 +244,7 @@ export default function LibraryHomePage() {
                     </div>
                 )}
 
-                {all && all.meta.last_page > 1 && (
-                    <p className="text-sm text-[var(--color-text-faint)] text-center mt-6">
-                        Showing {all.data.length} of {all.meta.total} — pagination coming soon
-                    </p>
-                )}
+                {all && <Pages page={page} last={all.meta.last_page} onChange={setPage} />}
             </section>
         </div>
     );

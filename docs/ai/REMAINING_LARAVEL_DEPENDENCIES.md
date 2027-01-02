@@ -29,6 +29,7 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Integration | What is still unproven |
 |---|---|
 | Stripe: checkout, bids with 3-D Secure, transfers, refunds, reversals, payouts | Everything that Stripe itself does. The tests fake its API. Needs test mode (P0.4) |
+| Stripe: cancelled reservations | Which events a card reservation causes that is given back or only partly taken (`charge.refunded` with `captured: false`, `refund.*`). To be looked at in test mode first, because every outbid bidder causes them |
 | Stripe webhooks | 30 days next to Laravel with the same events |
 | Settlement | Real past sales. 1,200 made-up cases give the same amounts as Laravel |
 | Scheduled work | 14 days next to Laravel. Several instances at once are tested, load is not |
@@ -640,3 +641,28 @@ The server could take disputes, but no page let anybody open one. Now there is *
 - `GET /disputes?mine=1` gives staff only their own.
 
 A report does not stop a delivery or a payout. Only a dispute at the bank does that. Whether a report should do it too is a decision for the owner of the platform.
+
+## Section W: What people missed on the website, and rules for works and galleries (2027-01-02)
+
+**New pages.** `/bids` (every lot on which somebody has bid, and how it stands), `/watchlist` and the button **Keep**, `/library/mine` with the files, reviews of books, `/artists`, `/galleries`, `/galleries/{slug}`, `/metro/routes/{id}`. The page of a work has a button to buy it at its fixed price and a link to its auction. Long lists have pages. For sellers: `/dashboard/income`, `/dashboard/artworks/{slug}/consign` (give a work to a gallery), and changing, publishing and hiding a listed work. People of a gallery see the consignments that were offered to it, and its owner and curator approve them there.
+
+**Answers that changed.** `GET /my/bids` and `/me/bids` have one row for each lot, not for each bid. `GET /artworks/{artwork}/lots` also has `auction`, `own` and `buy_now_expires_at`, `GET /my-books` has `has_page`, the stops of a route have the address of their venue, and a venue has its open exhibitions. `GET /watchlist` takes `subject_type` and `subject_id`. `GET /consignments` also has the rows of the galleries at which the reader works, with the owner and the steps that the reader may take (`can_start`, `can_sell`, `can_end`, `can_review`). `GET /payouts/artist` names the work or book of each line.
+
+**The page of a work stays as it is while the work is for sale and after a sale.** The seller cannot change title, technique, dimensions, year, text or picture then. The staff can, and the activity log now keeps these fields too.
+
+**Taking a work off the website** (`POST /artworks/{artwork}/archive` and `/restore`). The artist can do it while nothing about the work is open and nobody has bought it. The staff always can, with a reason for the audit log. What the staff took away only the staff brings back. It comes back as a draft, or as sold when a buyer has it. Until then nobody can sell it, and the lists of its gallery and the rooms of past auctions do not name it.
+
+**A work that comes back after a refund** (`POST /ownership-transfers/{id}/return`, a button in the list of lots). Only the last sale of a work, and only when the whole payment was given back. The seller owns the work again and can sell it. The sale is no longer in the public history of the work. The table has no channel for this, so it is a private transfer without a price that names the same lot. Not for editions whose copies have no numbers.
+
+**Galleries.** An owner can add anybody by number. The name of that person is public only after they agreed, on `/account` (`GET /me/galleries`, `POST /galleries/{gallery}/staff/accept`), or when our staff added them. Everybody can leave; the last owner cannot. A gallery that is not active gets no new lots and consignments, and its people can neither move lots forward nor change exhibitions or labels.
+
+**Deleting an account** also ends the roles in galleries and deletes the collections. The download of the own data has both.
+
+**Money.**
+- A winner whose card reservation has ended gets an e-mail and 48 hours from then to confirm again. Before, nobody told them, and the time could be over already.
+- Two payments for one purchase of a book are not both taken silently: two open payment pages have the same key at Stripe, and a second payment fails visibly as an event.
+- An event about a card reservation that was only released is no refund and no error.
+- Admins get the alert `webhook_stuck` for an event from Stripe that waits for more than an hour. Events older than 30 days are left out.
+- A settlement is written with the status `completed`, and not left to the default of the table.
+
+Open, because somebody has to decide: how the price is split when the seller is not the artist (a resale, and the royalty of the artist), whether the commission of a gallery is taken from the sale (today it is only written down, and the page says that the artist pays it), and whether staff can block an account and what a blocked person may still do.

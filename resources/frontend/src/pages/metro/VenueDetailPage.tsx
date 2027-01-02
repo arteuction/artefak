@@ -3,16 +3,19 @@ import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { Venue, VenueArtwork } from '@/lib/api';
+import { LIVE } from '@/components/admin/live';
 import { EmptyState, Spinner } from '@/components/ui';
+import { errorMessage, isMissing } from '@/lib/errors';
 import { WEEK } from '@/lib/week';
+import Exhibitions, { type Exhibition } from './Exhibitions';
 
-type VenueWithArtworks = Venue & { artworks?: VenueArtwork[] };
+type VenueWithArtworks = Venue & { artworks?: VenueArtwork[]; exhibitions?: Exhibition[] };
 
 export default function VenueDetailPage() {
     const { slug } = useParams<{ slug: string }>();
 
-    const { data: venue, isLoading } = useQuery({
-        queryKey: ['venue', slug],
+    const { data: venue, isLoading, error } = useQuery({
+        queryKey: ['venue', slug], ...LIVE,
         queryFn: async () => {
             const res = await api.get<VenueWithArtworks>(`/venues/${slug}`);
             return res.data;
@@ -31,7 +34,8 @@ export default function VenueDetailPage() {
     }
 
     if (!venue) {
-        return <p className="text-red-600">Venue not found.</p>;
+        return isMissing(error) ? <p className="text-red-600">Venue not found.</p>
+            : <p role="alert" className="text-red-600">{errorMessage(error, 'This venue could not be loaded. Please try again.')}</p>;
     }
 
     const artworks = venue.artworks ?? [];
@@ -95,6 +99,13 @@ export default function VenueDetailPage() {
                 >
                     Visit venue website →
                 </a>
+            )}
+
+            {!!venue.exhibitions?.length && (
+                <section aria-label="Exhibitions" className="mb-6">
+                    <h2 className="text-lg font-medium mb-3">Exhibitions</h2>
+                    <Exhibitions list={venue.exhibitions} />
+                </section>
             )}
 
             <h2 className="text-lg font-medium mb-3">Artworks on display</h2>

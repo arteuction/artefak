@@ -19,8 +19,8 @@ const AMOUNTS = [
     ['buy_now_price_cents', 'Fixed price', 'Empty: buyers can only make offers.', (mode: Mode) => mode !== 'auction'],
 ] as const;
 
-/** How a work is sold and for how much: a new draft, or a change of one. */
-export default function SaleForm({ artworkId, lot, onDone, onCancel }: { artworkId: number; lot?: LotForSale; onDone: () => void; onCancel: () => void }) {
+/** How a work is sold and for how much: a new draft, a change of one, or the sale of a `consignment`. */
+export default function SaleForm({ artworkId, lot, consignment, button = 'Save', onDone, onCancel }: { artworkId: number; lot?: LotForSale; consignment?: number; button?: string; onDone: () => void; onCancel: () => void }) {
     const id = useId();
     const queryClient = useQueryClient();
     const [mode, setMode] = useState<Mode>(MODES.some(([value]) => value === lot?.sale_mode) ? (lot!.sale_mode as Mode) : 'auction');
@@ -28,8 +28,8 @@ export default function SaleForm({ artworkId, lot, onDone, onCancel }: { artwork
     const currency = lot?.currency ?? 'EUR';
     const save = useMutation({
         networkMode: 'always',
-        mutationFn: async (body: object) => { await (lot ? api.patch(`/art-lots/${lot.id}`, body) : api.post('/art-lots', { artwork_id: artworkId, ...body })); },
-        onSuccess: async () => { await queryClient.invalidateQueries({ queryKey: ['my-lots'] }); onDone(); },
+        mutationFn: async (body: object) => { await (lot ? api.patch(`/art-lots/${lot.id}`, body) : consignment ? api.post(`/consignments/${consignment}/create-lot`, body) : api.post('/art-lots', { artwork_id: artworkId, ...body })); },
+        onSuccess: async () => { await Promise.all([['my-lots'], ['gallery-consignments']].map((queryKey) => queryClient.invalidateQueries({ queryKey }))); onDone(); },
     });
     const submit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -70,7 +70,7 @@ export default function SaleForm({ artworkId, lot, onDone, onCancel }: { artwork
             ))}
             {(error || save.isError) && <p role="alert" className="text-sm text-red-600">{error ?? errorMessage(save.error, 'No answer from the server. Please look at your sales before you repeat it.')}</p>}
             <div className="flex gap-2">
-                <Button type="submit" loading={save.isPending}>Save</Button>
+                <Button type="submit" loading={save.isPending}>{button}</Button>
                 <Button type="button" variant="ghost" disabled={save.isPending} onClick={onCancel}>Cancel</Button>
             </div>
         </form>

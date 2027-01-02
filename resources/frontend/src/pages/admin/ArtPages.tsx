@@ -79,6 +79,8 @@ type Lot = {
     id: number; status: string; sale_mode: string; currency: string; created_at: string | null; artwork: OfArtwork & { artist: Named }; gallery: Named; seller: Named;
     starting_bid_cents: number | null; reserve_price_cents: number | null; buy_now_price_cents: number | null; estimate_low_cents: number | null; estimate_high_cents: number | null;
     auction: { id: number; title: string } | null; unpaid: boolean;
+    /** The transfer to a buyer who has the whole payment back. */
+    to_return: number | null;
 };
 /** What the staff does next with a lot that the seller has submitted: the transition, the button and what it means. */
 function nextStep({ status, sale_mode }: Lot): [string, string, string] | null {
@@ -116,6 +118,10 @@ export function LotsPage() {
                 if (row.unpaid) return (
                     <Action label="End the unpaid sale" about={row.artwork.title} run={() => api.post(`/art-lots/${row.id}/end-unpaid-sale`)}
                         question="The buyer can no longer pay, and the work can be sold again. This cannot be undone." />
+                );
+                if (row.to_return !== null) return (
+                    <Action label="The work came back" about={row.artwork.title} run={(reason) => api.post(`/ownership-transfers/${row.to_return}/return`, { reason })}
+                        question="The buyer has the money back. Once the work is back as well, the seller owns it again and can sell it. This cannot be undone." note="What happened" />
                 );
                 const [step, label, question] = nextStep(row) ?? [];
                 return step && <Action label={label!} about={row.artwork.title} question={question} run={() => api.post(`/art-lots/${row.id}/transitions/${step}`)} />;

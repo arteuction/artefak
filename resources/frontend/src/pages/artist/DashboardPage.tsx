@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { LIVE } from '@/components/admin/live';
 import Pages from '@/components/Pages';
 import { api } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import type { Artwork, PaginatedResponse } from '@/lib/api';
 import { Badge, EmptyState, Spinner } from '@/components/ui';
+import { errorMessage } from '@/lib/errors';
 import { useDocTitle } from '@/lib/useDocTitle';
 
 const STATUS_VARIANT: Record<string, 'default' | 'live' | 'sold' | 'draft' | 'auction'> = {
@@ -29,9 +31,9 @@ export default function DashboardPage() {
     const { user } = useAuth();
     const [page, setPage] = useState(1);
 
-    const { data, isLoading } = useQuery({
+    const { data, isLoading, isError, error } = useQuery({
         queryKey: ['my-artworks', page],
-        placeholderData: keepPreviousData,
+        placeholderData: keepPreviousData, ...LIVE,
         queryFn: async () => {
             const res = await api.get<PaginatedResponse<Artwork>>('/my/artworks', { params: { page } });
             return res.data;
@@ -104,6 +106,8 @@ export default function DashboardPage() {
                 </div>
             )}
 
+            {isError && <p role="alert" className="mb-4 text-sm text-red-600">{errorMessage(error, 'Your works could not be loaded. Please try again.')}</p>}
+
             {data && data.data.length === 0 && (
                 <EmptyState
                     title="No artworks yet"
@@ -124,7 +128,7 @@ export default function DashboardPage() {
                     {data.data.map((artwork) => (
                         <div
                             key={artwork.id}
-                            className="flex items-center justify-between rounded-[var(--radius-lg)] border border-[var(--color-border)] px-4 py-3 bg-[var(--color-bg)] hover:border-[var(--color-border-strong)] transition-colors"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] px-4 py-3 bg-[var(--color-bg)] hover:border-[var(--color-border-strong)] transition-colors"
                         >
                             <div className="min-w-0">
                                 <p className="font-medium truncate">{artwork.title}</p>
@@ -132,26 +136,36 @@ export default function DashboardPage() {
                                     {artwork.medium ?? 'No medium'}{artwork.year_created ? ` · ${artwork.year_created}` : ''}
                                 </p>
                             </div>
-                            <div className="flex items-center gap-3 shrink-0 ml-4">
+                            <div className="flex flex-wrap items-center gap-3">
                                 <Badge variant={STATUS_VARIANT[artwork.status] ?? 'default'}>
                                     {STATUS_LABEL[artwork.status] ?? artwork.status}
                                 </Badge>
-                                {artwork.status === 'draft' && (
+                                {['draft', 'listed', 'archived'].includes(artwork.status) && (
                                     <Link
                                         to={`/dashboard/artworks/${artwork.slug}/edit`}
+                                        aria-label={`Edit: ${artwork.title}`}
                                         className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
                                     >
                                         Edit
                                     </Link>
                                 )}
                                 {artwork.status === 'listed' && (
-                                    <Link
-                                        to={`/dashboard/artworks/${artwork.slug}/sell`}
-                                        aria-label={`Sell: ${artwork.title}`}
-                                        className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
-                                    >
-                                        Sell
-                                    </Link>
+                                    <>
+                                        <Link
+                                            to={`/dashboard/artworks/${artwork.slug}/sell`}
+                                            aria-label={`Sell: ${artwork.title}`}
+                                            className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
+                                        >
+                                            Sell
+                                        </Link>
+                                        <Link
+                                            to={`/dashboard/artworks/${artwork.slug}/consign`}
+                                            aria-label={`Give it to a gallery: ${artwork.title}`}
+                                            className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
+                                        >
+                                            Give it to a gallery
+                                        </Link>
+                                    </>
                                 )}
                                 <Link
                                     to={`/artworks/${artwork.slug}`}

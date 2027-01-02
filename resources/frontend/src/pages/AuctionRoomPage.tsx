@@ -280,9 +280,11 @@ export default function AuctionRoomPage() {
                                 <div className="flex items-start justify-between mb-3">
                                     <div>
                                         <p className="text-xs text-[var(--color-text-faint)]">Lot {lot.lot_number}</p>
-                                        <Link to={`/artworks/${lot.artwork.slug}`} className="text-sm hover:underline">
-                                            {lot.artwork.title}
-                                        </Link>
+                                        {lot.artwork.slug === null ? <p className="text-sm">{lot.artwork.title}</p> : (
+                                            <Link to={`/artworks/${lot.artwork.slug}`} className="text-sm hover:underline">
+                                                {lot.artwork.title}
+                                            </Link>
+                                        )}
                                         <p className="font-semibold text-xl mt-0.5">
                                             {currentBidCents
                                                 ? formatEur(currentBidCents, lot.currency)

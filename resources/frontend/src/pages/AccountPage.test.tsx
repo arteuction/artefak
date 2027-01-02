@@ -9,11 +9,11 @@ import type { AuthUser } from '@/lib/auth';
 import AccountPage from './AccountPage';
 import ConfirmEmailPage from './ConfirmEmailPage';
 
-const { get, patch, auth, navigate, saveFile } = vi.hoisted(() => ({
-    get: vi.fn(), patch: vi.fn(), navigate: vi.fn(), saveFile: vi.fn(),
+const { get, post, remove, patch, auth, navigate, saveFile } = vi.hoisted(() => ({
+    get: vi.fn(), post: vi.fn(), remove: vi.fn(), patch: vi.fn(), navigate: vi.fn(), saveFile: vi.fn(),
     auth: { changePassword: vi.fn(), requestEmailChange: vi.fn(), confirmEmailChange: vi.fn(), logoutEverywhere: vi.fn(), eraseAccount: vi.fn() },
 }));
-vi.mock('@/lib/api', () => ({ api: { get, patch } }));
+vi.mock('@/lib/api', () => ({ api: { get, post, patch, delete: remove } }));
 vi.mock('@/lib/auth', () => auth);
 vi.mock('@/lib/save-file', () => ({ saveFile }));
 vi.mock('react-router-dom', async (original) => ({ ...(await original<typeof import('react-router-dom')>()), useNavigate: () => navigate }));
@@ -35,6 +35,7 @@ const press = (where: ReturnType<typeof part>, name: string) => fireEvent.click(
 
 beforeEach(() => {
     vi.resetAllMocks();
+    get.mockResolvedValue({ data: { data: [] } });
     queryClient = new QueryClient();
     queryClient.setQueryData(['my-offers'], 'private');
 });
@@ -44,6 +45,24 @@ describe('AccountPage', () => {
         show(undefined, null);
         expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
         expect(screen.queryByRole('region')).not.toBeInTheDocument();
+    });
+
+    it('shows the galleries of somebody who works for one, who can agree and leave', async () => {
+        const gallery = { id: 5, name: 'House', slug: 'house', status: 'active' };
+        get.mockResolvedValue({ data: { data: [{ id: 1, role: 'sales', accepted_at: null, gallery }, { id: 2, role: 'curator', accepted_at: '2027-01-01', gallery }] } });
+        show();
+        await screen.findByRole('region', { name: 'Galleries' });
+        const mine = part('Galleries');
+        expect(mine.getAllByRole('listitem')).toHaveLength(1);
+        expect(mine.getByRole('listitem')).toHaveTextContent('House, sales, curator');
+        press(mine, 'Agree to work for House');
+        await waitFor(() => expect(post.mock.calls).toEqual([['/galleries/5/staff/accept']]));
+        press(mine, 'Leave House…');
+        expect(remove).not.toHaveBeenCalled();
+        get.mockResolvedValue({ data: { data: [] } });
+        press(mine, 'Leave House now');
+        await waitFor(() => expect(screen.queryByRole('region', { name: 'Galleries' })).not.toBeInTheDocument());
+        expect(remove.mock.calls).toEqual([['/galleries/5/staff/1']]);
     });
 
     it('changes the name', async () => {

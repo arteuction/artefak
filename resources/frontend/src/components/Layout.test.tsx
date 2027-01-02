@@ -154,9 +154,10 @@ describe('Layout — logged in as artist', () => {
         expect(screen.getByRole('link', { name: 'My sales' })).toHaveAttribute('href', '/dashboard/sales');
     });
 
-    it('does not show My offers link for artist role', () => {
+    it('shows what an artist buys too', () => {
         renderLayout(makeUser('artist'));
-        expect(screen.queryByRole('link', { name: 'My offers' })).toBeNull();
+        expect(screen.getByRole('link', { name: 'My offers' })).toHaveAttribute('href', '/offers');
+        expect(screen.getByRole('link', { name: 'My bids' })).toHaveAttribute('href', '/bids');
     });
 
     it('shows Sign out button', () => {

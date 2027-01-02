@@ -96,12 +96,25 @@ export const placeText = ({ name, address, city }: NonNullable<Auction['venue']>
 export type GalleryConsignment = {
     id: number;
     artwork_id: number;
-    gallery_id: number;
+    gallery_id: number | null;
     status: 'draft' | 'active' | 'completed' | 'expired' | 'terminated';
     commission_bps: number;
     notes: string | null;
+    starts_at: string | null;
+    ends_at: string | null;
     created_at: string;
     artwork?: { id: number; title: string; slug: string; status: string; medium: string | null };
+    gallery: { id: number; name: string; slug: string } | null;
+    owner: { id: number; name: string };
+    /** Of its sale that is not finished. */
+    lot_status: string | null;
+    /** The signed-in user is the owner or sells it for the owner. */
+    own: boolean;
+    /** They decide for the gallery. The other three are steps that they can take now. */
+    can_review: boolean;
+    can_start: boolean;
+    can_sell: boolean;
+    can_end: boolean;
 };
 
 export type SellNowOffer = {
@@ -180,6 +193,9 @@ export type Publication = {
     files?: Array<{ id: number; type: string; size_bytes: number | null; version: string | null }>;
     // entitlement computed by backend when authenticated
     access?: 'none' | 'purchased' | 'free';
+    /** Of the approved reviews, such as "4.50". */
+    avg_rating?: string | null;
+    review_count?: number;
 };
 
 /** One lot in an auction. `id` is the number that bids and live updates use. */
@@ -196,7 +212,8 @@ export type AuctionItem = {
     bid_count: number;
     /** The lowest bid that the API accepts now. */
     next_bid_cents: number;
-    artwork: { id: number; title: string; slug: string; medium: string | null; image_derivatives: ArtworkImageDerivatives | null };
+    /** `slug` is null when the work was taken off the website. */
+    artwork: { id: number; title: string; slug: string | null; medium: string | null; image_derivatives: ArtworkImageDerivatives | null };
 };
 
 /** Whether bidders may, or must, give a maximum up to which the API bids for them. */
@@ -249,6 +266,40 @@ export type WonLot = {
     auction: { id: number; title: string; slug: string };
     artwork: { id: number; title: string; slug: string; image_derivatives: ArtworkImageDerivatives | null };
     delivery: Delivery | null;
+};
+
+/** A lot of an auction on which the signed-in user has bid. */
+export type BidLot = {
+    id: number;
+    lot_number: number;
+    auction: { id: number; title: string; slug: string; status: string; ends_at: string };
+    artwork: { id: number; title: string; slug: string; image_derivatives: ArtworkImageDerivatives | null };
+    currency: string;
+    /** Their highest bid. */
+    amount_cents: number;
+    /** Up to this we bid for them now. */
+    maximum_cents: number | null;
+    /** `waiting`: the highest bid is below the reserve price, and the seller decides. */
+    result: 'leading' | 'outbid' | 'waiting' | 'won' | 'lost' | 'not_sold';
+    /** The bank still keeps money for a bid on this lot. */
+    reserved: boolean;
+};
+
+/** One thing that the user keeps an eye on. `subject` is null when it is gone or not public any more. */
+export type WatchedThing = { id: number; subject_type: string; subject_id: number; subject: {
+    title?: string; slug?: string; status: string; image_derivatives?: ArtworkImageDerivatives | null;
+    /** Of a lot. */
+    artwork?: { title: string; slug: string; image_derivatives: ArtworkImageDerivatives | null };
+    auction?: { id: number; title: string };
+} | null };
+
+/** A lot on the page of its artwork. */
+export type LotOfArtwork = ArtLot & {
+    buy_now_expires_at: string | null;
+    /** The signed-in user sells it. */
+    own: boolean;
+    /** Announced or running. */
+    auction: { id: number; title: string; status: 'published' | 'live'; starts_at: string; ends_at: string; item_status: AuctionItem['status'] } | null;
 };
 
 export type ArtLot = {

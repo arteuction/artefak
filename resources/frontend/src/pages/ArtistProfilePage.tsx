@@ -1,18 +1,26 @@
+import { useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { ArtistPortfolio } from '@/lib/api';
 import ArtworkCard from '@/components/ArtworkCard';
 import { EmptyState, Spinner } from '@/components/ui';
+import { LIVE } from '@/components/admin/live';
+import Pages from '@/components/Pages';
+import { errorMessage, isMissing } from '@/lib/errors';
 import { useDocTitle } from '@/lib/useDocTitle';
 
 export default function ArtistProfilePage() {
     const { slug } = useParams<{ slug: string }>();
+    return <Artist key={slug} slug={slug} />; // another artist starts with the first page
+}
 
-    const { data, isLoading, isError } = useQuery({
-        queryKey: ['artist', slug],
+function Artist({ slug }: { slug?: string }) {
+    const [page, setPage] = useState(1);
+    const { data, isLoading, error } = useQuery({
+        queryKey: ['artist', slug, page], placeholderData: keepPreviousData, ...LIVE,
         queryFn: async () => {
-            const res = await api.get<ArtistPortfolio>(`/artists/${slug}`);
+            const res = await api.get<ArtistPortfolio>(`/artists/${slug}`, { params: { page } });
             return res.data;
         },
         enabled: !!slug,
@@ -28,10 +36,12 @@ export default function ArtistProfilePage() {
         );
     }
 
-    if (isError || !data) {
+    if (!data) {
         return (
             <div className="text-center py-16">
-                <p className="text-[var(--color-text-muted)]">Artist profile not found.</p>
+                {isMissing(error)
+                    ? <p className="text-[var(--color-text-muted)]">Artist profile not found.</p>
+                    : <p role="alert" className="text-red-600">{errorMessage(error, 'This artist could not be loaded. Please try again.')}</p>}
                 <Link
                     to="/artworks"
                     className="mt-4 inline-block text-sm text-[var(--color-accent)] hover:underline"
@@ -47,8 +57,8 @@ export default function ArtistProfilePage() {
     return (
         <div className="max-w-4xl">
             <nav className="text-sm text-[var(--color-text-faint)] mb-6 flex items-center gap-1.5">
-                <Link to="/artworks" className="hover:text-[var(--color-text)] transition-colors">
-                    Artworks
+                <Link to="/artists" className="hover:text-[var(--color-text)] transition-colors">
+                    Artists
                 </Link>
                 <span>/</span>
                 <span className="text-[var(--color-text-muted)] truncate">{profile.display_name}</span>
@@ -102,7 +112,7 @@ export default function ArtistProfilePage() {
                     </span>
                 </h2>
 
-                {artworks.data.length === 0 ? (
+                {artworks.meta.total === 0 ? (
                     <EmptyState
                         title="No published works yet"
                         description="This artist hasn't listed any artworks."
@@ -114,6 +124,7 @@ export default function ArtistProfilePage() {
                         ))}
                     </div>
                 )}
+                <Pages page={page} last={artworks.meta.last_page} onChange={setPage} />
             </section>
 
             {/* Recent auction results */}

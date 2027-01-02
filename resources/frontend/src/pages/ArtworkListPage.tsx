@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, keepPreviousData } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { Artwork, PaginatedResponse } from '@/lib/api';
@@ -26,7 +27,10 @@ export default function ArtworkListPage() {
 
     return (
         <div>
-            <h1 className="text-3xl font-semibold mb-6">Artworks</h1>
+            <div className="mb-6 flex flex-wrap items-baseline justify-between gap-3">
+                <h1 className="text-3xl font-semibold">Artworks</h1>
+                <Link to="/artists" className="text-sm underline underline-offset-2">All artists</Link>
+            </div>
 
             <div className="flex gap-3 mb-6">
                 <Input

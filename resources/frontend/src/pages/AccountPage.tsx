@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Input } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
@@ -61,6 +61,48 @@ function Erase({ onErased }: { onErased: () => Promise<void> }) {
     );
 }
 
+type Role = { id: number; role: string; accepted_at: string | null; gallery: { id: number; name: string; slug: string; status: string } };
+
+/** An owner can add anybody, so everybody can agree or leave. Most people have no gallery, and then there is nothing to read here. */
+function Galleries({ user }: { user: AuthUser }) {
+    const queryClient = useQueryClient();
+    const key = ['my-galleries', user.id];
+    const { data = [] } = useQuery({ queryKey: key, queryFn: async () => (await api.get<{ data: Role[] }>('/me/galleries')).data.data });
+    const galleries = [...new Map(data.map(({ gallery }) => [gallery.id, gallery])).values()];
+    if (galleries.length === 0) return null;
+    const readAgain = () => queryClient.invalidateQueries({ queryKey: key });
+    return (
+        <Part title="Galleries" text="You work for these galleries. Their pages show your name after you have agreed.">
+            <ul className="space-y-5">
+                {galleries.map((gallery) => {
+                    const roles = data.filter((row) => row.gallery.id === gallery.id);
+                    return (
+                        <li key={gallery.id} aria-label={gallery.name} className="space-y-3 text-sm">
+                            <p><Link to={`/galleries/${gallery.slug}`} className="font-medium underline underline-offset-2">{gallery.name}</Link>, {roles.map(({ role }) => role).join(', ')}</p>
+                            <div className="flex flex-wrap items-start gap-3">
+                                {roles.some(({ accepted_at }) => !accepted_at) && <Form button={`Agree to work for ${gallery.name}`} run={async () => { await api.post(`/galleries/${gallery.id}/staff/accept`); await readAgain(); }} />}
+                                <Leave gallery={gallery.name} run={async () => { await api.delete(`/galleries/${gallery.id}/staff/${user.id}`); await readAgain(); }} />
+                            </div>
+                        </li>
+                    );
+                })}
+            </ul>
+        </Part>
+    );
+}
+
+function Leave({ gallery, run }: { gallery: string; run: () => Promise<void> }) {
+    const [asking, setAsking] = useState(false);
+    if (!asking) return <Button variant="ghost" onClick={() => setAsking(true)}>Leave {gallery}…</Button>;
+    return (
+        <div className="space-y-3">
+            <p>You lose every role there. Only an owner of the gallery or our staff can give it back.</p>
+            <Form danger button={`Leave ${gallery} now`} run={run} />
+            <Button variant="ghost" onClick={() => setAsking(false)}>Stay</Button>
+        </div>
+    );
+}
+
 function Account({ user }: { user: AuthUser }) {
     const { refresh } = useAuth();
     const queryClient = useQueryClient();
@@ -100,11 +142,21 @@ function Account({ user }: { user: AuthUser }) {
                 <Form button="Sign out everywhere" run={async () => { await logoutEverywhere(); await leave(); }} />
             </Part>
 
+            <Part title="Works that you keep" text="Use the button Keep on the page of a work, and find it again here.">
+                <Link to="/watchlist" className="text-sm underline underline-offset-2">See the works that you keep</Link>
+            </Part>
+
+            <Galleries user={user} />
+
+            <Part title="Your income" text="Your share of the works and books that you sold.">
+                <Link to="/dashboard/income" className="text-sm underline underline-offset-2">See your income</Link>
+            </Part>
+
             <Part title="Problems with a purchase or a sale" text="Report them beside the work, under My offers, Won lots or My sales.">
                 <Link to="/reports" className="text-sm underline underline-offset-2">See your reports and our answers</Link>
             </Part>
 
-            <Part title="Your data" text="What we keep about you, as one file: your account and profile, works, sales, offers, bids, purchases, deliveries, donations, consents and reports. Write to us if you need more.">
+            <Part title="Your data" text="What we keep about you, as one file: your account and profile, works, sales, offers, bids, purchases, deliveries, donations, consents, reports, collections and roles in galleries. Write to us if you need more.">
                 <Form button="Download my data" done="The file is in your downloads." run={async () => {
                     const { data } = await api.get<Blob>('/me/export', { responseType: 'blob' });
                     saveFile(data, 'arteuction-export.json');
@@ -112,7 +164,7 @@ function Account({ user }: { user: AuthUser }) {
             </Part>
 
             <Part title="Delete the account" text={<>
-                Your name, e-mail address and public profile are deleted, and nobody can sign in any more. We must keep the records of sales, bids and deliveries.
+                Your name, e-mail address, public profile and collections are deleted, you leave your galleries, and nobody can sign in any more. We must keep the records of sales, bids and deliveries.
                 A delivery keeps the name and the address that you gave for it. Your works stay on the website with their pictures and texts, without your name.
                 Write to us first if you want them removed, or if we still owe you money: afterwards we cannot reach you. While a sale is open, the account cannot be deleted.
             </>}>

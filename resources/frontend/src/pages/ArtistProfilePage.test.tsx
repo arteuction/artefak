@@ -6,10 +6,11 @@
  * results section, breadcrumb navigation, and Bulgarian Cyrillic content.
  */
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AxiosError } from 'axios';
 import { AuthContext } from '@/context/AuthContext';
 import ArtistProfilePage from './ArtistProfilePage';
 
@@ -86,7 +87,16 @@ beforeEach(() => {
 
 // ── 1. Loading and error states ───────────────────────────────────────────────
 
+const MISSING = new AxiosError('x', undefined, undefined, undefined, { status: 404, data: { message: 'x' } } as never);
+
 describe('ArtistProfilePage — loading and error', () => {
+    it('an error of the server is not "not found"', async () => {
+        mockGet.mockRejectedValue(new Error('offline'));
+        render(<Wrapper><ArtistProfilePage /></Wrapper>);
+        expect(await screen.findByRole('alert')).toHaveTextContent('This artist could not be loaded.');
+        expect(screen.queryByText(/not found/i)).not.toBeInTheDocument();
+    });
+
     it('shows a spinner while loading', () => {
         mockGet.mockReturnValue(new Promise(() => {}));
         render(<Wrapper><ArtistProfilePage /></Wrapper>);
@@ -94,13 +104,13 @@ describe('ArtistProfilePage — loading and error', () => {
     });
 
     it('shows not-found message on API error', async () => {
-        mockGet.mockRejectedValue(new Error('Not Found'));
+        mockGet.mockRejectedValue(MISSING);
         render(<Wrapper><ArtistProfilePage /></Wrapper>);
         await waitFor(() => expect(screen.getByText(/artist profile not found/i)).toBeInTheDocument());
     });
 
     it('shows browse artworks link on error', async () => {
-        mockGet.mockRejectedValue(new Error('Not Found'));
+        mockGet.mockRejectedValue(MISSING);
         render(<Wrapper><ArtistProfilePage /></Wrapper>);
         await waitFor(() => expect(screen.getByRole('link', { name: /browse artworks/i })).toBeInTheDocument());
     });
@@ -166,6 +176,15 @@ describe('ArtistProfilePage — artworks section', () => {
         expect(screen.getByText('Artwork 2')).toBeInTheDocument();
         // Total count displayed near the Works heading
         expect(screen.getByText(/\(2\)/)).toBeInTheDocument();
+    });
+
+    it('shows the other pages of the works', async () => {
+        const works = (id: number, page: number) => ({ data: makePortfolio({ artworks: { data: [makeArtwork(id)], meta: { total: 2, current_page: page, last_page: 2 } } }) });
+        mockGet.mockResolvedValueOnce(works(1, 1)).mockResolvedValueOnce(works(2, 2));
+        render(<Wrapper><ArtistProfilePage /></Wrapper>);
+        fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+        expect(await screen.findByText('Artwork 2')).toBeInTheDocument();
+        expect(mockGet).toHaveBeenLastCalledWith('/artists/ivan-petrov', { params: { page: 2 } });
     });
 
     it('shows empty works state when artist has no artworks', async () => {

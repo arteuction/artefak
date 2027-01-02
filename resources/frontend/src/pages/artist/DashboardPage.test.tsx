@@ -196,11 +196,18 @@ describe('DashboardPage — artwork links', () => {
         expect(editLink).toHaveAttribute('href', '/dashboard/artworks/my-work/edit');
     });
 
-    it('does not show Edit link for listed artworks', async () => {
-        mockGet.mockResolvedValue(makePaginatedResponse([makeArtwork({ status: 'listed' })]));
+    it('a listed or archived work can be changed, a sold one not', async () => {
+        mockGet.mockResolvedValue(makePaginatedResponse(['listed', 'archived', 'sold'].map((status, id) => makeArtwork({ id, title: status, slug: status, status }))));
         render(<Wrapper><DashboardPage /></Wrapper>);
-        await waitFor(() => screen.getByText('Изгрев над София'));
-        expect(screen.queryByRole('link', { name: /edit/i })).not.toBeInTheDocument();
+        await screen.findByRole('link', { name: 'Edit: listed' });
+        expect(screen.getAllByRole('link', { name: /^Edit/ }).map((link) => link.getAttribute('href'))).toEqual(['/dashboard/artworks/listed/edit', '/dashboard/artworks/archived/edit']);
+        expect(screen.getAllByRole('link', { name: /^Give it to a gallery/ }).map((link) => link.getAttribute('href'))).toEqual(['/dashboard/artworks/listed/consign']);
+    });
+
+    it('says when the works could not be loaded', async () => {
+        mockGet.mockRejectedValue(new Error('offline'));
+        render(<Wrapper><DashboardPage /></Wrapper>);
+        expect(await screen.findByRole('alert')).toHaveTextContent('Your works could not be loaded.');
     });
 
     it('shows more works than fit on one page', async () => {

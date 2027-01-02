@@ -7,7 +7,7 @@
  * priced), short_description shown/hidden.
  */
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -77,6 +77,18 @@ describe('PublicationListPage — loading', () => {
         mockGet.mockReturnValue(new Promise(() => {}));
         render(<Wrapper><PublicationListPage /></Wrapper>);
         expect(screen.getByRole('status')).toBeInTheDocument();
+    });
+});
+
+describe('PublicationListPage — pages and errors', () => {
+    it('goes to the next page, and says when it cannot be loaded', async () => {
+        const answer = makePaginatedResponse([makePub()]);
+        answer.data.meta.last_page = 2;
+        mockGet.mockResolvedValueOnce(answer).mockRejectedValueOnce(new Error('offline'));
+        render(<Wrapper><PublicationListPage /></Wrapper>);
+        fireEvent.click(await screen.findByRole('button', { name: 'Next' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('The books could not be loaded.');
+        expect(mockGet.mock.calls.map(([, options]) => options)).toEqual([{ params: { page: 1 } }, { params: { page: 2 } }]);
     });
 });
 
