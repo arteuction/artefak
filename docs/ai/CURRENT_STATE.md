@@ -40,7 +40,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Activity log, settlement statement (PDF) | Works |
 | Import of artworks from CSV | `node dist/commands/import-artworks.js` |
 | Answers 501 | The IIIF image service, and confirming a sell-now payment by hand |
-| Missing | Admin panel (Filament has no replacement), a page for operational alerts |
+| Missing | Admin panel (Filament has no replacement). The website has one page for administrators: alerts and failed work |
 
 The website for NestJS is `resources/frontend`. It is not deployed. The live website is `resources/js/marketplace`, served by Laravel.
 

@@ -2,11 +2,16 @@ import { Injectable, NotFoundException, UnprocessableEntityException } from '@ne
 import { moneyText } from '../common/money-text';
 import { paged, type PageQuery } from '../common/paged';
 import { PrismaService } from '../prisma.service';
+import { openProblems } from '../scheduler/operational-alerts.service';
 import { nextKey } from '../stripe/idempotency-key';
 
 @Injectable()
 export class OpsService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async alerts() {
+    return { data: (await openProblems(this.prisma)).filter(({ count }) => count > 0) };
+  }
 
   async pendingDomainEvents(limit = 50) {
     const rows = await this.prisma.domain_events.findMany({

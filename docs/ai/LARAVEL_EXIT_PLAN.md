@@ -87,7 +87,7 @@ NestJS has all of them (`route-inventory.spec.ts`), and they do real work (Secti
 | Queue Workers | Laravel Horizon / artisan queue:listen | DB outbox + lease claims + cron (no BullMQ) | IMPLEMENTED |
 | Scheduled Tasks | routes/console.php | `@nestjs/schedule` crons in `apps/api/src/scheduler` | IMPLEMENTED, parallel run pending |
 | Email/Notifications | Postmark/Resend via Laravel Mail | `EmailService` and `EventMailsService` (nodemailer) | IMPLEMENTED, real mail provider not tried |
-| Admin Panel | Filament 4.0 (8 resources) | Routes only, no pages | MISSING |
+| Admin Panel | Filament 4.0 (8 resources) | One page (`/admin/operations`); routes only for the rest | MISSING |
 | Activity Log | spatie/laravel-activitylog | `common/activity-log.ts`, same table and format | IMPLEMENTED |
 | PDF Generation | barryvdh/laravel-dompdf | `settlement-statement.ts` (PDFKit) | IMPLEMENTED |
 | Health Monitoring | spatie/laravel-health + laravel/pulse | Health endpoint and operational alerts | PARTIAL |
@@ -125,7 +125,7 @@ NestJS has all of them (`route-inventory.spec.ts`), and they do real work (Secti
 | AuctionResource | View/manage auctions | Routes only |
 | DisputeResource | View/manage disputes | Routes only |
 | ReconciliationMismatchResource | View/resolve mismatches | Routes only |
-| TransferOutboxResource | View transfer outbox | Routes only |
+| TransferOutboxResource | View transfer outbox | Failed transfers on `/admin/operations`; routes only for the rest |
 | ArtworkEvidenceResource | Review evidence of artworks | Routes only |
 
 No Filament replacement has been built or decided. This is a blocking dependency for retirement.

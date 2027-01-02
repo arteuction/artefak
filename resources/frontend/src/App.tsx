@@ -23,6 +23,7 @@ import VenueListPage from './pages/metro/VenueListPage';
 import VenueDetailPage from './pages/metro/VenueDetailPage';
 import QrScanPage from './pages/metro/QrScanPage';
 import OfferManagePage from './pages/gallery/OfferManagePage';
+import OperationsPage from './pages/admin/OperationsPage';
 import { lazy } from 'react';
 import NotFoundPage from './pages/NotFoundPage';
 
@@ -57,6 +58,7 @@ export default function App() {
                     <Route path="metro/scan" element={<QrScanPage />} />
                     <Route path="gallery/consignments" element={<ConsignmentListPage />} />
                     <Route path="gallery/offers" element={<OfferManagePage />} />
+                    <Route path="admin/operations" element={<OperationsPage />} />
                     {import.meta.env.DEV && DesignLabPage && (
                         <Route path="design-lab" element={
                             <Suspense fallback={null}>
