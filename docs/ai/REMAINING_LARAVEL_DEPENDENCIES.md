@@ -195,7 +195,9 @@ Covered by `scheduler/lots-and-transfers-db.spec.ts` on MariaDB in CI. Stripe's 
 | H7 | Bids were broadcast before the commit. They are now sent after it, and the previous leader is told they were outbid |
 | H8 | Expired and outbid authorizations were not canceled on Stripe |
 
-Open: the seller's decision on a lot below the reserve (waive, approve, counter-offer, decline) and L4, who captures the winning bid.
+The seller can waive the reserve or make a counter-offer (added 2026-12-30). Unlike Laravel, waiving also sets the winner and marks the art lot as sold, so it cannot be sold twice.
+
+Open: L4, who captures the winning bid. Neither stack lets the buyer accept a counter-offer, and neither has a way to approve or decline.
 
 ## Section I: The NestJS API as a running server (2026-12-30)
 
@@ -217,6 +219,5 @@ Until this date the built API could not start, and nothing showed it: Jest mocks
 Open:
 
 - **Authorization:** the other controllers have not been compared with the Laravel policies. `evidence`, `api-clients`, `partners` and `domain-events` need only a login, but are stubs without data.
-- **Reserves:** `GET /reserves/:id` shows the secret reserve price to every signed-in user, and `waive` and `counter-offer` return success without doing anything.
 - **Book routes:** Laravel uses the id, NestJS the slug. Only the download route accepts both.
 - **POST, PATCH and DELETE routes** are not covered by the smoke test.

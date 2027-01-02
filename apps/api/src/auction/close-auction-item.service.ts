@@ -5,10 +5,12 @@ import { BidGateway } from '../realtime/bid.gateway';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 import { StripeService } from '../stripe/stripe.service';
 
-interface LockedItem {
+export interface LockedItem {
   id: bigint; status: string; auction_id: bigint; art_lot_id: bigint; currency: string;
   reserve_price_cents: bigint | null; reserve_enabled: number | boolean | null;
 }
+
+export interface WinningBid { id: bigint; user_id: bigint; amount_cents: bigint }
 
 export type CloseOutcome = 'sold' | 'passed' | 'reserve_not_met';
 
@@ -46,7 +48,8 @@ export class CloseAuctionItemService {
     return closed.outcome;
   }
 
-  private async close(tx: Prisma.TransactionClient, itemId: bigint) {
+  /** Locks the lot for a decision. Every change of a lot's outcome takes this lock first. */
+  async lockItem(tx: Prisma.TransactionClient, itemId: bigint): Promise<LockedItem | undefined> {
     const [item] = await tx.$queryRaw<LockedItem[]>`
       SELECT ai.id, ai.status, ai.auction_id, ai.art_lot_id, a.currency,
              al.reserve_price_cents, ar.reserve_enabled
@@ -57,14 +60,23 @@ export class CloseAuctionItemService {
       WHERE ai.id = ${itemId}
       FOR UPDATE
     `;
-    if (!item || item.status !== 'open') return null;
+    return item;
+  }
 
-    const now  = new Date();
-    const best = await tx.bid.findFirst({
-      where:   { auction_item_id: item.id, status: 'accepted' },
+  async highestBid(tx: Prisma.TransactionClient, itemId: bigint): Promise<WinningBid | null> {
+    return tx.bid.findFirst({
+      where:   { auction_item_id: itemId, status: 'accepted' },
       orderBy: [{ amount_cents: 'desc' }, { id: 'asc' }],
       select:  { id: true, user_id: true, amount_cents: true },
     });
+  }
+
+  private async close(tx: Prisma.TransactionClient, itemId: bigint) {
+    const item = await this.lockItem(tx, itemId);
+    if (!item || item.status !== 'open') return null;
+
+    const now  = new Date();
+    const best = await this.highestBid(tx, item.id);
 
     if (!best) {
       await tx.auctionItem.update({ where: { id: item.id }, data: { status: 'passed', updated_at: now } });
@@ -77,6 +89,12 @@ export class CloseAuctionItemService {
       return { outcome: 'reserve_not_met' as const, winner: null, currency: item.currency };
     }
 
+    await this.award(tx, item, best, now);
+    return { outcome: 'sold' as const, winner: best, currency: item.currency };
+  }
+
+  /** Sells a locked lot to the given bid. */
+  async award(tx: Prisma.TransactionClient, item: LockedItem, best: WinningBid, now: Date): Promise<void> {
     await tx.auctionItem.update({
       where: { id: item.id },
       data: {
@@ -95,7 +113,6 @@ export class CloseAuctionItemService {
       idempotencyKey: `auction_item.sold:${item.id}`,
     });
     await this.sellArtLot(tx, item, best, now);
-    return { outcome: 'sold' as const, winner: best, currency: item.currency };
   }
 
   /** The seller decides next: waive, approve, counter-offer or decline. */

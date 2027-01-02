@@ -19,6 +19,7 @@ import { RefundService } from '../settlement/refund.service';
 import { saleRecipients } from '../settlement/sale-recipients';
 import { SettlementCalculator } from '../settlement/settlement-calculator';
 import { SplitProfile } from '../settlement/split-profile';
+import { ReserveService } from '../reserve/reserve.service';
 import { SchedulerService } from './scheduler.service';
 import { Test } from '@nestjs/testing';
 
@@ -33,6 +34,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
   let scheduler: SchedulerService;
   let admin: AdminService;
   let refunds: RefundService;
+  let reserves: ReserveService;
   let alice: bigint; let bob: bigint; let artworkId: bigint;
   let n = 0;
   const gateway = { emitBidPlaced: fn(), emitBidOutbid: fn(), emitLotClosed: fn() };
@@ -53,6 +55,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     scheduler = new SchedulerService(db, stripe as any, closer);
     admin     = new AdminService(db, closer);
     refunds   = new RefundService(db);
+    reserves  = new ReserveService(db, closer);
 
     const user = async (key: string) => (await db.user.create({
       data: { name: `Lot ${key}`, email: `${P}_${key}@test.invalid`, password: 'x' } as any,
@@ -86,6 +89,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
         `DELETE FROM settlements WHERE stripe_payment_intent_id LIKE 'pi_${P}%'`,
         `DELETE FROM domain_events WHERE aggregate_type = 'AuctionItem' AND aggregate_id IN (${items})`,
         `DELETE FROM domain_events WHERE aggregate_type = 'ArtLot' AND aggregate_id IN (${lots})`,
+        `DELETE FROM domain_events WHERE aggregate_type = 'Reserve' AND aggregate_id IN (SELECT id FROM reserves WHERE auction_item_id IN (${items}))`,
         `DELETE FROM reserves WHERE auction_item_id IN (${items})`,
         `DELETE FROM bids WHERE auction_item_id IN (${items})`,
         `DELETE i FROM auction_items i JOIN auctions a ON a.id = i.auction_id WHERE a.slug LIKE '${P}-%'`,
@@ -168,6 +172,38 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     expect(await db.reserves.findFirst({ where: { auction_item_id: item.id } }))
       .toMatchObject({ status: 'not_reached', reserve_price_cents: 2001n, highest_bid_cents: 2000n });
     expect((await db.art_lots.findUniqueOrThrow({ where: { id: lot.id } })).status).toBe('active');
+  });
+
+  async function belowReserve() {
+    const lot = await openLot({ reserve: 3000n });
+    await db.art_lots.update({ where: { id: lot.lot.id }, data: { consignor_id: alice } });
+    await bid(lot.item.id, bob, 2000);
+    await closer.execute(lot.item.id);
+    const reserve = await db.reserves.findFirstOrThrow({ where: { auction_item_id: lot.item.id } });
+    return { ...lot, reserveId: Number(reserve.id) };
+  }
+  const seller = () => ({ id: Number(alice), role: 'artist', email: '', emailVerifiedAt: null }) as any;
+
+  it('waiving the reserve sells the lot to the highest bidder, once', async () => {
+    const { item, lot, reserveId } = await belowReserve();
+    const results = await Promise.allSettled([reserves.waive(reserveId, seller(), 'ok'), reserves.waive(reserveId, seller())]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(await db.reserves.findUnique({ where: { id: reserveId } })).toMatchObject({ status: 'waived', decided_by: alice });
+    expect(await itemRow(item.id)).toMatchObject({ status: 'sold', winner_user_id: bob, fulfillment_status: 'awaiting_payment' });
+    expect((await db.art_lots.findUniqueOrThrow({ where: { id: lot.id } })).status).toBe('sold');
+    expect(await db.domain_events.count({ where: { idempotency_key: `reserve.waived:${reserveId}` } })).toBe(1);
+  });
+
+  it('a counter-offer must be between the highest bid and the reserve, and is final', async () => {
+    const { item, reserveId } = await belowReserve();
+    for (const cents of [2000, 3000])
+      await expect(reserves.counterOffer(reserveId, seller(), { counter_offer_cents: cents })).rejects.toMatchObject({ status: 422 });
+    await reserves.counterOffer(reserveId, seller(), { counter_offer_cents: 2500, expires_in_hours: 24 });
+    const row = await db.reserves.findUniqueOrThrow({ where: { id: reserveId } });
+    expect(row).toMatchObject({ status: 'counter_offered', counter_offer_cents: 2500n });
+    expect(Math.abs(row.counter_offer_expires_at!.getTime() - Date.now() - 24 * 36e5)).toBeLessThan(60_000);
+    await expect(reserves.waive(reserveId, seller())).rejects.toMatchObject({ status: 422 });
+    expect((await itemRow(item.id)).status).toBe('reserve_not_met');
   });
 
   it('the reserve is ignored when the ruleset disables it', async () => {
