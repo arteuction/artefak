@@ -1,11 +1,11 @@
-import {
-  Controller, Get, Post, Patch, Param, Query, Body, UseGuards, HttpCode,
-  DefaultValuePipe, ParseIntPipe,
-} from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { AuthenticatedUser } from '../auth/auth.types';
+import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { RolesGuard } from '../auth/roles.guard';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
+import { RolesGuard } from '../auth/roles.guard';
 import { DonationRecipientService } from './donation-recipient.service';
 
 @ApiTags('donation-recipients')
@@ -14,18 +14,17 @@ export class DonationRecipientController {
   constructor(private readonly donationRecipientService: DonationRecipientService) {}
 
   @Get()
-  @ApiOperation({ summary: 'List active donation recipients (public)' })
-  list(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.donationRecipientService.listRecipients(page, perPage);
+  @UseGuards(OptionalJwtAuthGuard)
+  @ApiOperation({ summary: 'Who can receive a donation. For staff all recipients; filter: status' })
+  list(@Query() query: Record<string, unknown>, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.donationRecipientService.listRecipients(query, user);
   }
 
   @Get(':donationRecipient')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get donation recipient by ID' })
-  getOne(@Param('donationRecipient', ParseIntPipe) donationRecipient: number) {
-    return this.donationRecipientService.getRecipient(donationRecipient);
+  getOne(@Param('donationRecipient', ParseIntPipe) donationRecipient: number, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.donationRecipientService.getRecipient(donationRecipient, user);
   }
 
   @Post()
@@ -33,8 +32,8 @@ export class DonationRecipientController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin', 'operator')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Create donation recipient (admin)' })
-  store(@Body() body: { name: string; legal_type?: string; eligibility_basis?: string; deduction_bps?: number }) {
+  @ApiOperation({ summary: 'Create a recipient: name, eik, legal_type, eligibility_basis, deduction_bps, stripe_account_id, status' })
+  store(@Body() body: Record<string, unknown>) {
     return this.donationRecipientService.createRecipient(body);
   }
 
@@ -43,8 +42,8 @@ export class DonationRecipientController {
   @Roles('admin', 'operator')
   @ApiBearerAuth()
   @HttpCode(200)
-  @ApiOperation({ summary: 'Update donation recipient (admin)' })
-  update(@Param('donationRecipient', ParseIntPipe) id: number, @Body() body: { name?: string; legal_type?: string; deduction_bps?: number; status?: string }) {
+  @ApiOperation({ summary: 'Change a recipient: the fields of a new one, except eik' })
+  update(@Param('donationRecipient', ParseIntPipe) id: number, @Body() body: Record<string, unknown>) {
     return this.donationRecipientService.updateRecipient(id, body);
   }
 }

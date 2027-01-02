@@ -21,16 +21,15 @@
  * AW20 getIiifManifest — returns IIIF manifest stub
  * AW21 getIiifInfo — returns IIIF image info stub
  * AW22 listRevisions — returns revisions
- * AW23 createRevision — creates first revision (version 1)
  * AW24 activateRevision — admin: sets status active
  * AW25 activateRevision — neither owner nor staff: throws ForbiddenException
- * AW26 createSdgClaim — creates pending claim
  * AW27 getSdgClaim — found: returns claim
  * AW28 getSdgClaim — not found: throws NotFoundException
- * AW29 reviewSdgClaim — admin approve: sets status approved
  * AW30 reviewSdgClaim — non-admin: throws ForbiddenException
  * AW31 getSalesHistory — queries ownership_transfers via art_lots relation
  * AW33 listArtLots — returns art lots for artwork
+ *
+ * Rights, revisions and SDG claims are changed on a real database in impact/giving-db.spec.ts.
  */
 
 import { jest } from '@jest/globals';
@@ -157,15 +156,6 @@ describe('Phase 0.3V — ArtworkService', () => {
     expect(result.license_spdx).toBe('CC-BY-4.0');
   });
 
-  it('AW12: updateRights — admin: persists to DB', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    const updated = { id: BigInt(1), rights_statement: 'CC BY 4.0', license_spdx: 'CC-BY-4.0', provenance: null, updated_at: new Date() };
-    mockPrisma.artworks.update.mockResolvedValueOnce(updated);
-    const result = await svc.updateRights('test-artwork', 1, 'admin', { rights_statement: 'CC BY 4.0' });
-    expect(mockPrisma.artworks.update).toHaveBeenCalled();
-    expect(result.rights_statement).toBe('CC BY 4.0');
-  });
-
   it('AW12b: updateRights — neither owner nor admin: throws ForbiddenException', async () => {
     mockPrisma.artworks.findFirst.mockResolvedValue(STUB);
     await expect(svc.updateRights('test-artwork', 1, 'artist', {})).rejects.toThrow(ForbiddenException);
@@ -201,14 +191,6 @@ describe('Phase 0.3V — ArtworkService', () => {
     expect(result).toHaveLength(1);
   });
 
-  it('AW23: createRevision — first revision gets version 1', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    mockPrisma.artwork_revisions.findFirst.mockResolvedValueOnce(null); // no prior revision
-    mockPrisma.artwork_revisions.create.mockResolvedValueOnce({ id: BigInt(1), version: 1, status: 'draft' });
-    const result = await svc.createRevision('test-artwork', 10, 'artist', { title: 'Rev title' });
-    expect(result.version).toBe(1);
-  });
-
   it('AW24: activateRevision — owner: activates it and supersedes the previous one', async () => {
     mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
     mockPrisma.artwork_revisions.findFirst.mockResolvedValueOnce({ id: BigInt(2), artwork_id: STUB.id, status: 'draft' });
@@ -231,17 +213,10 @@ describe('Phase 0.3V — ArtworkService', () => {
     await expect(svc.activateRevision('test-artwork', 1, 1, 'artist')).rejects.toThrow(ForbiddenException);
   });
 
-  it('AW26: createSdgClaim — creates pending claim', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    mockPrisma.artwork_sdg_claims.create.mockResolvedValueOnce({ id: 1, sdg_number: 13, status: 'pending' });
-    const result = await svc.createSdgClaim('test-artwork', 10, 'artist', { sdg_number: 13, rationale: 'Climate action' });
-    expect(result.status).toBe('pending');
-  });
-
   it('AW27: getSdgClaim — found: returns claim', async () => {
     mockPrisma.artwork_sdg_claims.findFirst.mockResolvedValueOnce({ id: 1, sdg_number: 13 });
     mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    const result = await svc.getSdgClaim('test-artwork', '1');
+    const result = await svc.getSdgClaim('test-artwork', 1);
     // Only an approved claim of this very artwork.
     expect(mockPrisma.artwork_sdg_claims.findFirst.mock.calls.at(-1)![0]).toMatchObject({ where: { artwork_id: STUB.id, status: 'approved' } });
     expect(result.sdg_number).toBe(13);
@@ -250,26 +225,11 @@ describe('Phase 0.3V — ArtworkService', () => {
   it('AW28: getSdgClaim — not found: throws NotFoundException', async () => {
     mockPrisma.artwork_sdg_claims.findFirst.mockResolvedValueOnce(null);
     mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    await expect(svc.getSdgClaim('test-artwork', '999')).rejects.toThrow(NotFoundException);
-  });
-
-  it('AW29: reviewSdgClaim — admin approve: sets status approved', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    mockPrisma.artwork_sdg_claims.findFirst.mockResolvedValueOnce({ id: 1 });
-    mockPrisma.artwork_sdg_claims.update.mockResolvedValueOnce({ id: 1, status: 'approved' });
-    const result = await svc.reviewSdgClaim('test-artwork', '1', 1, 'admin', { approved: true });
-    expect(result.status).toBe('approved');
+    await expect(svc.getSdgClaim('test-artwork', 999)).rejects.toThrow(NotFoundException);
   });
 
   it('AW30: reviewSdgClaim — non-admin: throws ForbiddenException', async () => {
-    await expect(svc.reviewSdgClaim('test-artwork', '1', 1, 'artist', { approved: true })).rejects.toThrow(ForbiddenException);
-  });
-
-  it('AW30b: reviewSdgClaim — looks the claim up within the artwork', async () => {
-    mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    mockPrisma.artwork_sdg_claims.findFirst.mockResolvedValueOnce(null);
-    await expect(svc.reviewSdgClaim('test-artwork', '1', 1, 'admin', { approved: true })).rejects.toThrow(NotFoundException);
-    expect(mockPrisma.artwork_sdg_claims.findFirst.mock.calls[0][0].where.artwork_id).toEqual(STUB.id);
+    await expect(svc.reviewSdgClaim('test-artwork', 1, 1, 'artist', { decision: 'approved' })).rejects.toThrow(ForbiddenException);
   });
 
   describe('who may see and change an artwork', () => {
@@ -292,8 +252,6 @@ describe('Phase 0.3V — ArtworkService', () => {
 
     it.each<[string, (u: typeof OWNER) => Promise<unknown>]>([
       ['createEvidence', (u) => svc.createEvidence('test-artwork', u.id, u.role, { type: 'certificate' })],
-      ['createSdgClaim', (u) => svc.createSdgClaim('test-artwork', u.id, u.role, { sdg_number: 4, rationale: 'x' })],
-      ['createRevision', (u) => svc.createRevision('test-artwork', u.id, u.role, { title: 'x' })],
       ['updateArtwork', (u) => svc.updateArtwork('test-artwork', u.id, u.role, { title: 'x' })],
     ])('AW45: %s is refused to others and allowed to operators', async (_name, run) => {
       mockPrisma.artworks.findFirst.mockResolvedValue(STUB);
@@ -349,7 +307,7 @@ describe('Phase 0.3V — ArtworkService', () => {
     ['getSalesHistory', (u: any) => svc.getSalesHistory('test-artwork', u)],
     ['listEvidence', (u: any) => svc.listEvidence('test-artwork', u)],
     ['listSdgClaims', (u: any) => svc.listSdgClaims('test-artwork', u)],
-    ['getSdgClaim', (u: any) => svc.getSdgClaim('test-artwork', '1', u)],
+    ['getSdgClaim', (u: any) => svc.getSdgClaim('test-artwork', 1, u)],
   ])('AW33f: %s of a draft is for the owner and staff', async (_name, read) => {
     const draft = { ...STUB, status: 'draft', primary_image_status: 'confirmed', primary_image_key: 'k' };
     for (const viewer of [null, { id: 99, role: 'buyer' }]) {
@@ -377,9 +335,4 @@ describe('Phase 0.3V — ArtworkService', () => {
     expect(mockPrisma.artwork_revisions.update).not.toHaveBeenCalled();
   });
 
-  it('AW36: reviewSdgClaim — claim not found: throws NotFoundException', async () => {
-    mockPrisma.artwork_sdg_claims.findFirst.mockResolvedValueOnce(null);
-    await expect(svc.reviewSdgClaim('test-artwork', '999', 1, 'admin', { approved: true })).rejects.toThrow(NotFoundException);
-    expect(mockPrisma.artwork_sdg_claims.update).not.toHaveBeenCalled();
-  });
 });

@@ -14,6 +14,7 @@ import { ExecutionContext, NotFoundException } from '@nestjs/common';
 import { DonationRecipientController } from './donation-recipient.controller';
 import { DonationRecipientService } from './donation-recipient.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
 
 const mockJwtGuard = {
   canActivate: (ctx: ExecutionContext) => {
@@ -50,6 +51,8 @@ describe('Phase 0.3N — DonationRecipient controller', () => {
       providers: [{ provide: DonationRecipientService, useValue: mockDonationRecipientService }],
     })
       .overrideGuard(JwtAuthGuard)
+      .useValue(mockJwtGuard)
+      .overrideGuard(OptionalJwtAuthGuard)
       .useValue(mockJwtGuard)
       .compile();
 

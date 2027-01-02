@@ -1,49 +1,34 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { optionalText, optionalWhole, oneOf, text, whole } from '../common/input';
+import { filterOf, idOf, paged, sdgOf } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 
-const MONETARY = ['sale_amount_eur', 'donation_amount_eur'];
-const METRICS = [...MONETARY, 'audience_reach', 'artworks_exhibited', 'artworks_sold', 'books_sold', 'donors_count'];
+const METRICS = ['sale_amount_eur', 'donation_amount_eur', 'audience_reach', 'artworks_exhibited', 'artworks_sold', 'books_sold', 'donors_count'] as const;
+const MONETARY: readonly string[] = ['sale_amount_eur', 'donation_amount_eur'];
+const EVIDENCE_TYPES = ['report', 'photo', 'certification', 'url', 'other'] as const;
 const SOURCES = ['art_lot_id', 'donation_id', 'auction_item_id', 'sell_now_offer_id'] as const;
 
 const EVENT = 'impact.recorded';
+const PUBLIC = { id: true, sdg_number: true, metric: true, magnitude: true, currency: true, type: true, created_at: true } as const;
 
 @Injectable()
 export class ImpactEventService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listEvents(page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.impact_events.findMany({
-        select: {
-          id: true, sdg_number: true, metric: true, magnitude: true,
-          currency: true, type: true, created_at: true,
-        },
-        orderBy: [{ created_at: 'desc' }],
-        skip,
-        take: perPage,
-      }),
-      this.prisma.impact_events.count(),
-    ]);
-    return {
-      data,
-      meta: {
-        current_page: page,
-        last_page: Math.max(1, Math.ceil(Number(total) / perPage)),
-        per_page: perPage,
-        total: Number(total),
-      },
-    };
+  async listEvents(query: Record<string, unknown> = {}) {
+    return paged(this.prisma.impact_events, {
+      where: { ...sdgOf(query, 'sdg_number'), ...filterOf(query, 'metric', METRICS), ...idOf(query, 'art_lot_id') },
+      select: PUBLIC, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+    }, query);
   }
 
-  /** For everybody, so without the note, the key and the sale or donation behind it. */
-  async getEvent(id: number) {
-    const event = await this.prisma.impact_events.findFirst({
-      where: { id: BigInt(id) },
-      select: { id: true, artwork_sdg_claim_id: true, sdg_number: true, metric: true, magnitude: true, currency: true, type: true, created_at: true },
-    });
+  /** Only staff see the note, the key and the sale or donation behind an event. */
+  async getEvent(id: number, viewer: { role: string } | null = null) {
+    const staff = viewer?.role === 'admin' || viewer?.role === 'operator';
+    const event = staff
+      ? await this.prisma.impact_events.findUnique({ where: { id: BigInt(id) } })
+      : await this.prisma.impact_events.findUnique({ where: { id: BigInt(id) }, select: { ...PUBLIC, artwork_sdg_claim_id: true } });
     if (!event) throw new NotFoundException(`ImpactEvent ${id} not found`);
     return event;
   }
@@ -57,16 +42,17 @@ export class ImpactEventService {
     });
   }
 
-  async createEventEvidence(eventId: number, uploadedBy: number, dto: { type: string; url: string; description?: string }) {
+  /** `url` is a web address, an IPFS address, or the name of a file in our storage. */
+  async createEventEvidence(eventId: number, uploadedBy: number, dto: Record<string, unknown>) {
+    const data = {
+      type: oneOf(dto?.type, 'type', EVIDENCE_TYPES), url: text(dto.url, 'url', 1024), description: optionalText(dto.description, 'description', 512),
+    };
+    // Everybody can open it, and an address such as `javascript:` would run in their browser.
+    if (URL.canParse(data.url) && !/^(https?|ipfs):$/.test(new URL(data.url).protocol)) throw new UnprocessableEntityException('url must be a web address, an IPFS address or the name of a file.');
     const event = await this.getEvent(eventId);
+    const now = new Date();
     return this.prisma.impact_evidence.create({
-      data: {
-        impact_event_id: event.id,
-        uploaded_by:     BigInt(uploadedBy),
-        type:            dto.type as any,
-        url:             dto.url,
-        description:     dto.description ?? null,
-      },
+      data: { ...data, impact_event_id: event.id, uploaded_by: BigInt(uploadedBy), created_at: now, updated_at: now },
       select: { id: true, type: true, url: true, description: true, created_at: true },
     });
   }
@@ -76,7 +62,7 @@ export class ImpactEventService {
    * ledger or to donations. Repeating a request with the same key returns the first record.
    */
   async record(claimId: number, dto: Record<string, unknown>) {
-    const metric = oneOf(dto?.metric, 'metric', METRICS) as any;
+    const metric = oneOf(dto?.metric, 'metric', METRICS);
     const magnitude = BigInt(whole(dto.magnitude, 'magnitude', 1));
     const key = text(dto.idempotency_key, 'idempotency_key', 100 - EVENT.length - 1); // both key columns have 100 characters
     const note = optionalText(dto.note, 'note', 2000);

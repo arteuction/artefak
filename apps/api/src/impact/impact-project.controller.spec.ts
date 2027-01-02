@@ -34,7 +34,7 @@ const mockImpactProjectService = {
     data: [STUB_PROJECT],
     meta: { current_page: 1, last_page: 1, per_page: 20, total: 1 },
   }),
-  getProject: async (id: string) => {
+  showProject: async (id: string) => {
     if (id === '999') throw new NotFoundException(`ImpactProject "${id}" not found`);
     return STUB_PROJECT;
   },
