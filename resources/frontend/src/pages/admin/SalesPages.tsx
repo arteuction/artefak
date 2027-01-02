@@ -16,6 +16,8 @@ type Person = { id: number; name: string; email: string } | null;
 type Sale = {
     id: number; currency: string; price_cents: number | null; updated_at: string | null;
     artwork: { id: number; title: string; slug: string }; seller: Person; gallery: Named; buyer: Person;
+    /** Why nothing may be sent any more. */
+    stopped?: 'refunded' | 'disputed' | null;
 };
 type Shipment = Address & { notes: string | null };
 type Delivery = Sale & {
@@ -34,7 +36,7 @@ const cost = { head: 'Price', cell: (row: Sale) => row.price_cents !== null && p
 const changed = { head: 'Changed', cell: (row: Sale) => <When at={row.updated_at} /> };
 const write = (person: Person) => person && <>{person.name}, <a href={`mailto:${person.email}`} className={LINK}>{person.email}</a></>;
 const people = (row: Sale) => ({
-    Number: row.id, Buyer: write(row.buyer), Seller: write(row.seller), Gallery: row.gallery?.name,
+    Number: row.id, Stopped: row.stopped && (row.stopped === 'refunded' ? 'The payment was given back. Do not send the work.' : 'The buyer disputes the payment at the bank. Do not send the work.'), Buyer: write(row.buyer), Seller: write(row.seller), Gallery: row.gallery?.name,
 });
 
 const shipment = (to: Shipment | null, waits: boolean) => ({
@@ -79,16 +81,17 @@ export function DeliveriesPage() {
             filters={[{ param: 'fulfillment_status', label: 'Status', values: ['awaiting_payment', 'paid', 'preparing', 'shipped', 'delivered', 'payment_failed', 'returned'] }]}
             columns={[
                 work, { head: 'Auction', cell: (row) => <Link to={`/admin/auctions/${row.auction.id}`} className={LINK}>{row.auction.title}, lot {row.lot_number}</Link> },
-                buyer, cost, { head: 'Status', cell: (row) => <Status value={row.fulfillment_status} /> }, changed,
+                buyer, cost, { head: 'Status', cell: (row) => <Status value={row.stopped ?? row.fulfillment_status} /> }, changed,
             ]}
             details={(row) => {
                 return <Facts items={{
                     ...people(row),
                     'Pay before': row.fulfillment_status === 'awaiting_payment' && row.payment_deadline && time(row.payment_deadline),
-                    ...shipment(row.delivery, row.fulfillment_status === 'paid'),
+                    ...shipment(row.delivery, row.fulfillment_status === 'paid' && !row.stopped),
                 }} />;
             }}
             actions={(row) => {
+                if (row.stopped) return null;
                 if (row.delivery && ['paid', 'preparing'].includes(row.fulfillment_status)) return <Ship row={row} url={`/auction-items/${row.id}/ship`} />;
                 return row.fulfillment_status === 'shipped' && <Action label="Delivered" about={row.artwork.title} question={OWNER} run={() => api.post(`/auction-items/${row.id}/confirm-delivery`)} />;
             }} />
@@ -99,9 +102,10 @@ export function DirectSalesPage() {
     return (
         <AdminList<DirectSale> title="Direct sales" url="/admin/direct-sales" search="Artwork, buyer or tracking number"
             filters={[{ param: 'status', label: 'Status', values: ['accepted', 'paid', 'delivered', 'closed'] }]}
-            columns={[work, buyer, cost, { head: 'Status', cell: (row) => <Status value={row.status === 'paid' && row.delivery?.shipped_at ? 'shipped' : row.status} /> }, changed]}
-            details={(row) => <Facts items={{ ...people(row), 'Offered or bought': row.created_at && time(row.created_at), ...shipment(row.delivery, row.status === 'paid'), Notes: row.notes }} />}
+            columns={[work, buyer, cost, { head: 'Status', cell: (row) => <Status value={row.stopped ?? (row.status === 'paid' && row.delivery?.shipped_at ? 'shipped' : row.status)} /> }, changed]}
+            details={(row) => <Facts items={{ ...people(row), 'Offered or bought': row.created_at && time(row.created_at), ...shipment(row.delivery, row.status === 'paid' && !row.stopped), Notes: row.notes }} />}
             actions={(row) => {
+                if (row.stopped) return null;
                 if (row.status === 'delivered') return <Action label="Close the sale" about={row.artwork.title} question={OWNER} run={() => api.post(`/sell-now-offers/${row.id}/close`)} />;
                 if (row.status !== 'paid') return null;
                 const sent = !!row.delivery?.shipped_at;

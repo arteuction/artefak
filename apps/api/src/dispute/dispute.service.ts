@@ -31,7 +31,7 @@ export class DisputeService {
       },
       orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
     }, query);
-    const work = await disputedWorks(this.prisma, page.data);
+    const work = await disputedWorks(this.prisma, page.data, isStaffRole(role) ? undefined : BigInt(userId));
     return { ...page, data: page.data.map((dispute) => ({ ...dispute, artwork: work(dispute) })) };
   }
 

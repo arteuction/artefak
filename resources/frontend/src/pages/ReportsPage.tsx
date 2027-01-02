@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { LIVE } from '@/components/admin/live';
 import Pages from '@/components/Pages';
 import { Badge, EmptyState, Spinner } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
@@ -23,7 +24,7 @@ export default function ReportsPage() {
     const { user, loading } = useAuth();
     const [page, setPage] = useState(1);
     const { data, isLoading, isError, error } = useQuery({
-        queryKey: ['my-reports', page], enabled: !!user, placeholderData: keepPreviousData,
+        queryKey: ['my-reports', page], enabled: !!user, placeholderData: keepPreviousData, ...LIVE,
         queryFn: async () => (await api.get<PaginatedResponse<Report>>('/disputes', { params: { page, mine: 1 } })).data,
     });
     if (loading) return null;

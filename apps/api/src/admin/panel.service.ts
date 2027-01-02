@@ -6,6 +6,7 @@ import { oneOf } from '../common/input';
 import { containing, filterOf, idOf, paged, searchText } from '../common/paged';
 import { disputedWorks } from '../dispute/disputed-works';
 import { PrismaService } from '../prisma.service';
+import { stoppedPayments } from '../settlement/assert-not-refunded';
 import { unpaidSales } from '../sell-now/unpaid-sale.service';
 
 type Query = Record<string, unknown>;
@@ -134,12 +135,13 @@ export class PanelService {
       where, orderBy: [{ updated_at: 'desc' }, { id: 'desc' }],
       select: {
         id: true, lot_number: true, fulfillment_status: true, payment_deadline: true, updated_at: true, auction: { select: { id: true, title: true } },
-        bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, user: reachable } }, art_lots: { select: { ...soldLot.select, currency: true } },
+        bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, stripe_payment_intent_id: true, user: reachable } }, art_lots: { select: { ...soldLot.select, currency: true } },
         auction_fulfillments: true,
       },
     }, query);
+    const stopped = await stoppedPayments(this.prisma, page.data.map((item) => item.bids_auction_items_winning_bid_idTobids?.stripe_payment_intent_id));
     return { ...page, data: page.data.map(({ bids_auction_items_winning_bid_idTobids: bid, art_lots: { artworks: artwork, users: seller, galleries: gallery, currency }, auction_fulfillments: delivery, ...item }) => ({
-      ...item, artwork, seller, gallery, buyer: bid?.user ?? null, price_cents: bid?.amount_cents ?? null, currency, delivery,
+      ...item, artwork, seller, gallery, buyer: bid?.user ?? null, price_cents: bid?.amount_cents ?? null, currency, delivery, stopped: stopped.get(bid?.stripe_payment_intent_id ?? '') ?? null,
     })) };
   }
 
@@ -152,10 +154,11 @@ export class PanelService {
     };
     const page = await paged(this.prisma.sell_now_offers, {
       where, orderBy: [{ updated_at: 'desc' }, { id: 'desc' }],
-      select: { id: true, status: true, agreed_price_cents: true, offered_price_cents: true, currency: true, notes: true, created_at: true, updated_at: true, users: reachable, art_lots: soldLot, delivery: true },
+      select: { id: true, status: true, agreed_price_cents: true, offered_price_cents: true, currency: true, notes: true, created_at: true, updated_at: true, users: reachable, art_lots: soldLot, delivery: true, stripe_payment_intent_id: true },
     }, query);
-    return { ...page, data: page.data.map(({ users: buyer, art_lots: { artworks: artwork, users: seller, galleries: gallery }, agreed_price_cents, offered_price_cents, ...sale }) => ({
-      ...sale, artwork, seller, gallery, buyer, price_cents: agreed_price_cents ?? offered_price_cents,
+    const stopped = await stoppedPayments(this.prisma, page.data.map((sale) => sale.stripe_payment_intent_id));
+    return { ...page, data: page.data.map(({ users: buyer, art_lots: { artworks: artwork, users: seller, galleries: gallery }, agreed_price_cents, offered_price_cents, stripe_payment_intent_id: payment, ...sale }) => ({
+      ...sale, artwork, seller, gallery, buyer, price_cents: agreed_price_cents ?? offered_price_cents, stopped: stopped.get(payment ?? '') ?? null,
     })) };
   }
 

@@ -172,6 +172,13 @@ describeWithDb('Admin pages on MariaDB', () => {
     for (const q of [`${P} stone`, `${P} neighbour`])
       expect((await panel.directSales({ q })).data).toEqual([expect.objectContaining({ ...people, id: sale.id, status: 'paid', price_cents: 950n, delivery: expect.objectContaining({ shipping_city: 'Vidin' }) })]);
     expect((await panel.directSales({ q: `${P} boss`, status: 'closed' })).data).toEqual([]);
+    const payment = `pi_${P}_sale`;
+    await db.sell_now_offers.update({ where: { id: sale.id }, data: { stripe_payment_intent_id: payment } });
+    await db.bid.update({ where: { id: bid.id }, data: { stripe_payment_intent_id: payment } });
+    const stopped = async () => [...(await panel.directSales({ q: `${P} stone` })).data, ...(await panel.deliveries({ q: `${P} stone` })).data].map((row) => row.stopped);
+    expect(await stopped()).toEqual([null, null]);
+    const dispute = await db.payment_disputes.create({ data: { stripe_dispute_id: `du_${P}`, stripe_payment_intent_id: payment, amount_cents: 1n, currency: 'EUR', status: 'lost' } });
+    try { expect(await stopped()).toEqual(['disputed', 'disputed']); } finally { await db.payment_disputes.delete({ where: { id: dispute.id } }); }
     await expect(panel.directSales({ status: 'submitted' })).rejects.toThrow('must be one of');
   });
 

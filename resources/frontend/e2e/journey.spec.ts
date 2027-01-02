@@ -149,7 +149,7 @@ test('a buyer makes an offer, the artist accepts it, and the buyer pays', async 
     await admin.page.goto('/admin/direct-sales');
     await admin.page.getByRole('button', { name: `Record the shipment: ${DIRECT}` }).click();
     await admin.page.getByLabel('Carrier').fill('Speedy');
-    await admin.page.getByLabel('Tracking number').fill('T-1');
+    await admin.page.getByLabel('Tracking number', { exact: true }).fill('T-1');
     await admin.page.getByRole('button', { name: 'It was shipped' }).click();
     await expect(admin.page.getByRole('row').filter({ hasText: DIRECT })).toContainText('Shipped');
     await page.reload();

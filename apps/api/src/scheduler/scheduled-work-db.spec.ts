@@ -199,6 +199,18 @@ describeWithDb('Scheduled work on MariaDB', () => {
     ]);
 
     sendMail.mockReset();
+    const payment = `pi_${P}_back`; // given back, or disputed at the bank, before the mail could go out
+    await db.sell_now_offers.update({ where: { id: offer.id }, data: { stripe_payment_intent_id: payment } });
+    const settlement = await db.settlements.create({ data: { stripe_payment_intent_id: payment, stripe_event_id: 'e', profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000, artist_cents: 0, fund_cents: 0, ops_cents: 0, gross_cents: 95_005, status: 'refunded' } });
+    await append('payment.confirmed', lot.id, { channel: 'sell_now', offer_id: Number(offer.id) });
+    await events.dispatch();
+    await db.settlements.delete({ where: { id: settlement.id } });
+    const dispute = await db.payment_disputes.create({ data: { stripe_dispute_id: `du_${P}`, stripe_payment_intent_id: payment, amount_cents: 1n, currency: 'EUR', status: 'needs_response' } });
+    await append('payment.confirmed', lot.id, { channel: 'sell_now', offer_id: Number(offer.id) });
+    await events.dispatch();
+    await db.payment_disputes.delete({ where: { id: dispute.id } });
+    expect(mails()).toEqual([]);
+
     await db.direct_sale_deliveries.create({ data: { sell_now_offer_id: offer.id, shipping_name: 'Bob', shipping_line1: 'Street 1', shipping_city: 'Sofia', shipping_postal_code: '1000', shipping_country: 'BG', carrier: 'DHL', tracking_number: 'X1' } });
     await append('artwork.shipped', lot.id, { channel: 'sell_now', offer_id: Number(offer.id) });
     await events.dispatch();

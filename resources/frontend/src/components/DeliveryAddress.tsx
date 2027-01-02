@@ -9,7 +9,7 @@ interface Props { title: string; url: string; address: Delivery | null; onSaved:
 
 function AddressForm({ title, url, address: old, onSaved }: Props) {
     const id = useId();
-    const save = useMutation({ mutationFn: (address: object) => api.post(url, address), onSuccess: onSaved });
+    const save = useMutation({ networkMode: 'always', mutationFn: (address: object) => api.post(url, address), onSuccess: onSaved });
     const submit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         if (!save.isPending) save.mutate(Object.fromEntries(new FormData(event.currentTarget)));

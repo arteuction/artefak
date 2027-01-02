@@ -73,6 +73,14 @@ describe('deliveries', () => {
         expect(screen.queryByRole('button', { name: /Record the shipment|Delivered/ })).not.toBeInTheDocument();
     });
 
+    it.each(['/admin/deliveries', '/admin/direct-sales'])('%s: nothing is sent when the payment was given back', async (page) => {
+        mockGet.mockResolvedValue(list([{ ...LOT, fulfillment_status: 'preparing', status: 'paid', notes: null, created_at: DATE, stopped: 'refunded' }]));
+        show(page);
+        fireEvent.click(await screen.findByRole('button', { name: 'Details of number 5' }));
+        expect(screen.getByText('The payment was given back. Do not send the work.')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Record the shipment|Delivered/ })).not.toBeInTheDocument();
+    });
+
     it('a direct sale is sent to the address of the buyer, or fetched without a shipment', async () => {
         const sale = { ...SALE, status: 'paid', notes: null, created_at: DATE };
         mockGet.mockResolvedValue(list([{ ...sale, delivery: null }]));

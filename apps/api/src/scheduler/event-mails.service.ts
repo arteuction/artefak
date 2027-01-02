@@ -5,6 +5,7 @@ import { disputedWorks } from '../dispute/disputed-works';
 import { EmailService } from '../email/email.service';
 import { claimMail, sendClaimed } from '../email/mail-record';
 import { PrismaService } from '../prisma.service';
+import { stoppedPayments } from '../settlement/assert-not-refunded';
 
 export interface StoredEvent { id: bigint; event_type: string; aggregate_id: bigint; payload: string }
 interface Person { id: bigint; email: string }
@@ -157,9 +158,10 @@ export class EventMailsService {
     if (channel !== 'sell_now' || !offer_id) return;
     const offer = await this.prisma.sell_now_offers.findUnique({
       where: { id: BigInt(offer_id as number) },
-      select: { status: true, agreed_price_cents: true, offered_price_cents: true, currency: true, users: PERSON, art_lots: { select: { users: PERSON, artworks: { select: { title: true } } } } },
+      select: { status: true, agreed_price_cents: true, offered_price_cents: true, currency: true, stripe_payment_intent_id: true, users: PERSON, art_lots: { select: { users: PERSON, artworks: { select: { title: true } } } } },
     });
     if (offer?.status !== 'paid') return; // delivered meanwhile
+    if ((await stoppedPayments(this.prisma, [offer.stripe_payment_intent_id])).size > 0) return;
     const sale = { title: offer.art_lots.artworks.title, cents: offer.agreed_price_cents ?? offer.offered_price_cents, currency: offer.currency };
     const seller = offer.art_lots.users;
     await this.both(
@@ -187,7 +189,7 @@ export class EventMailsService {
   private async reportAnswered(event: StoredEvent): Promise<void> {
     const dispute = await this.prisma.disputes.findUnique({ where: { id: event.aggregate_id } });
     if (!dispute?.resolution) return;
-    const [person, work] = await Promise.all([this.prisma.user.findUnique({ where: { id: dispute.opened_by }, ...PERSON }), disputedWorks(this.prisma, [dispute])]);
+    const [person, work] = await Promise.all([this.prisma.user.findUnique({ where: { id: dispute.opened_by }, ...PERSON }), disputedWorks(this.prisma, [dispute], dispute.opened_by)]);
     if (!person) return;
     const answer = { title: work(dispute)?.title ?? null, text: dispute.resolution };
     await this.once(event, person, (to) => this.email.sendReportAnswered(to, answer));

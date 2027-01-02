@@ -4,8 +4,8 @@ import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tansta
 import { api } from '@/lib/api';
 import type { PaginatedResponse, SellNowOffer } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
-import { day } from '@/lib/format';
 import { useAuth } from '@/context/AuthContext';
+import { LIVE } from '@/components/admin/live';
 import DeliveryAddress from '@/components/DeliveryAddress';
 import Pages from '@/components/Pages';
 import ReportProblem from '@/components/ReportProblem';
@@ -118,7 +118,7 @@ function PayNowButton({ offerId }: { offerId: number }) {
 function purchase({ status, delivery, refunded }: SellNowOffer): string | null {
     if (!['paid', 'delivered', 'closed'].includes(status)) return null;
     if (refunded) return 'Your payment was refunded.';
-    if (status !== 'paid') return delivery?.delivered_at ? `Delivered on ${day(delivery.delivered_at)}.` : 'Delivered.';
+    if (status !== 'paid') return delivery?.delivered_at ? `Delivered on ${new Date(delivery.delivered_at).toLocaleDateString('en-GB', { dateStyle: 'medium' })}.` : 'Delivered.';
     if (delivery?.shipped_at) return `Sent with ${delivery.carrier}. Tracking number: ${delivery.tracking_number}`;
     return delivery ? 'Payment complete. We are preparing the shipment to this address.' : 'Payment complete. Where should we send the work?';
 }
@@ -130,7 +130,7 @@ export default function OfferListPage() {
 
     const [page, setPage] = useState(1);
     const { data, isLoading, isError } = useQuery({
-        queryKey: ['my-offers', page], placeholderData: keepPreviousData,
+        queryKey: ['my-offers', page], placeholderData: keepPreviousData, ...LIVE,
         queryFn: async () => {
             const res = await api.get<PaginatedResponse<SellNowOffer>>('/my/sell-now-offers', { params: { page } });
             return res.data;
