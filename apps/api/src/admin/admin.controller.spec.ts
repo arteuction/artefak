@@ -46,6 +46,7 @@ const STUB_USER = { id: 1, email: 'user@example.com', role: 'buyer', status: 'ac
 const mockAdminService = {
   listSettlements: jest.fn() as any,
   getSettlement: jest.fn() as any,
+  settlementStatement: jest.fn() as any,
   listUsers: jest.fn() as any,
   getUser: jest.fn() as any,
   updateUser: jest.fn() as any,
@@ -252,9 +253,11 @@ describe('Phase 0.3U — AdminController', () => {
     expect((await inject('DELETE', 'artmetro/routes/3/stops/4')).statusCode).toBe(204);
   });
 
-  it.each([
-    ['GET', 'settlements/1/statement'],
-  ])('%s %s says that it does not work yet', async (method, url) => {
-    expect((await inject(method, url)).statusCode).toBe(501);
+  it('GET settlements/7/statement downloads a PDF that nobody may keep', async () => {
+    mockAdminService.settlementStatement.mockResolvedValueOnce({ name: 'settlement-pi_1".pdf', pdf: Buffer.from('%PDF-1.3') });
+    const res = await inject('GET', 'settlements/7/statement');
+    expect([res.statusCode, res.headers['content-type'], res.headers['cache-control'], res.headers['content-disposition'], res.payload])
+      .toEqual([200, 'application/pdf', 'private, no-store', 'attachment; filename="settlement-pi_1_.pdf"', '%PDF-1.3']);
+    expect(mockAdminService.settlementStatement).toHaveBeenCalledWith(7);
   });
 });
