@@ -22,6 +22,18 @@ export interface CreateCheckoutParams {
   idempotencyKey?: string;
 }
 
+export interface PaymentAuthorization {
+  id: string; status: string; amountCents: number; currency: string; metadata: Record<string, string>;
+  /** Lets the browser of the bidder finish this one payment. Never log or store it. */
+  clientSecret: string | null;
+  createdAt: Date;
+}
+
+const authorization = (intent: Stripe.PaymentIntent): PaymentAuthorization => ({
+  id: intent.id, status: intent.status, amountCents: intent.amount, currency: intent.currency.toUpperCase(),
+  metadata: intent.metadata, clientSecret: intent.client_secret, createdAt: new Date(intent.created * 1000),
+});
+
 @Injectable()
 export class StripeService {
   private readonly logger = new Logger(StripeService.name);
@@ -132,7 +144,7 @@ export class StripeService {
   /** Reserves the amount on the card. The money is taken later by capturePaymentIntent. */
   async authorizePayment(params: {
     amountCents: number; currency: string; paymentMethodId: string; metadata: Record<string, string>;
-  }): Promise<{ id: string; status: string }> {
+  }): Promise<PaymentAuthorization> {
     if (!this.stripe) throw new Error('Stripe is not configured: cannot authorize a payment');
     const intent = await this.stripe.paymentIntents.create({
       amount: params.amountCents,
@@ -143,7 +155,28 @@ export class StripeService {
       confirm: true,
       metadata: params.metadata,
     });
-    return { id: intent.id, status: intent.status };
+    return authorization(intent);
+  }
+
+  /** A payment that the bidder has just confirmed with the bank. */
+  async retrievePaymentIntent(paymentIntentId: string): Promise<PaymentAuthorization> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read a payment');
+    return authorization(await this.stripe.paymentIntents.retrieve(paymentIntentId));
+  }
+
+  /**
+   * Payments that `site` reserved before a moment and that nobody has taken or released.
+   * New payments can be missing for some minutes, because Stripe's search runs behind.
+   */
+  async reservedPayments(site: string, before: Date): Promise<string[]> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot search payments');
+    const value = site.replace(/["\\]/g, '\\$&');
+    const query = `status:"requires_capture" AND metadata["site"]:"${value}" AND created<${Math.floor(before.getTime() / 1000)}`;
+    const ids: string[] = [];
+    // The search compares an older copy of the status. The payment it returns has the status of now.
+    for await (const intent of this.stripe.paymentIntents.search({ query, limit: 100 }))
+      if (intent.status === 'requires_capture') ids.push(intent.id);
+    return ids;
   }
 
   /**

@@ -85,13 +85,13 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
       mockTx.$queryRawUnsafe
         .mockResolvedValueOnce([{
           id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: BigInt(500),
-          auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null,
+          auction_ended: 0, currency: 'EUR', starting_bid_cents: BigInt(1000), ruleset_increment: null,
         }]);
       mockTx.$queryRaw.mockResolvedValueOnce([{ max_amount: BigInt(2000) }]); // current best = 2000, min = 2500
       return fn(mockTx);
     });
     await expect(svc.placeBid({ auctionItemId: 1, bidderId: 1, amountCents: BigInt(2100) }))
-      .rejects.toThrow(BidRejected);
+      .rejects.toThrow(new BidRejected('The bid is below the minimum of EUR 25.00'));
   });
 
   it('BC5: placeBid — first bid above starting: accepted', async () => {

@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { toCents } from '@/lib/money';
 import { api, imageUrl } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
 import { useAuth } from '@/context/AuthContext';
@@ -73,7 +74,7 @@ export default function ArtworkDetailPage() {
     const offerMutation = useMutation({
         mutationFn: async () => {
             const res = await api.post(`/art-lots/${activeLot!.id}/sell-now-offers`, {
-                offered_price_cents: Math.round(parseFloat(offerPrice) * 100),
+                offered_price_cents: toCents(offerPrice),
                 notes: offerNote || undefined,
             });
             return res.data;

@@ -65,6 +65,19 @@ vi.mock('@/lib/api', async (importOriginal) => {
     };
 });
 
+// ── Fake Stripe ───────────────────────────────────────────────────────────────
+
+const st = vi.hoisted(() => {
+    const on: Record<string, (event?: unknown) => void> = {};
+    const card = { on: (name: string, cb: () => void) => { on[name] = cb; }, mount: vi.fn(), destroy: vi.fn(), focus: vi.fn() };
+    return { on, card, configured: true, createPaymentMethod: vi.fn(), handleNextAction: vi.fn(), getStripe: vi.fn() };
+});
+
+vi.mock('@/lib/stripe', () => ({ get cardPayments() { return st.configured; }, getStripe: st.getStripe }));
+
+const answer = (status: number, data: object) =>
+    new AxiosError('refused', undefined, undefined, null, { status, data } as AxiosResponse);
+
 // Silence React Query retries in tests.
 function makeQueryClient() {
     return new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -147,7 +160,13 @@ function submitBid(value: string, index = 0) {
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
+    st.configured = true;
+    let n = 0;
+    st.createPaymentMethod.mockImplementation(async () => ({ paymentMethod: { id: `pm_${++n}` } }));
+    st.getStripe.mockResolvedValue({
+        elements: () => ({ create: () => st.card }), createPaymentMethod: st.createPaymentMethod, handleNextAction: st.handleNextAction,
+    });
     rt.bid.clear();
     rt.closed.clear();
     rt.status.clear();
@@ -206,19 +225,59 @@ describe('AuctionRoomPage — bid submission', () => {
         fireEvent.click(screen.getAllByTestId('bid-submit')[0]);
 
         await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
-        expect(mockPost).toHaveBeenCalledWith('/auctions/7/items/101/bids', { amount_cents: 6_000 });
+        expect(mockPost).toHaveBeenCalledWith('/auctions/7/items/101/bids', { amount_cents: 6_000, payment_method_id: 'pm_1' });
     });
 
-    it('maps HTTP 402 to reauthorization_required state in BidControl', async () => {
-        const err = Object.assign(new Error('Payment required'), { response: { status: 402 } });
-        mockPost.mockRejectedValue(err);
+    it('uses a new payment method for every bid', async () => {
+        mockPost.mockResolvedValue({ data: { bid_id: '500', amount_cents: '6000', status: 'accepted' } });
         await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
+        submitBid('70.00');
+        await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+        expect(mockPost.mock.calls.map(([, body]) => body.payment_method_id)).toEqual(['pm_1', 'pm_2']);
+    });
 
-        const inputs = screen.getAllByTestId('bid-input');
-        fireEvent.change(inputs[0], { target: { value: '60.00' } });
-        fireEvent.click(screen.getAllByTestId('bid-submit')[0]);
+    it('lets the bidder confirm with the bank, and sends the bid again', async () => {
+        mockPost.mockRejectedValueOnce(answer(402, { code: 'confirmation_required', payment_intent_id: 'pi_1', client_secret: 'pi_1_secret' }));
+        mockPost.mockResolvedValueOnce({ data: { bid_id: '500', amount_cents: '6000', status: 'accepted' } });
+        st.handleNextAction.mockResolvedValue({ paymentIntent: { id: 'pi_1' } });
+        await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
+        expect(st.handleNextAction).toHaveBeenCalledWith({ clientSecret: 'pi_1_secret' });
+        expect(mockPost).toHaveBeenLastCalledWith('/auctions/7/items/101/bids', { amount_cents: 6_000, payment_intent_id: 'pi_1' });
+    });
 
-        await waitFor(() => expect(screen.getByTestId('reauth-banner')).toBeInTheDocument());
+    it('sends no second bid when the bank did not confirm', async () => {
+        mockPost.mockRejectedValueOnce(answer(402, { code: 'confirmation_required', payment_intent_id: 'pi_1', client_secret: 'pi_1_secret' }));
+        st.handleNextAction.mockResolvedValue({ error: { message: 'We are unable to authenticate your payment method.' } });
+        await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('unable to authenticate'));
+        expect(mockPost).toHaveBeenCalledTimes(1);
+    });
+
+    it('says what is wrong with the card, before and after the server saw it', async () => {
+        st.createPaymentMethod.mockResolvedValueOnce({ error: { type: 'validation_error', message: 'Your card number is incomplete.' } });
+        await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('Your card number is incomplete.'));
+        expect(st.card.focus).toHaveBeenCalled();
+        expect(mockPost).not.toHaveBeenCalled();
+
+        mockPost.mockRejectedValue(answer(402, { message: 'Card declined: Insufficient funds' }));
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('Insufficient funds'));
+    });
+
+    it('does not call a bid failed when only the answer was lost', async () => {
+        mockPost.mockRejectedValue(new AxiosError('Network Error'));
+        await renderAndConnect();
+        const reads = mockGet.mock.calls.length;
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('We do not know if your bid was placed'));
+        await waitFor(() => expect(mockGet.mock.calls.length).toBeGreaterThan(reads));
     });
 
     it('maps other HTTP errors to rejection message in BidControl', async () => {
@@ -234,6 +293,36 @@ describe('AuctionRoomPage — bid submission', () => {
 
         await waitFor(() => expect(screen.getByTestId('rejected-banner')).toBeInTheDocument());
         expect(screen.getByTestId('rejected-banner').textContent).toContain('Below the minimum');
+    });
+});
+
+describe('AuctionRoomPage — card form', () => {
+    it('asks a visitor to sign in, and loads nothing from Stripe', async () => {
+        await renderAndConnect(null);
+        expect(screen.getAllByRole('link', { name: 'Sign in to bid' })).toHaveLength(2);
+        expect(screen.queryByTestId('bid-control')).not.toBeInTheDocument();
+        expect(st.getStripe).not.toHaveBeenCalled();
+    });
+
+    it('says so when the form cannot be loaded or is not set up', async () => {
+        st.getStripe.mockRejectedValue(new Error('blocked'));
+        const { unmount } = await renderAndConnect();
+        expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('not ready'));
+        expect(mockPost).not.toHaveBeenCalled();
+        unmount();
+
+        st.configured = false;
+        await renderAndConnect();
+        expect(screen.getByText(/card payments are not set up/)).toBeInTheDocument();
+    });
+
+    it('removes the form of Stripe with the page', async () => {
+        const { unmount } = await renderAndConnect();
+        await waitFor(() => expect(st.card.mount).toHaveBeenCalled());
+        unmount();
+        expect(st.card.destroy).toHaveBeenCalledTimes(1);
     });
 });
 

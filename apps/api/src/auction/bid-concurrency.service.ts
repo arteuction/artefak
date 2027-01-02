@@ -1,3 +1,4 @@
+import { moneyText } from '../common/money-text';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import type { Prisma } from '@prisma/client';
@@ -175,7 +176,7 @@ export class BidConcurrencyService {
     const minimum = nextBidCents(currentBest, {
       startingBidCents: item.starting_bid_cents, itemIncrementCents: item.bid_increment_cents, rulesetIncrementCents: item.ruleset_increment,
     });
-    if (amountCents < minimum) throw new BidRejected(`Bid of ${amountCents} cents is below the minimum of ${minimum} cents`);
+    if (amountCents < minimum) throw new BidRejected(`The bid is below the minimum of ${moneyText(minimum, item.currency)}`);
 
     return { item, currentBest };
   }

@@ -19,10 +19,6 @@ function rejected(message = 'Below reserve price'): Promise<BidResult> {
     return Promise.resolve({ status: 'rejected', message });
 }
 
-function reauth(): Promise<BidResult> {
-    return Promise.resolve({ status: 'reauthorization_required' });
-}
-
 function makeOutbidEvent(newLeadingBidCents = 12_000): OutbidEvent {
     return { auctionItemId: 1, newLeadingBidCents, currency: EUR };
 }
@@ -143,16 +139,6 @@ describe('BidControl — server rejection', () => {
         await waitFor(() => screen.getByTestId('rejected-banner'));
         fireEvent.change(screen.getByTestId('bid-input'), { target: { value: '120' } });
         expect(screen.queryByTestId('rejected-banner')).not.toBeInTheDocument();
-    });
-});
-
-// ── Reauthorization ──────────────────────────────────────────────────────────
-
-describe('BidControl — reauthorization required', () => {
-    it('shows the reauth banner on a 402-equivalent response', async () => {
-        renderControl({ onBid: vi.fn().mockImplementation(reauth) });
-        typeAndSubmit('100.00');
-        await waitFor(() => expect(screen.getByTestId('reauth-banner')).toBeInTheDocument());
     });
 });
 

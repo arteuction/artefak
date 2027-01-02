@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { toCents } from '@/lib/money';
 import { api } from '@/lib/api';
 import type { PaginatedResponse, SellNowOffer } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
@@ -44,7 +45,7 @@ function CounterOfferForm({
     const counterMutation = useMutation({
         mutationFn: async () =>
             api.post(`/sell-now-offers/${offer.id}/counter`, {
-                counter_price_cents: Math.round(parseFloat(price) * 100),
+                counter_price_cents: toCents(price),
                 currency: offer.currency,
             }),
         onSuccess: onDone,

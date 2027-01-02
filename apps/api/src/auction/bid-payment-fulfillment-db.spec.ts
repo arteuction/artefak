@@ -7,8 +7,10 @@
 import { jest } from '@jest/globals';
 import { PrismaService } from '../prisma.service';
 import { AuctionFulfillmentService } from './auction-fulfillment.service';
+import { SchedulerService } from '../scheduler/scheduler.service';
 import { BidConcurrencyService, BidRejected } from './bid-concurrency.service';
 import { BidPaymentService } from './bid-payment.service';
+import type { CardPayment } from './payment-method';
 
 const describeWithDb = process.env.DATABASE_URL ? describe : describe.skip;
 const P = 'bidpay'; // prefix of every row this suite creates
@@ -19,7 +21,7 @@ describeWithDb('Paid bids and auction fulfilment on MariaDB', () => {
   let db: PrismaService; let payments: BidPaymentService; let fulfillment: AuctionFulfillmentService;
   let seller: number; let alice: number; let bob: number; let artworkId: bigint;
   let n = 0; let pi = 0;
-  const stripe = { enabled: true, authorizePayment: fn(), cancelPaymentIntent: fn() };
+  const stripe = { enabled: true, authorizePayment: fn(), retrievePaymentIntent: fn(), cancelPaymentIntent: fn(), reservedPayments: fn() };
 
   beforeAll(async () => {
     db = new PrismaService();
@@ -38,7 +40,7 @@ describeWithDb('Paid bids and auction fulfilment on MariaDB', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     stripe.enabled = true;
-    stripe.authorizePayment.mockImplementation(async () => ({ id: `pi_${P}_${++pi}`, status: 'requires_capture' }));
+    stripe.authorizePayment.mockImplementation(async () => ({ id: `pi_${P}_${++pi}`, status: 'requires_capture', createdAt: new Date() }));
   });
   afterAll(async () => { await cleanup(); await db.$disconnect(); }, 60_000);
 
@@ -74,8 +76,9 @@ describeWithDb('Paid bids and auction fulfilment on MariaDB', () => {
     return { auction: String(auction.id), id: Number(item.id) };
   }
   type Item = Awaited<ReturnType<typeof openItem>>;
-  const bid = (item: Item, bidderId: number, amountCents: number, auction = item.auction) =>
-    payments.placeBid({ auction, auctionItemId: item.id, bidderId, amountCents, paymentMethodId: 'pm_x' });
+  const CARD: CardPayment = { paymentMethodId: 'pm_x' };
+  const bid = (item: Item, bidderId: number, amountCents: number, auction = item.auction, payment: CardPayment = CARD) =>
+    payments.placeBid({ auction, auctionItemId: item.id, bidderId, amountCents, payment });
   const bidsOf = (item: Item) => db.bid.findMany({ where: { auction_item_id: item.id }, orderBy: { id: 'asc' } });
 
   describe('bids', () => {
@@ -100,14 +103,97 @@ describeWithDb('Paid bids and auction fulfilment on MariaDB', () => {
       expect(stripe.authorizePayment).not.toHaveBeenCalled();
     });
 
-    it('a declined card or an unconfirmed payment gives no bid', async () => {
+    it('a declined card gives no bid', async () => {
       const item = await openItem();
       stripe.authorizePayment.mockRejectedValueOnce(Object.assign(new Error('Insufficient funds'), { type: 'StripeCardError' }));
       await expect(bid(item, bob, 1500)).rejects.toMatchObject({ status: 402 });
-      stripe.authorizePayment.mockResolvedValueOnce({ id: 'pi_3ds', status: 'requires_action' });
+      stripe.authorizePayment.mockResolvedValueOnce({ id: 'pi_bad', status: 'requires_payment_method', createdAt: new Date() });
       await expect(bid(item, bob, 1500)).rejects.toMatchObject({ status: 402 });
-      expect(stripe.cancelPaymentIntent.mock.calls).toEqual([['pi_3ds']]);
+      expect(stripe.cancelPaymentIntent.mock.calls).toEqual([['pi_bad']]);
       expect(await bidsOf(item)).toEqual([]);
+    });
+
+    describe('when the bank asks for a confirmation', () => {
+      /** The first request, and then what Stripe says about its payment. */
+      async function unconfirmed(item: Item, amountCents = 1500) {
+        const id = `pi_${P}_${++pi}`;
+        let metadata = {};
+        stripe.authorizePayment.mockImplementationOnce(async (p: any) => { metadata = p.metadata; return { id, status: 'requires_action', clientSecret: `${id}_secret`, createdAt: new Date() }; });
+        await expect(bid(item, bob, amountCents)).rejects.toMatchObject({
+          status: 402, response: { code: 'confirmation_required', payment_intent_id: id, client_secret: `${id}_secret` },
+        });
+        expect(await db.bid.count({ where: { stripe_payment_intent_id: id } })).toBe(0);
+        stripe.retrievePaymentIntent.mockImplementation(async () => ({ id, status: 'requires_capture', amountCents, currency: 'EUR', metadata, createdAt: new Date(Date.now() - 5 * 60_000) }));
+        return { paymentIntentId: id };
+      }
+
+      it('the bid counts after it, once, also when it is sent twice', async () => {
+        const item = await openItem();
+        const payment = await unconfirmed(item);
+        const [a, b] = await Promise.all([1, 2].map(() => bid(item, bob, 1500, item.auction, payment)));
+        expect(b.bidId).toBe(a.bidId);
+        expect(await bidsOf(item)).toMatchObject([{ status: 'accepted', payment_status: 'authorized', stripe_payment_intent_id: payment.paymentIntentId }]);
+        expect(stripe.authorizePayment).toHaveBeenCalledTimes(1);
+        expect(stripe.cancelPaymentIntent).not.toHaveBeenCalled();
+      });
+
+      it('somebody was faster: the money is released', async () => {
+        const item = await openItem();
+        const payment = await unconfirmed(item);
+        await bid(item, alice, 2000);
+        await expect(bid(item, bob, 1500, item.auction, payment)).rejects.toThrow('The bid is below the minimum of EUR 21.00');
+        expect(stripe.cancelPaymentIntent.mock.calls).toEqual([[payment.paymentIntentId]]);
+      });
+
+      it('a payment of somebody else, for another lot or another amount is refused and left alone', async () => {
+        const item = await openItem(); const other = await openItem();
+        const payment = await unconfirmed(item);
+        await expect(bid(item, alice, 1500, item.auction, payment)).rejects.toMatchObject({ status: 422 });
+        await expect(bid(item, bob, 9000, item.auction, payment)).rejects.toMatchObject({ status: 422 });
+        await expect(bid(other, bob, 1500, other.auction, payment)).rejects.toMatchObject({ status: 422 });
+        expect(stripe.cancelPaymentIntent).not.toHaveBeenCalled();
+        expect([...await bidsOf(item), ...await bidsOf(other)]).toEqual([]);
+      });
+
+      it('the reservation ends 7 days after the payment was made, not after the confirmation', async () => {
+        const item = await openItem();
+        await bid(item, bob, 1500, item.auction, await unconfirmed(item));
+        const [{ authorization_expires_at: end }] = await bidsOf(item);
+        expect(Math.abs(end!.getTime() - (Date.now() - 5 * 60_000 + 7 * 864e5))).toBeLessThan(30_000);
+      });
+
+      it('a late confirmation is refused and released, unless its bid is there already', async () => {
+        const item = await openItem();
+        const payment = await unconfirmed(item);
+        const seen = await stripe.retrievePaymentIntent();
+        const late = { ...seen, createdAt: new Date(Date.now() - 16 * 60_000) };
+        for (const status of ['requires_capture', 'requires_action']) {
+          stripe.cancelPaymentIntent.mockClear();
+          stripe.retrievePaymentIntent.mockResolvedValueOnce({ ...late, status });
+          await expect(bid(item, bob, 1500, item.auction, payment)).rejects.toMatchObject({ status: 402, message: expect.stringContaining('took too long') });
+          expect(stripe.cancelPaymentIntent.mock.calls).toEqual([[payment.paymentIntentId]]);
+        }
+        expect(await bidsOf(item)).toEqual([]);
+
+        stripe.cancelPaymentIntent.mockClear();
+        const { bidId } = await bid(item, bob, 1500, item.auction, payment);
+        stripe.retrievePaymentIntent.mockResolvedValueOnce(late);
+        expect((await bid(item, bob, 1500, item.auction, payment)).bidId).toBe(bidId);
+        expect(stripe.cancelPaymentIntent).not.toHaveBeenCalled();
+      });
+
+      it('no confirmation, no bid', async () => {
+        const item = await openItem();
+        const payment = await unconfirmed(item);
+        const seen = await stripe.retrievePaymentIntent();
+        for (const [status, releases] of [['requires_payment_method', 1], ['canceled', 0], ['requires_action', 0]] as const) {
+          stripe.cancelPaymentIntent.mockClear();
+          stripe.retrievePaymentIntent.mockResolvedValueOnce({ ...seen, status });
+          await expect(bid(item, bob, 1500, item.auction, payment)).rejects.toMatchObject({ status: 402 });
+          expect(stripe.cancelPaymentIntent).toHaveBeenCalledTimes(releases);
+        }
+        expect(await bidsOf(item)).toEqual([]);
+      });
     });
 
     it('of equal bids at the same moment one wins, and the others get their money released', async () => {
@@ -141,15 +227,69 @@ describeWithDb('Paid bids and auction fulfilment on MariaDB', () => {
 
   it('only the winner renews an expired authorization, once', async () => {
     const item = await wonItem('authorization_expired', 'awaiting_payment');
-    await expect(payments.reAuthorize(item.id, alice, 'pm_x')).rejects.toMatchObject({ status: 404 });
+    await expect(payments.reAuthorize(item.id, alice, CARD)).rejects.toMatchObject({ status: 404 });
     stripe.cancelPaymentIntent.mockClear(); stripe.authorizePayment.mockClear();
-    const results = await Promise.allSettled([1, 2].map(() => payments.reAuthorize(item.id, bob, 'pm_x')));
+    const results = await Promise.allSettled([1, 2].map(() => payments.reAuthorize(item.id, bob, CARD)));
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     const [row] = await bidsOf(item);
     expect(row).toMatchObject({ status: 'won', payment_status: 'authorized' });
     expect(stripe.cancelPaymentIntent).toHaveBeenCalledTimes(stripe.authorizePayment.mock.calls.length - 1);
     expect(stripe.cancelPaymentIntent).not.toHaveBeenCalledWith(row.stripe_payment_intent_id);
-    await expect(payments.reAuthorize(item.id, bob, 'pm_x')).rejects.toMatchObject({ status: 422 });
+    await expect(payments.reAuthorize(item.id, bob, CARD)).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('a renewed authorization can need a confirmation too', async () => {
+    const item = await wonItem('authorization_expired', 'awaiting_payment');
+    let metadata = {};
+    stripe.authorizePayment.mockImplementationOnce(async (p: any) => { metadata = p.metadata; return { id: 'pi_again', status: 'requires_action', clientSecret: 's', createdAt: new Date() }; });
+    await expect(payments.reAuthorize(item.id, bob, CARD)).rejects.toMatchObject({ status: 402, response: { code: 'confirmation_required' } });
+    stripe.cancelPaymentIntent.mockClear();
+    stripe.retrievePaymentIntent.mockImplementation(async () => ({ id: 'pi_again', status: 'requires_capture', amountCents: 3000, currency: 'EUR', metadata, createdAt: new Date() }));
+    const results = await Promise.allSettled([1, 2].map(() => payments.reAuthorize(item.id, bob, { paymentIntentId: 'pi_again' })));
+    expect(results.some((r) => r.status === 'fulfilled')).toBe(true);
+    expect(await bidsOf(item)).toMatchObject([{ payment_status: 'authorized', stripe_payment_intent_id: 'pi_again' }]);
+    expect(stripe.cancelPaymentIntent).not.toHaveBeenCalled();
+  });
+
+  it('a confirmed renewal that is not needed any more is released', async () => {
+    const item = await wonItem('authorization_expired', 'awaiting_payment');
+    let metadata = {};
+    stripe.authorizePayment.mockImplementationOnce(async (p: any) => { metadata = p.metadata; return { id: 'pi_second', status: 'requires_action', clientSecret: 's', createdAt: new Date() }; });
+    await expect(payments.reAuthorize(item.id, bob, CARD)).rejects.toMatchObject({ status: 402 });
+    await payments.reAuthorize(item.id, bob, CARD); // in another window, without a confirmation
+    stripe.cancelPaymentIntent.mockClear();
+    stripe.retrievePaymentIntent.mockResolvedValueOnce({ id: 'pi_second', status: 'requires_capture', amountCents: 3000, currency: 'EUR', metadata, createdAt: new Date() });
+    await expect(payments.reAuthorize(item.id, bob, { paymentIntentId: 'pi_second' })).rejects.toMatchObject({ status: 422 });
+    expect(stripe.cancelPaymentIntent.mock.calls).toEqual([['pi_second']]);
+  });
+
+  it('reserved money without a bid is released, also after a failure, and only for this site', async () => {
+    const item = await openItem();
+    await bid(item, bob, 1500);
+    const [{ stripe_payment_intent_id: used }] = await bidsOf(item);
+    const scheduler = new SchedulerService(db, stripe as any, {} as any, {} as any);
+    (scheduler as any).logger = { log: jest.fn(), error: jest.fn() };
+    stripe.reservedPayments.mockResolvedValue(['pi_left_1', used, 'pi_left_2']);
+    stripe.cancelPaymentIntent.mockRejectedValueOnce(new Error('no answer'));
+
+    const before = process.env.APP_URL;
+    try {
+      delete process.env.APP_URL;
+      await scheduler.releaseAbandonedPayments();
+      expect(stripe.reservedPayments).not.toHaveBeenCalled();
+
+      process.env.APP_URL = 'https://one.test/';
+      await scheduler.releaseAbandonedPayments();
+      const [site, until] = stripe.reservedPayments.mock.calls[0];
+      expect(site).toBe('https://one.test');
+      expect(Math.abs(until.getTime() - (Date.now() - 30 * 60_000))).toBeLessThan(5_000);
+      expect(stripe.cancelPaymentIntent.mock.calls).toEqual([['pi_left_1'], ['pi_left_2']]);
+
+      await bid(await openItem(), bob, 1500);
+      expect(stripe.authorizePayment.mock.calls.at(-1)[0].metadata).toMatchObject({ site: 'https://one.test', bidder_id: String(bob) });
+    } finally {
+      if (before === undefined) delete process.env.APP_URL; else process.env.APP_URL = before;
+    }
   });
 
   it('a paid item gets an address, is shipped, delivered, and changes its owner once', async () => {

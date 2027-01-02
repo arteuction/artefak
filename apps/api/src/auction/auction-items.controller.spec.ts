@@ -45,7 +45,7 @@ const mockService = {
 };
 
 const mockPayments = {
-  reAuthorize: async (_item: number, _user: number, pm: string) => ({ bid: { id: 1, payment_status: 'authorized', pm } }),
+  reAuthorize: async (_item: number, _user: number, payment: object) => ({ bid: { id: 1, payment_status: 'authorized', payment } }),
 };
 const mockFulfillment = {
   ship: async (id: number, body: any) => ({ auction_item_id: id, carrier: body.carrier }),
@@ -93,7 +93,7 @@ describe('Phase 0.3S — Auction items controller', () => {
     expect((await post('re-authorize', 'buyer')).statusCode).toBe(400);
     const res = await post('re-authorize', 'buyer', { payment_method_id: 'pm_1' });
     expect(res.statusCode).toBe(200);
-    expect(res.json().bid).toMatchObject({ payment_status: 'authorized', pm: 'pm_1' });
+    expect(res.json().bid).toMatchObject({ payment_status: 'authorized', payment: { paymentMethodId: 'pm_1' } });
   });
 
   it.each(['ship', 'confirm-delivery'])('AI3: %s is for staff only', async (action) => {

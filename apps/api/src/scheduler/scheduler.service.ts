@@ -4,7 +4,9 @@ import { PrismaService } from '../prisma.service';
 import { keyAfter } from '../stripe/idempotency-key';
 import { StripeService } from '../stripe/stripe.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
+import { CONFIRMATION_MINUTES } from '../auction/bid-payment.service';
 import { moneyText } from '../common/money-text';
+import { appUrl } from '../common/public-urls';
 import { OperationalAlertsService } from './operational-alerts.service';
 
 /**
@@ -59,6 +61,30 @@ export class SchedulerService {
     }
 
     if (closed > 0) this.logger.log(`Closed ${closed} expired auction item(s)`);
+  }
+
+  /**
+   * Every 15 minutes: release reserved money that belongs to no bid. That happens when the bidder
+   * confirms the payment with the bank and then closes the page, or when a release has failed.
+   * Such a payment is too old to become a bid any more: BidPaymentService refuses it.
+   */
+  @Cron('7-59/15 * * * *', { name: 'release-abandoned-payments', waitForCompletion: true })
+  async releaseAbandonedPayments(): Promise<void> {
+    // Without APP_URL two environments would call themselves the same, and release each other's payments.
+    if (!this.stripe.enabled || !process.env.APP_URL) return;
+
+    const ids = await this.stripe.reservedPayments(appUrl(), new Date(Date.now() - 2 * CONFIRMATION_MINUTES * 60_000));
+    const bids = await this.prisma.bid.findMany({ where: { stripe_payment_intent_id: { in: ids } }, select: { stripe_payment_intent_id: true } });
+    const used = new Set(bids.map((bid) => bid.stripe_payment_intent_id));
+    for (const id of ids) {
+      if (used.has(id)) continue;
+      try {
+        await this.stripe.cancelPaymentIntent(id);
+        this.logger.log(`Released ${id}: it belongs to no bid`);
+      } catch (err: any) {
+        this.logger.error(`Could not release ${id}: ${err?.message}`);
+      }
+    }
   }
 
   /**
