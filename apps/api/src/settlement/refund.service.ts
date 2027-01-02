@@ -47,6 +47,10 @@ export class RefundService {
       const settlement = locked[0];
       if (!settlement) throw new Error(`No settlement found for payment_intent ${p.paymentIntentId}.`);
 
+      // Lock the lines before the first plain read. Otherwise a transfer that commits in between
+      // leaves this transaction with a stale 'processing' line and no reversal order.
+      await tx.$queryRaw`SELECT id FROM settlement_lines WHERE settlement_id = ${settlement.id} FOR UPDATE`;
+
       const gross = Number(settlement.gross_cents);
       if (currency !== String(settlement.currency).toUpperCase()) {
         throw new Error(`Currency mismatch: refund is ${currency}, settlement is ${settlement.currency}.`);

@@ -157,6 +157,12 @@ export class StripeService {
     }
   }
 
+  /** Releases an authorized, not captured PaymentIntent. */
+  async cancelPaymentIntent(paymentIntentId: string): Promise<void> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot cancel a payment');
+    await this.stripe.paymentIntents.cancel(paymentIntentId);
+  }
+
   async createTransferReversal(params: {
     transfer_id: string;
     amount_cents: number;

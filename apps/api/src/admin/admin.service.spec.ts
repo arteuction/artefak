@@ -5,9 +5,9 @@
  * AS2  getSettlement — not found: throws NotFoundException
  * AS3  listUsers — returns paged result
  * AS4  updateUser — not found: throws NotFoundException
- * AS5  closeAuction — updates status to closed
+ * AS5  closeAuction — closes open lots, then the auction
  * AS6  disburseSettlementLine — not found: throws NotFoundException
- * AS7  disburseSettlementLine — already paid: returns disbursed:false
+ * AS7  disburseSettlementLine — not pending, or no pending transfer: 422
  * AS8  listLedger — returns paged result
  * AS9  listAuditLog — returns paged result
  * AS10 addAuctionItem — auction not found: throws NotFoundException
@@ -27,9 +27,9 @@
  * AS24 createAuction — creates and returns draft auction
  * AS25 publishAuction — not found: throws NotFoundException
  * AS26 publishAuction — found: sets status published
- * AS27 openAuction — found: sets status open
+ * AS27 openAuction — published: sets status live
  * AS28 listSettlementLines — returns paged result
- * AS29 disburseSettlementLine — unpaid without Stripe: marks paid and returns disbursed:true
+ * AS29 disburseSettlementLine — releases the pending transfer
  * AS30 updateAuction — not found: throws NotFoundException
  * AS31 openAuction — not found: throws NotFoundException
  * AS32 closeAuction — not found: throws NotFoundException
@@ -37,10 +37,10 @@
 
 import { jest } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException } from '@nestjs/common';
+import { NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { AdminService } from './admin.service';
 import { PrismaService } from '../prisma.service';
-import { StripeService } from '../stripe/stripe.service';
+import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 
 const fn = () => jest.fn() as any;
 
@@ -49,16 +49,16 @@ const mockPrisma = {
   ledger_entries: { findMany: fn(), count: fn() },
   refunds: { findMany: fn(), count: fn() },
   user: { findMany: fn(), count: fn(), findUnique: fn(), update: fn() },
-  transfer_outbox: { findMany: fn(), count: fn(), findUnique: fn() },
+  transfer_outbox: { findMany: fn(), count: fn(), findUnique: fn(), findFirst: fn(), updateMany: fn() },
   settlement_lines: { findMany: fn(), count: fn(), findUnique: fn(), update: fn() },
   auction: { findUnique: fn(), update: fn(), create: fn() },
   art_lots: { findUnique: fn() },
-  auctionItem: { findFirst: fn(), create: fn(), delete: fn() },
+  auctionItem: { findFirst: fn(), create: fn(), delete: fn(), count: fn(), findMany: fn(), updateMany: fn() },
   admin_audit_log: { findMany: fn(), count: fn() },
   $transaction: fn(),
 };
 
-const mockStripe = { enabled: false, createTransfer: fn() };
+const mockClose = { execute: fn() };
 
 describe('Phase 0.6 — AdminService', () => {
   let svc: AdminService;
@@ -68,7 +68,7 @@ describe('Phase 0.6 — AdminService', () => {
       providers: [
         AdminService,
         { provide: PrismaService, useValue: mockPrisma },
-        { provide: StripeService, useValue: mockStripe },
+        { provide: CloseAuctionItemService, useValue: mockClose },
       ],
     }).compile();
     svc = module.get(AdminService);
@@ -99,12 +99,13 @@ describe('Phase 0.6 — AdminService', () => {
     await expect(svc.updateUser(999, { role: 'admin' })).rejects.toThrow(NotFoundException);
   });
 
-  it('AS5: closeAuction — updates status to closed', async () => {
-    mockPrisma.auction.findUnique.mockResolvedValueOnce({ id: BigInt(1) });
-    mockPrisma.auction.update.mockResolvedValueOnce({ id: BigInt(1), status: 'closed' });
-    const result = await svc.closeAuction(1);
+  it('AS5: closeAuction — closes every open lot, then the auction', async () => {
+    mockPrisma.auction.findUnique.mockResolvedValueOnce({ id: 1n, status: 'live' });
+    mockPrisma.auctionItem.findMany.mockResolvedValueOnce([{ id: 7n }, { id: 8n }]);
+    mockPrisma.auction.update.mockResolvedValueOnce({ id: 1n, status: 'closed' });
+    await svc.closeAuction(1);
+    expect(mockClose.execute.mock.calls).toEqual([[7n], [8n]]);
     expect(mockPrisma.auction.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'closed' } }));
-    expect((result as any).status).toBe('closed');
   });
 
   it('AS6: disburseSettlementLine — not found: throws NotFoundException', async () => {
@@ -112,10 +113,12 @@ describe('Phase 0.6 — AdminService', () => {
     await expect(svc.disburseSettlementLine(999)).rejects.toThrow(NotFoundException);
   });
 
-  it('AS7: disburseSettlementLine — already paid: returns disbursed:false', async () => {
-    mockPrisma.settlement_lines.findUnique.mockResolvedValueOnce({ id: BigInt(1), amount_cents: 1000, currency: 'EUR', stripe_account_id: null, status: 'paid' });
-    const result = await svc.disburseSettlementLine(1);
-    expect(result).toEqual({ disbursed: false, reason: 'already_paid' });
+  it('AS7: disburseSettlementLine — only a pending line with a pending transfer', async () => {
+    mockPrisma.settlement_lines.findUnique.mockResolvedValueOnce({ id: 1n, status: 'transferred' });
+    await expect(svc.disburseSettlementLine(1)).rejects.toThrow(UnprocessableEntityException);
+    mockPrisma.settlement_lines.findUnique.mockResolvedValueOnce({ id: 1n, status: 'pending' });
+    mockPrisma.transfer_outbox.findFirst.mockResolvedValueOnce(null);
+    await expect(svc.disburseSettlementLine(1)).rejects.toThrow(UnprocessableEntityException);
   });
 
   it('AS8: listLedger — returns paged result', async () => {
@@ -235,18 +238,20 @@ describe('Phase 0.6 — AdminService', () => {
     await expect(svc.publishAuction(999)).rejects.toThrow(NotFoundException);
   });
 
-  it('AS26: publishAuction — found: sets status published', async () => {
-    mockPrisma.auction.findUnique.mockResolvedValueOnce({ id: BigInt(1) });
-    mockPrisma.auction.update.mockResolvedValueOnce({ id: BigInt(1), status: 'published' });
-    const result = await svc.publishAuction(1);
-    expect((result as any).status).toBe('published');
+  it('AS26: publishAuction — draft with a pending item: published; without one: refused', async () => {
+    mockPrisma.auction.findUnique.mockResolvedValue({ id: 1n, status: 'draft' });
+    mockPrisma.auctionItem.count.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+    mockPrisma.auction.update.mockResolvedValueOnce({ id: 1n, status: 'published' });
+    expect(((await svc.publishAuction(1)) as any).status).toBe('published');
+    await expect(svc.publishAuction(1)).rejects.toThrow(UnprocessableEntityException);
   });
 
-  it('AS27: openAuction — found: sets status open', async () => {
-    mockPrisma.auction.findUnique.mockResolvedValueOnce({ id: BigInt(1) });
-    mockPrisma.auction.update.mockResolvedValueOnce({ id: BigInt(1), status: 'open' });
-    const result = await svc.openAuction(1);
-    expect((result as any).status).toBe('open');
+  it('AS27: openAuction — published: live and items open; other statuses are refused', async () => {
+    mockPrisma.auction.findUnique.mockResolvedValueOnce({ id: 1n, status: 'published' }).mockResolvedValueOnce({ id: 1n, status: 'draft' });
+    mockPrisma.$transaction.mockResolvedValueOnce([{ id: 1n, status: 'live' }, { count: 2 }]);
+    expect(((await svc.openAuction(1)) as any).status).toBe('live');
+    expect(mockPrisma.auctionItem.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: { status: 'open' } }));
+    await expect(svc.openAuction(1)).rejects.toThrow(UnprocessableEntityException);
   });
 
   it('AS28: listSettlementLines — returns paged result', async () => {
@@ -256,14 +261,12 @@ describe('Phase 0.6 — AdminService', () => {
     expect(result.meta.total).toBe(1);
   });
 
-  it('AS29: disburseSettlementLine — unpaid, no Stripe: marks paid and returns disbursed:true', async () => {
-    mockPrisma.settlement_lines.findUnique.mockResolvedValueOnce({ id: BigInt(2), amount_cents: 5000, currency: 'EUR', stripe_account_id: null, status: 'pending' });
-    mockPrisma.settlement_lines.update.mockResolvedValueOnce({ id: BigInt(2), status: 'paid' });
-    const result = await svc.disburseSettlementLine(2);
-    expect(result).toEqual({ disbursed: true, line_id: 2 });
-    expect(mockPrisma.settlement_lines.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'paid' }) })
-    );
+  it('AS29: disburseSettlementLine — releases the transfer and leaves the line to the cron', async () => {
+    mockPrisma.settlement_lines.findUnique.mockResolvedValueOnce({ id: 2n, status: 'pending' });
+    mockPrisma.transfer_outbox.findFirst.mockResolvedValueOnce({ id: 9n });
+    mockPrisma.transfer_outbox.updateMany.mockResolvedValueOnce({ count: 1 });
+    expect(await svc.disburseSettlementLine(2)).toEqual({ message: 'Transfer queued.', outbox_id: 9, line_id: 2 });
+    expect(mockPrisma.settlement_lines.update).not.toHaveBeenCalled();
   });
 
   it('AS30: updateAuction — not found: throws NotFoundException', async () => {

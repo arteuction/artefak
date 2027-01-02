@@ -1,0 +1,311 @@
+/**
+ * Lot closing, bidding broadcasts, transfers and their refunds on a real MariaDB.
+ * Only the Stripe API and the websocket gateway are faked.
+ *
+ * Requires DATABASE_URL pointing to a migrated database named exactly arteuction_test.
+ */
+import { jest } from '@jest/globals';
+import { AdminService } from '../admin/admin.service';
+import { AuctionModule } from '../auction/auction.module';
+import { BidConcurrencyService } from '../auction/bid-concurrency.service';
+import { CloseAuctionItemService } from '../auction/close-auction-item.service';
+import { PrismaService } from '../prisma.service';
+import { BidGateway } from '../realtime/bid.gateway';
+import { CreateSettlement } from '../settlement/create-settlement';
+import { Money } from '../settlement/money';
+import { RefundService } from '../settlement/refund.service';
+import { saleRecipients } from '../settlement/sale-recipients';
+import { SettlementCalculator } from '../settlement/settlement-calculator';
+import { SplitProfile } from '../settlement/split-profile';
+import { SchedulerService } from './scheduler.service';
+import { Test } from '@nestjs/testing';
+
+const describeWithDb = process.env.DATABASE_URL ? describe : describe.skip;
+const P = 'lotdb'; // prefix of every row this suite creates
+const fn = () => jest.fn() as any;
+
+describeWithDb('Lots and transfers on MariaDB', () => {
+  let db: PrismaService;
+  let bids: BidConcurrencyService;
+  let closer: CloseAuctionItemService;
+  let scheduler: SchedulerService;
+  let admin: AdminService;
+  let refunds: RefundService;
+  let alice: bigint; let bob: bigint; let artworkId: bigint;
+  let n = 0;
+  const gateway = { emitBidPlaced: fn(), emitBidOutbid: fn(), emitLotClosed: fn() };
+  const stripe = {
+    enabled: true, cancelPaymentIntent: fn(), createTransfer: fn(), retrieveTransfer: fn(),
+    findTransferByGroup: fn(), createTransferReversal: fn(),
+  };
+
+  beforeAll(async () => {
+    db = new PrismaService();
+    await db.$connect();
+    const [{ name }] = await db.$queryRaw<[{ name: string }]>`SELECT DATABASE() AS name`;
+    if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
+    await cleanup();
+
+    bids      = new BidConcurrencyService(db, gateway as any);
+    closer    = new CloseAuctionItemService(db, stripe as any, gateway as any);
+    scheduler = new SchedulerService(db, stripe as any, closer);
+    admin     = new AdminService(db, closer);
+    refunds   = new RefundService(db);
+
+    const user = async (key: string) => (await db.user.create({
+      data: { name: `Lot ${key}`, email: `${P}_${key}@test.invalid`, password: 'x' } as any,
+    })).id;
+    alice = await user('alice'); bob = await user('bob');
+    artworkId = (await db.artworks.create({
+      data: { user_id: alice, title: 'Lot artwork', slug: `${P}-artwork`, medium: 'painting', status: 'in_auction' } as any,
+    })).id;
+  }, 60_000);
+
+  beforeEach(() => {
+    jest.resetAllMocks();
+    stripe.findTransferByGroup.mockResolvedValue(null);
+  });
+  afterAll(async () => { await cleanup(); await db.$disconnect(); }, 60_000);
+
+  async function cleanup() {
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 0');
+      const settlements = `SELECT id FROM settlements WHERE stripe_payment_intent_id LIKE 'pi_${P}%'`;
+      const lines = `SELECT id FROM settlement_lines WHERE settlement_id IN (${settlements})`;
+      const items = `SELECT i.id FROM auction_items i JOIN auctions a ON a.id = i.auction_id WHERE a.slug LIKE '${P}-%'`;
+      const lots  = `SELECT l.id FROM art_lots l JOIN artworks a ON a.id = l.artwork_id WHERE a.slug = '${P}-artwork'`;
+      for (const sql of [
+        `DELETE o FROM transfer_reversal_orders o JOIN refund_lines rl ON rl.id = o.refund_line_id WHERE rl.settlement_line_id IN (${lines})`,
+        `DELETE FROM refund_lines WHERE settlement_line_id IN (${lines})`,
+        `DELETE FROM refunds WHERE settlement_id IN (${settlements})`,
+        `DELETE FROM transfer_outbox WHERE settlement_line_id IN (${lines})`,
+        `DELETE FROM ledger_entries WHERE settlement_id IN (${settlements})`,
+        `DELETE FROM settlement_lines WHERE settlement_id IN (${settlements})`,
+        `DELETE FROM settlements WHERE stripe_payment_intent_id LIKE 'pi_${P}%'`,
+        `DELETE FROM domain_events WHERE aggregate_type = 'AuctionItem' AND aggregate_id IN (${items})`,
+        `DELETE FROM domain_events WHERE aggregate_type = 'ArtLot' AND aggregate_id IN (${lots})`,
+        `DELETE FROM reserves WHERE auction_item_id IN (${items})`,
+        `DELETE FROM bids WHERE auction_item_id IN (${items})`,
+        `DELETE i FROM auction_items i JOIN auctions a ON a.id = i.auction_id WHERE a.slug LIKE '${P}-%'`,
+        `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
+        `DELETE FROM auction_rulesets WHERE name LIKE '${P}-%'`,
+        `DELETE l FROM art_lots l JOIN artworks a ON a.id = l.artwork_id WHERE a.slug = '${P}-artwork'`,
+        `DELETE FROM artworks WHERE slug = '${P}-artwork'`,
+        `DELETE FROM users WHERE email LIKE '${P}_%'`,
+      ]) await tx.$executeRawUnsafe(sql);
+      await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 1');
+    }, { timeout: 30_000 });
+  }
+
+  // ── lots ───────────────────────────────────────────────────────────────────
+
+  async function openLot(opts: { reserve?: bigint; ended?: boolean; reserveEnabled?: boolean } = {}) {
+    const k = ++n;
+    const ruleset = await db.auction_rulesets.create({ data: { name: `${P}-${k}`, reserve_enabled: opts.reserveEnabled ?? true } });
+    const auction = await db.auction.create({
+      data: { title: 'Lot auction', slug: `${P}-auction-${k}`, ruleset_id: ruleset.id, status: 'live', starts_at: new Date(Date.now() - 864e5),
+              ends_at: new Date(Date.now() + (opts.ended ? -6e4 : 864e5)) },
+    });
+    const lot = await db.art_lots.create({
+      data: { artwork_id: artworkId, sale_mode: 'auction', status: 'active', starting_bid_cents: 1000n, reserve_price_cents: opts.reserve ?? null } as any,
+    });
+    const item = await db.auctionItem.create({
+      data: { auction_id: auction.id, art_lot_id: lot.id, lot_number: 1, status: 'open', bid_increment_cents: 100n },
+    });
+    return { auction, lot, item };
+  }
+  const bid = (itemId: bigint, user: bigint, cents: number) =>
+    bids.placeBid({ auctionItemId: Number(itemId), bidderId: Number(user), amountCents: BigInt(cents) });
+  const itemRow = (id: bigint) => db.auctionItem.findUniqueOrThrow({ where: { id } });
+
+  it('bids are broadcast, and only the previous leader hears that they were outbid', async () => {
+    const { item } = await openLot();
+    await bid(item.id, alice, 1000);
+    expect(gateway.emitBidOutbid).not.toHaveBeenCalled();
+    await bid(item.id, bob, 2000);
+    expect(gateway.emitBidPlaced).toHaveBeenCalledTimes(2);
+    expect(gateway.emitBidOutbid.mock.calls).toEqual([[{
+      user_id: Number(alice), lotId: Number(item.id), previous_bid_cents: 1000, leading_bid_cents: 2000, currency: 'EUR',
+    }]]);
+    await expect(bid(item.id, alice, 2001)).rejects.toThrow('below the minimum');
+    expect(gateway.emitBidPlaced).toHaveBeenCalledTimes(2);
+  });
+
+  it('a sold lot: winner, payment deadline, events, art lot, and released outbid authorizations', async () => {
+    const { item, lot, auction } = await openLot({ reserve: 2000n });
+    await bid(item.id, alice, 1000);
+    await bid(item.id, bob, 2000); // exactly the reserve
+    await db.bid.updateMany({ where: { auction_item_id: item.id, user_id: alice }, data: { stripe_payment_intent_id: `pi_${P}_out` } });
+
+    expect(await closer.execute(item.id)).toBe('sold');
+
+    const row = await itemRow(item.id);
+    const win = await db.bid.findFirstOrThrow({ where: { auction_item_id: item.id, status: 'won' } });
+    expect(row).toMatchObject({ status: 'sold', winning_bid_id: win.id, winner_user_id: bob, fulfillment_status: 'awaiting_payment' });
+    expect(Math.abs(row.payment_deadline!.getTime() - Date.now() - 48 * 36e5)).toBeLessThan(60_000);
+    expect((await db.art_lots.findUniqueOrThrow({ where: { id: lot.id } })).status).toBe('sold');
+    const events = await db.domain_events.findMany({
+      where: { idempotency_key: { in: [`auction_item.sold:${item.id}`, `art_lot.sold.auction:${lot.id}:${item.id}`] } }, orderBy: { id: 'asc' },
+    });
+    expect(events.map((e) => [e.event_type, JSON.parse(e.payload)])).toEqual([
+      ['auction_item.sold', { auction_id: Number(auction.id), winning_bid_id: Number(win.id), winning_bid_cents: 2000, winner_id: Number(bob), art_lot_id: Number(lot.id) }],
+      ['art_lot.sold', { sold_price_cents: 2000, buyer_id: Number(bob) }],
+    ]);
+    expect(gateway.emitLotClosed).toHaveBeenCalledWith({ lotId: Number(item.id), winner_user_id: Number(bob), winning_bid_cents: 2000, currency: 'EUR' });
+    expect(stripe.cancelPaymentIntent.mock.calls).toEqual([[`pi_${P}_out`]]);
+
+    expect(await closer.execute(item.id)).toBeNull(); // already closed
+    expect(gateway.emitLotClosed).toHaveBeenCalledTimes(1);
+  });
+
+  it('below the reserve the lot waits for the seller and nobody wins', async () => {
+    const { item, lot } = await openLot({ reserve: 2001n });
+    await bid(item.id, bob, 2000);
+    expect(await closer.execute(item.id)).toBe('reserve_not_met');
+    expect(await itemRow(item.id)).toMatchObject({ status: 'reserve_not_met', winning_bid_id: null, winner_user_id: null });
+    expect(await db.reserves.findFirst({ where: { auction_item_id: item.id } }))
+      .toMatchObject({ status: 'not_reached', reserve_price_cents: 2001n, highest_bid_cents: 2000n });
+    expect((await db.art_lots.findUniqueOrThrow({ where: { id: lot.id } })).status).toBe('active');
+  });
+
+  it('the reserve is ignored when the ruleset disables it', async () => {
+    const { item } = await openLot({ reserve: 9999n, reserveEnabled: false });
+    await bid(item.id, bob, 2000);
+    expect(await closer.execute(item.id)).toBe('sold');
+  });
+
+  it('the cron closes ended lots only; without bids they pass', async () => {
+    const ended = await openLot({ ended: true });
+    const running = await openLot();
+    await scheduler.closeExpiredLots();
+    expect((await itemRow(ended.item.id)).status).toBe('passed');
+    expect((await itemRow(running.item.id)).status).toBe('open');
+  });
+
+  it('a bid racing with the close either wins or is rejected', async () => {
+    const { item } = await openLot();
+    await bid(item.id, alice, 1000);
+    const [placed] = await Promise.allSettled([bid(item.id, bob, 2000), closer.execute(item.id)]);
+    const accepted = await db.bid.count({ where: { auction_item_id: item.id, status: 'accepted' } });
+    expect(accepted).toBe(0); // no bid is left hanging on a closed lot
+    expect((await itemRow(item.id)).winner_user_id).toBe(placed.status === 'fulfilled' ? bob : alice);
+  });
+
+  it('two workers closing one lot sell it once', async () => {
+    const { item } = await openLot();
+    await bid(item.id, alice, 1000);
+    const results = await Promise.all([closer.execute(item.id), closer.execute(item.id)]);
+    expect(results.filter(Boolean)).toEqual(['sold']);
+  });
+
+  it('an expired authorization is canceled on Stripe and marked, even if Stripe refuses', async () => {
+    const { item } = await openLot();
+    await bid(item.id, alice, 1000);
+    await db.bid.updateMany({ where: { auction_item_id: item.id }, data: {
+      stripe_payment_intent_id: `pi_${P}_exp`, payment_status: 'authorized', authorization_expires_at: new Date(Date.now() - 60_000),
+    } });
+    stripe.cancelPaymentIntent.mockRejectedValue(new Error('already canceled'));
+    await scheduler.expireBidAuthorizations();
+    expect(stripe.cancelPaymentIntent).toHaveBeenCalledWith(`pi_${P}_exp`);
+    expect(await db.bid.findFirst({ where: { auction_item_id: item.id } })).toMatchObject({ payment_status: 'authorization_expired' });
+  });
+
+  it('admin: publish, open and close an auction', async () => {
+    const { auction, item } = await openLot();
+    await db.auction.update({ where: { id: auction.id }, data: { status: 'draft' } });
+    await db.auctionItem.update({ where: { id: item.id }, data: { status: 'pending' } });
+    const id = Number(auction.id);
+    await admin.publishAuction(id);
+    await admin.openAuction(id);
+    await bid(item.id, bob, 1500);
+    expect(await admin.closeAuction(id)).toMatchObject({ status: 'closed' });
+    expect(await itemRow(item.id)).toMatchObject({ status: 'sold', winner_user_id: bob });
+  });
+
+  // ── transfers ──────────────────────────────────────────────────────────────
+
+  async function settledSale() {
+    const pi = `pi_${P}_${++n}`;
+    const result = new SettlementCalculator().calculate(Money.fromCents(10000), SplitProfile.fromKey('social_pilot_45_45_10'));
+    const recipients = saleRecipients(result, { id: alice, name: 'Alice' });
+    recipients[0].stripeAccountId = 'acct_alice';
+    const settlementId = BigInt(await new CreateSettlement(db).execute(result, pi, 'evt', recipients));
+    const line = await db.settlement_lines.findFirstOrThrow({ where: { settlement_id: settlementId, recipient_type: 'artist' } });
+    const outbox = await db.transfer_outbox.findFirstOrThrow({ where: { settlement_line_id: line.id } });
+    return {
+      pi, line, outbox,
+      lineNow:   () => db.settlement_lines.findUniqueOrThrow({ where: { id: line.id } }),
+      outboxNow: () => db.transfer_outbox.findUniqueOrThrow({ where: { id: outbox.id } }),
+      due:       () => db.transfer_outbox.update({ where: { id: outbox.id }, data: { next_attempt_at: new Date(Date.now() - 1000) } }),
+      refund:    () => refunds.process({ stripeRefundId: `re_${pi}`, paymentIntentId: pi, amountCents: 10000 }),
+    };
+  }
+
+  it('no transfer is sent until an admin releases it; then it is sent once with the row key', async () => {
+    const sale = await settledSale();
+    await scheduler.dispatchTransferOutbox();
+    expect(stripe.createTransfer).not.toHaveBeenCalled();
+
+    await admin.disburseSettlementLine(Number(sale.line.id));
+    await admin.disburseSettlementLine(Number(sale.line.id)); // double click
+    await sale.due();
+    stripe.createTransfer.mockResolvedValue({ transfer_id: `tr_${sale.pi}` });
+    await Promise.all([scheduler.dispatchTransferOutbox(), scheduler.dispatchTransferOutbox()]);
+
+    expect(stripe.createTransfer).toHaveBeenCalledTimes(1);
+    expect(stripe.createTransfer).toHaveBeenCalledWith(expect.objectContaining({
+      amount_cents: 4500, currency: 'EUR', destination: 'acct_alice', idempotency_key: `${sale.pi}_${sale.line.id}`,
+    }));
+    expect(await sale.lineNow()).toMatchObject({ status: 'transferred', stripe_transfer_id: `tr_${sale.pi}` });
+    await expect(admin.disburseSettlementLine(Number(sale.line.id))).rejects.toThrow('Cannot disburse');
+  });
+
+  it('a rejected transfer stops after 5 attempts', async () => {
+    const sale = await settledSale();
+    stripe.createTransfer.mockRejectedValue(new Error('account closed'));
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      if (attempt <= 5) await sale.due();
+      await scheduler.dispatchTransferOutbox();
+      if (attempt === 1) {
+        const row = await sale.outboxNow();
+        expect(row.status).toBe('pending');
+        expect(Math.abs(row.next_attempt_at!.getTime() - Date.now() - 120_000)).toBeLessThan(10_000);
+      }
+    }
+    expect(stripe.createTransfer).toHaveBeenCalledTimes(5);
+    expect(await sale.outboxNow()).toMatchObject({ status: 'failed', attempt: 5, next_attempt_at: null, last_error: 'account closed' });
+    expect((await sale.lineNow()).status).toBe('pending');
+  });
+
+  it('a refund during a successful transfer creates the reversal order, which is then executed', async () => {
+    const sale = await settledSale();
+    await sale.due();
+    stripe.createTransfer.mockImplementation(async () => { await sale.refund(); return { transfer_id: `tr_${sale.pi}` }; });
+    await scheduler.dispatchTransferOutbox();
+
+    const order = await db.transfer_reversal_orders.findFirstOrThrow({ where: { stripe_transfer_id: `tr_${sale.pi}` } });
+    expect(order).toMatchObject({ amount_cents: 4500, status: 'pending', idempotency_key: `rev_re_${sale.pi}_line_${sale.line.id}` });
+
+    stripe.createTransferReversal.mockResolvedValue({ reversal_id: 'trr_1' });
+    await scheduler.dispatchTransferReversals();
+    expect((await sale.lineNow()).status).toBe('reversed');
+  });
+
+  it('a refund during a failed transfer stops the retry', async () => {
+    const sale = await settledSale();
+    await sale.due();
+    stripe.createTransfer.mockImplementationOnce(async () => { await sale.refund(); throw new Error('timeout'); });
+    await scheduler.dispatchTransferOutbox();
+    await sale.due();
+    await scheduler.dispatchTransferOutbox();
+    expect(stripe.createTransfer).toHaveBeenCalledTimes(1);
+    expect(await sale.outboxNow()).toMatchObject({ status: 'failed', last_error: expect.stringContaining('refunded') });
+  });
+
+  it('AuctionModule wires the live gateway into bidding and closing', async () => {
+    const module = await Test.createTestingModule({ imports: [AuctionModule] }).compile();
+    const live = module.get(BidGateway, { strict: false });
+    expect((module.get(BidConcurrencyService) as any).gateway).toBe(live);
+    expect((module.get(CloseAuctionItemService) as any).gateway).toBe(live);
+  });
+});

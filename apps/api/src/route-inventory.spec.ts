@@ -53,7 +53,7 @@ const prismaMock = {
   artworks: { findMany: emptyFindMany, count: emptyCount, findFirst: async () => ({ id: BigInt(1), title: 'Test', slug: '1', user_id: BigInt(1), status: 'published', deleted_at: null }), findUnique: async () => ({ id: BigInt(1), rights_statement: null, license_spdx: null, provenance: null }), create: async () => ({ id: BigInt(1) }), update: async () => ({ id: BigInt(1) }) },
   art_lots: { findMany: emptyFindMany },
   galleries: { findMany: emptyFindMany, count: emptyCount, findUnique: async () => ({ id: BigInt(1), name: 'Test Gallery', slug: '1', type: 'private', status: 'active', gallery_staff: [] }), create: async () => ({ id: BigInt(1) }), update: async () => ({ id: BigInt(1) }) },
-  gallery_staff: { findMany: emptyFindMany, findFirst: notFound, create: async () => ({ id: BigInt(1) }), update: async () => ({ id: BigInt(1) }), delete: async () => ({}) },
+  gallery_staff: { findMany: emptyFindMany, findFirst: async () => null, create: async () => ({ id: BigInt(1) }), update: async () => ({ id: BigInt(1) }), delete: async () => ({}) },
   artist_profiles: { findMany: emptyFindMany, count: emptyCount, findUnique: notFound, findFirst: async () => ({ id: 1, display_name: 'Test Artist', slug: 'test-artist', bio: null, website: null, instagram_handle: null, status: 'active', terms_accepted_at: null, created_at: new Date() }), create: async () => ({ id: 1 }), update: async () => ({ id: 1 }) },
   collections: { findMany: emptyFindMany, count: emptyCount, findFirst: notFound },
   collection_artworks: { findMany: emptyFindMany, aggregate: async () => ({ _max: { position: 0 } }), create: async () => ({ id: 1 }), findFirst: notFound, delete: async () => ({}) },

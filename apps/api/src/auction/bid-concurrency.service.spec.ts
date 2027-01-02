@@ -21,7 +21,7 @@ const fn = () => jest.fn() as any;
 
 const mockTx = {
   $queryRaw: fn(),
-  bid: { updateMany: fn(), create: fn() },
+  bid: { findFirst: fn(), updateMany: fn(), create: fn() },
 };
 
 const mockPrisma = {

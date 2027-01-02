@@ -28,7 +28,7 @@ export class BidConcurrencyService {
 
   constructor(
     private readonly prisma: PrismaService,
-    @Optional() private readonly gateway: BidGateway | null,
+    @Optional() private readonly gateway?: BidGateway,
   ) {}
 
   /**
@@ -48,7 +48,7 @@ export class BidConcurrencyService {
     const { auctionItemId, bidderId, amountCents, ipAddress } = params;
 
     try {
-     return await this.prisma.$transaction(
+     const { announce, ...placed } = await this.prisma.$transaction(
       async (tx) => {
         // NOTE: all reads and writes in this function use the same `tx` client —
         // the FOR UPDATE lock is only effective when every operation is on the
@@ -68,6 +68,7 @@ export class BidConcurrencyService {
             auction_ended: number;
             starting_bid_cents: bigint | null;
             ruleset_increment: bigint | null;
+            currency: string;
           }>
         >`
           SELECT
@@ -76,6 +77,7 @@ export class BidConcurrencyService {
             ai.bid_increment_cents,
             (UTC_TIMESTAMP() >= a.ends_at) AS auction_ended,
             al.starting_bid_cents,
+            a.currency,
             ar.default_bid_increment_cents AS ruleset_increment
           FROM auction_items ai
           JOIN auctions a ON a.id = ai.auction_id
@@ -134,7 +136,13 @@ export class BidConcurrencyService {
         // Only call updateMany when there IS a current leader — avoids acquiring a
         // next-key/supremum lock on an empty bids range, which would deadlock
         // concurrent transactions on different auction items.
+        let previous: { user_id: bigint; amount_cents: bigint } | null = null;
         if (currentBest !== null) {
+          previous = await tx.bid.findFirst({
+            where:   { auction_item_id: auctionItemId, status: 'accepted' },
+            orderBy: { amount_cents: 'desc' },
+            select:  { user_id: true, amount_cents: true },
+          });
           await tx.bid.updateMany({
             where: { auction_item_id: auctionItemId, status: 'accepted' },
             data: { status: 'outbid' },
@@ -156,19 +164,11 @@ export class BidConcurrencyService {
           `Bid accepted: id=${bid.id} item=${auctionItemId} bidder=${bidderId} amount=${amountCents}`,
         );
 
-        this.gateway?.emitBidPlaced({
-          lotId: auctionItemId,
-          bidId: Number(bid.id),
-          amount_cents: Number(amountCents),
-          currency: 'EUR',
-          bidder_id: bidderId,
-          placed_at: new Date().toISOString(),
-        });
-
         return {
           bidId: bid.id,
           amountCents: bid.amount_cents,
           status: bid.status,
+          announce: { previous, currency: item.currency },
         };
       },
       {
@@ -179,6 +179,26 @@ export class BidConcurrencyService {
         timeout: 10_000,
       },
     );
+
+      // Only after the commit: a rolled back bid must never be broadcast.
+      this.gateway?.emitBidPlaced({
+        lotId: auctionItemId,
+        bidId: Number(placed.bidId),
+        amount_cents: Number(amountCents),
+        currency: announce.currency,
+        bidder_id: bidderId,
+        placed_at: new Date().toISOString(),
+      });
+      if (announce.previous && Number(announce.previous.user_id) !== bidderId) {
+        this.gateway?.emitBidOutbid({
+          user_id: Number(announce.previous.user_id),
+          lotId: auctionItemId,
+          previous_bid_cents: Number(announce.previous.amount_cents),
+          leading_bid_cents: Number(amountCents),
+          currency: announce.currency,
+        });
+      }
+      return placed;
     } catch (err: unknown) {
       // Re-throw BidRejected (our domain error) unchanged.
       // Convert Prisma deadlock / write-conflict errors into BidRejected so callers
