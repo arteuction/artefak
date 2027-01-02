@@ -473,14 +473,28 @@ jobs:
         working-directory: apps/api
         run: npm ci --legacy-peer-deps
 
-      - name: Prisma migration and client
+      # Fails after a new Laravel migration until scripts/schema-sql.mjs --write has added it.
+      - name: The baseline is what the Laravel migrations create
         working-directory: apps/api
         env:
           DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
         run: |
+          npx prisma generate
+          node scripts/schema-sql.mjs --check
           npx prisma migrate resolve --applied 0_laravel_baseline
           npx prisma migrate deploy
-          npx prisma generate
+          node scripts/schema-sql.mjs > /tmp/laravel-first.sql
+
+      # Everything below runs on this database, so it also shows that the API needs no PHP to start.
+      - name: A new database without Laravel has the same tables
+        working-directory: apps/api
+        env:
+          DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+        run: |
+          mysql -h 127.0.0.1 -uroot -proot -e 'DROP DATABASE arteuction_test; CREATE DATABASE arteuction_test'
+          npx prisma migrate deploy
+          node scripts/schema-sql.mjs > /tmp/prisma-only.sql
+          diff /tmp/laravel-first.sql /tmp/prisma-only.sql
 
       - name: Jest
         working-directory: apps/api
@@ -511,3 +525,27 @@ jobs:
           done
           docker logs api
           exit 1
+
+  # ── Job 7: the whole platform without Laravel, as in STAGING_DEPLOYMENT_GUIDE.md ───
+  installation:
+    name: A new installation without Laravel
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Start everything
+        run: docker compose -f docker-compose.nestjs.yml up -d --build --wait website
+
+      - name: Use it from outside
+        run: node apps/api/scripts/check-installation.mjs
+
+      - name: What the containers said
+        if: failure()
+        run: docker compose -f docker-compose.nestjs.yml ps -a; docker compose -f docker-compose.nestjs.yml logs --tail 100

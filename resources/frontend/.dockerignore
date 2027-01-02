@@ -1,0 +1,8 @@
+# Settings of one computer must never reach the build
+.env
+.env.*
+!.env.example
+
+node_modules
+dist
+coverage
