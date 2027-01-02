@@ -17,6 +17,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
+import { PasswordResetService } from './password-reset.service';
 
 const mockAuthService = {
   register: jest.fn() as any,
@@ -28,6 +29,8 @@ const mockAuthService = {
   sendVerificationEmail: jest.fn() as any,
   verifyEmail: jest.fn() as any,
 };
+
+const mockPasswords = { sendLink: jest.fn() as any, reset: jest.fn() as any };
 
 // Minimal Express-like res/req stubs
 const makeRes = () => {
@@ -51,7 +54,7 @@ describe('Phase 0.3V — AuthController', () => {
   beforeAll(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AuthController],
-      providers: [{ provide: AuthService, useValue: mockAuthService }],
+      providers: [{ provide: AuthService, useValue: mockAuthService }, { provide: PasswordResetService, useValue: mockPasswords }],
     }).compile();
     ctrl = module.get(AuthController);
   });
@@ -144,5 +147,29 @@ describe('Phase 0.3V — AuthController', () => {
     const result = await ctrl.sendVerificationEmail(user);
     expect(result).toEqual({ sent: true });
     expect(mockAuthService.sendVerificationEmail).toHaveBeenCalledWith(5);
+  });
+
+  it('AC10: forgot-password — takes one address and gives every one the same answer', async () => {
+    for (const email of [undefined, '', 'ana', ['ana@test.com'], { contains: '@' }, 'ana@test.com,eve@test.com', `${'a'.repeat(250)}@test.com`])
+      await expect(ctrl.forgotPassword({ email })).rejects.toThrow(BadRequestException);
+    expect(mockPasswords.sendLink).not.toHaveBeenCalled();
+    expect(await ctrl.forgotPassword({ email: ' ana@test.com ' })).toEqual({ requested: true });
+    expect(mockPasswords.sendLink).toHaveBeenCalledWith('ana@test.com');
+  });
+
+  it('AC11: reset-password — changes nothing without a code and a good password', async () => {
+    for (const body of [undefined, {}, { token: 't' }, { token: 't', password: 'short' }, { token: 't', password: ['password123'] }, { token: { a: 1 }, password: 'password123' }])
+      await expect(ctrl.resetPassword(body as any, makeReq() as any, makeRes() as any)).rejects.toThrow(BadRequestException);
+    expect(mockPasswords.reset).not.toHaveBeenCalled();
+  });
+
+  it('AC12: reset-password — signs this browser out and nobody in', async () => {
+    mockPasswords.reset.mockResolvedValue(7);
+    const res = makeRes();
+    expect(await ctrl.resetPassword({ token: 't', password: 'password123' }, makeReq({ cookies: { refresh_token: 'old' } }) as any, res as any)).toEqual({ reset: true });
+    expect(mockAuthService.logAuthEvent).toHaveBeenCalledWith(7, 'password_reset', '127.0.0.1');
+    expect(mockAuthService.revokeToken).toHaveBeenCalledWith('old');
+    expect(res.clearCookie).toHaveBeenCalledWith('refresh_token', { path: '/api/v1/auth' });
+    expect(res.cookie).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,4 @@
-/** A new account: the form, the link in the e-mail, and the reminder until it is opened. */
+/** Accounts: the form for a new one, the link in the e-mail and the reminder until it is opened, and a forgotten password. */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { AxiosError, type AxiosResponse } from 'axios';
 import type { ReactNode } from 'react';
@@ -8,12 +8,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext } from '@/context/AuthContext';
 import type { AuthUser } from '@/lib/auth';
 import Layout from '@/components/Layout';
+import ForgotPasswordPage from './ForgotPasswordPage';
 import RegisterPage from './RegisterPage';
 import VerifyEmailPage from './VerifyEmailPage';
 
-const { post, register, navigate } = vi.hoisted(() => ({ post: vi.fn(), register: vi.fn(), navigate: vi.fn() }));
+const { post, register, navigate, requestPasswordReset } = vi.hoisted(() => ({
+    post: vi.fn(), register: vi.fn(), navigate: vi.fn(), requestPasswordReset: vi.fn(),
+}));
 vi.mock('@/lib/api', () => ({ api: { post } }));
-vi.mock('@/lib/auth', () => ({ register, logout: vi.fn() }));
+vi.mock('@/lib/auth', () => ({ register, logout: vi.fn(), requestPasswordReset }));
 vi.mock('react-router-dom', async (original) => ({ ...(await original<typeof import('react-router-dom')>()), useNavigate: () => navigate }));
 
 const refresh = vi.fn(async () => {});
@@ -106,5 +109,34 @@ describe('the reminder', () => {
     it('is not shown once the address is confirmed', () => {
         show(<Layout />, { user: ana('2026-12-30T00:00:00Z') });
         expect(screen.queryByText(/please confirm your address/i)).not.toBeInTheDocument();
+    });
+});
+
+describe('ForgotPasswordPage', () => {
+    const ask = () => {
+        fireEvent.change(screen.getByLabelText(/^email/i), { target: { value: ' ana@test.com ' } });
+        fireEvent.click(screen.getByRole('button', { name: /send the link/i }));
+    };
+
+    it('asks for a link and does not claim that there is an account', async () => {
+        requestPasswordReset.mockResolvedValue(undefined);
+        show(<ForgotPasswordPage />);
+        ask();
+        expect(await screen.findByRole('status')).toHaveTextContent('If there is an account for ana@test.com');
+        expect(requestPasswordReset).toHaveBeenCalledWith('ana@test.com');
+        fireEvent.click(screen.getByRole('button', { name: /ask again/i }));
+        expect(screen.getByLabelText(/^email/i)).toBeInTheDocument();
+    });
+
+    it.each([
+        [refused(503, 'E-mail cannot be sent right now.'), 'E-mail cannot be sent right now.'],
+        [refused(429, 'ThrottlerException: Too Many Requests'), 'Too many attempts. Please wait a minute.'],
+        [new Error('offline'), 'The link could not be sent. Please try again later.'],
+    ])('says so when no link was sent (%s)', async (error, text) => {
+        requestPasswordReset.mockRejectedValue(error);
+        show(<ForgotPasswordPage />);
+        ask();
+        expect(await screen.findByRole('alert')).toHaveTextContent(text);
+        expect(screen.queryByRole('status')).not.toBeInTheDocument();
     });
 });

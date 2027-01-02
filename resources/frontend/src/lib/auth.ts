@@ -33,6 +33,17 @@ export async function register(name: string, email: string, password: string): P
     setAccessToken(data.access_token);
 }
 
+/** The answer is the same whether or not there is an account. */
+export async function requestPasswordReset(email: string): Promise<void> {
+    await axios.post(`${API_BASE}/auth/forgot-password`, { email });
+}
+
+/** Ends every session of the account, and the one of this browser. */
+export async function resetPassword(token: string, password: string): Promise<void> {
+    await axios.post(`${API_BASE}/auth/reset-password`, { token, password }, { withCredentials: true });
+    setAccessToken(null);
+}
+
 export async function logout(): Promise<void> {
     try {
         await api.post('/auth/logout', null, { withCredentials: true }); // the cookie says which session to end

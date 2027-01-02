@@ -10,6 +10,8 @@ import ArtistProfilePage from './pages/ArtistProfilePage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
 import VerifyEmailPage from './pages/VerifyEmailPage';
+import ForgotPasswordPage from './pages/ForgotPasswordPage';
+import ResetPasswordPage from './pages/ResetPasswordPage';
 import DashboardPage from './pages/artist/DashboardPage';
 import ArtworkCreatePage from './pages/artist/ArtworkCreatePage';
 import ArtworkEditPage from './pages/artist/ArtworkEditPage';
@@ -45,6 +47,8 @@ export default function App() {
                     <Route path="login" element={<LoginPage />} />
                     <Route path="register" element={<RegisterPage />} />
                     <Route path="verify-email" element={<VerifyEmailPage />} />
+                    <Route path="forgot-password" element={<ForgotPasswordPage />} />
+                    <Route path="reset-password" element={<ResetPasswordPage />} />
                     <Route path="dashboard" element={<DashboardPage />} />
                     <Route path="dashboard/artworks/new" element={<ArtworkCreatePage />} />
                     <Route path="dashboard/artworks/:slug/edit" element={<ArtworkEditPage />} />

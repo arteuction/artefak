@@ -11,6 +11,7 @@
 } from '@nestjs/common';
 import { Response, Request } from 'express';
 import { AuthService } from './auth.service';
+import { PasswordResetService } from './password-reset.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { JwtRefreshGuard } from './jwt-refresh.guard';
 import { CurrentUser } from './current-user.decorator';
@@ -29,6 +30,16 @@ const REFRESH_COOKIE_OPTIONS = {
 const PART = '[^\\s@<>"(),:;[\\]\\\\]+';
 const ADDRESS = new RegExp(`^${PART}@${PART}\\.${PART}$`);
 
+function address(email: unknown): string {
+  if (typeof email !== 'string' || email.trim().length > 255 || !ADDRESS.test(email.trim())) throw new BadRequestException('email must be an e-mail address');
+  return email.trim();
+}
+
+function newPassword(password: unknown): string {
+  if (typeof password !== 'string' || password.length < 8) throw new BadRequestException('password must be at least 8 characters');
+  return password;
+}
+
 /** Name, e-mail address and password of a new account, checked as in Laravel. */
 function registration(body: Record<string, unknown> | undefined): [name: string, email: string, password: string] {
   const { name, email, password } = body ?? {};
@@ -36,14 +47,12 @@ function registration(body: Record<string, unknown> | undefined): [name: string,
     throw new BadRequestException('name, email and password are required');
   }
   if (name.trim().length > 255) throw new BadRequestException('name must be at most 255 characters');
-  if (email.trim().length > 255 || !ADDRESS.test(email.trim())) throw new BadRequestException('email must be an e-mail address');
-  if (password.length < 8) throw new BadRequestException('password must be at least 8 characters');
-  return [name.trim(), email.trim(), password];
+  return [name.trim(), address(email), newPassword(password)];
 }
 
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(private readonly authService: AuthService, private readonly passwords: PasswordResetService) {}
 
   // â”€â”€ POST /api/v1/auth/register â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   @Post('register')
@@ -158,5 +167,34 @@ export class AuthController {
     if (typeof body?.token !== 'string' || !body.token) throw new BadRequestException('token is required');
     return this.authService.verifyEmail(body.token);
   }
-}
 
+  // ── POST /api/v1/auth/forgot-password ─────────────────────────────────────
+  /** The same answer for every address, so nobody can find out who has an account. */
+  @Post('forgot-password')
+  @PerMinute(5)
+  @HttpCode(HttpStatus.OK)
+  async forgotPassword(@Body() body: { email?: unknown }) {
+    await this.passwords.sendLink(address(body?.email));
+    return { requested: true };
+  }
+
+  // ── POST /api/v1/auth/reset-password ──────────────────────────────────────
+  /** Signs nobody in. It also signs out this browser, whoever used it, because the next step is to sign in. */
+  @Post('reset-password')
+  @PerMinute(10)
+  @HttpCode(HttpStatus.OK)
+  async resetPassword(
+    @Body() body: { token?: unknown; password?: unknown },
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (typeof body?.token !== 'string' || !body.token) throw new BadRequestException('token is required');
+    const userId = await this.passwords.reset(body.token, newPassword(body.password));
+    await this.authService.logAuthEvent(userId, 'password_reset', req.ip);
+
+    const refreshToken: string | undefined = req.cookies?.refresh_token;
+    if (refreshToken) await this.authService.revokeToken(refreshToken);
+    res.clearCookie('refresh_token', { path: '/api/v1/auth' });
+    return { reset: true };
+  }
+}

@@ -101,4 +101,15 @@ describe('Phase 0.6 — EmailService', () => {
     expect(call.text).toContain('abc123token');
     sendSpy.mockRestore();
   });
+
+  it('EM8: a password link carries its code behind the #, which browsers do not send to servers', async () => {
+    const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
+    await svc.sendPasswordReset('ana@example.com', 'a.b_c-d.e');
+    const [{ to, html, text }] = sendSpy.mock.calls[0] as any;
+    expect(to).toBe('ana@example.com');
+    for (const part of [html, text]) expect(part).toMatch(/https?:\/\/[^/]+\/reset-password#token=a\.b_c-d\.e/);
+    await svc.sendPasswordChanged('ana@example.com');
+    expect((sendSpy.mock.calls[1] as any)[0].text).toContain('/forgot-password');
+    sendSpy.mockRestore();
+  });
 });

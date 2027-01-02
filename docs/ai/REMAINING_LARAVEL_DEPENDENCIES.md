@@ -300,7 +300,7 @@ Tried in a real browser against a local API and MariaDB, with test users: browsi
 
 Not done yet:
 
-- **A forgotten password cannot be changed**, as in Laravel. Neither application has a reset.
+- **No e-mail was sent with a real mail server**, also not the link for a forgotten password (`/forgot-password`, `/reset-password`).
 - **Nothing was uploaded to a real bucket.** See "Images" below.
 - **The website is not deployed anywhere.** `deploy/Caddyfile` serves neither this build nor the NestJS routes `/api/v1` and `/socket.io`.
 

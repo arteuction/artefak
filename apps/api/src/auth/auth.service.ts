@@ -9,11 +9,12 @@
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { EmailService } from '../email/email.service';
-import { AuthenticatedUser, JwtPayload, TokenPair, UserRole } from './auth.types';
+import { AuthenticatedUser, CheckedUser, JwtPayload, TokenPair, UserRole } from './auth.types';
 import { isErased } from './erased-user';
+import { passwordMark } from './password-mark';
 
 const ACCESS_TOKEN_TTL  = 15 * 60;         // 15 minutes
 const REFRESH_TOKEN_TTL = 30 * 24 * 3600;  // 30 days
@@ -24,7 +25,7 @@ const verificationSecret = () =>
   crypto.createHmac('sha256', process.env.JWT_SECRET ?? 'change-me-in-production').update('verify-email').digest('hex');
 
 /** MariaDB ends one of two deadlocked transactions with error 1213 and expects a retry. */
-async function retryOnDeadlock<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
+export async function retryOnDeadlock<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await run();
@@ -46,7 +47,7 @@ function normalizeBcryptHash(hash: string): string {
 }
 
 /** Stored with the prefix of PHP: both applications read this table, and Laravel refuses `$2b$`. */
-const hashPassword = async (password: string): Promise<string> => '$2y$' + (await bcrypt.hash(password, 12)).slice(4);
+export const hashPassword = async (password: string): Promise<string> => '$2y$' + (await bcrypt.hash(password, 12)).slice(4);
 
 @Injectable()
 export class AuthService {
@@ -60,7 +61,7 @@ export class AuthService {
 
   // â”€â”€ Credential validation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  async validateCredentials(email: string, password: string): Promise<AuthenticatedUser> {
+  async validateCredentials(email: string, password: string): Promise<CheckedUser> {
     const user = await this.prisma.user.findUnique({
       where: { email },
       select: { id: true, email: true, role: true, password: true, email_verified_at: true },
@@ -82,13 +83,19 @@ export class AuthService {
       email: user.email,
       role: user.role as UserRole,
       emailVerifiedAt: user.email_verified_at,
+      passwordHash: user.password,
     };
   }
 
   // â”€â”€ Token issuance â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  async issueTokenPair(user: AuthenticatedUser, db: Prisma.TransactionClient = this.prisma): Promise<TokenPair> {
-    const payload: JwtPayload = { sub: user.id, email: user.email, role: user.role };
+  /**
+   * Opens a session only while `passwordHash` is still the password: its check is slow, so somebody can change
+   * the password meanwhile. Alone, the statement waits for such a change. In a transaction the caller has
+   * already locked the session that this one replaces.
+   */
+  async issueTokenPair(user: CheckedUser, tx?: Prisma.TransactionClient): Promise<TokenPair> {
+    const payload: JwtPayload = { sub: user.id, email: user.email, role: user.role, pwd: passwordMark(user.passwordHash) };
 
     const accessToken = this.jwt.sign(payload, {
       expiresIn: ACCESS_TOKEN_TTL,
@@ -100,10 +107,12 @@ export class AuthService {
     const refreshHash  = crypto.createHash('sha256').update(refreshToken).digest('hex');
     const expiresAt    = new Date(Date.now() + REFRESH_TOKEN_TTL * 1000);
 
-    await db.$executeRaw`
+    const stored = await (tx ?? this.prisma).$executeRaw`
       INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
-      VALUES (${user.id}, ${refreshHash}, ${expiresAt})
+      SELECT id, ${refreshHash}, ${expiresAt} FROM users WHERE id = ${user.id} AND password = ${user.passwordHash}
+      ${tx ? Prisma.empty : Prisma.sql`LOCK IN SHARE MODE`}
     `;
+    if (stored === 0) throw new UnauthorizedException('Invalid credentials');
 
     return { accessToken, refreshToken };
   }
@@ -141,7 +150,7 @@ export class AuthService {
 
       const user = await tx.user.findUnique({
         where: { id: row.user_id },
-        select: { id: true, email: true, role: true, email_verified_at: true },
+        select: { id: true, email: true, role: true, email_verified_at: true, password: true },
       });
       if (!user || isErased(user.email)) throw new UnauthorizedException('User not found');
 
@@ -150,6 +159,7 @@ export class AuthService {
         email: user.email,
         role: user.role as UserRole,
         emailVerifiedAt: user.email_verified_at,
+        passwordHash: user.password,
       }, tx);
     }, { isolationLevel: 'ReadCommitted' }));
 
@@ -187,13 +197,14 @@ export class AuthService {
     name: string,
     email: string,
     password: string,
-  ): Promise<AuthenticatedUser> {
+  ): Promise<CheckedUser> {
     if (isErased(email)) throw new UnprocessableEntityException('This e-mail address cannot be used.');
     if (await this.prisma.user.findUnique({ where: { email }, select: { id: true } })) throw new ConflictException('Email already registered');
 
     const now = new Date();
+    const passwordHash = await hashPassword(password);
     const user = await this.prisma.user.create({
-      data: { name, email, password: await hashPassword(password), role: 'buyer', created_at: now, updated_at: now },
+      data: { name, email, password: passwordHash, role: 'buyer', created_at: now, updated_at: now },
       select: { id: true, email: true, role: true },
     }).catch((error: { code?: string }) => {
       throw error.code === 'P2002' ? new ConflictException('Email already registered') : error; // two requests at once
@@ -205,7 +216,7 @@ export class AuthService {
         .catch((error: Error) => this.logger.warn(`Confirmation e-mail of user ${user.id} failed: ${error.message}`));
     }
 
-    return { id: Number(user.id), email: user.email, role: user.role as UserRole, emailVerifiedAt: null };
+    return { id: Number(user.id), email: user.email, role: user.role as UserRole, emailVerifiedAt: null, passwordHash };
   }
 
   // ── Email verification ────────────────────────────────────────────────────────
