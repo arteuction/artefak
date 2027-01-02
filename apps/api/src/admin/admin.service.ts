@@ -1,10 +1,16 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { logged, loggedCreate } from '../common/activity-log';
 import { oneOf, text } from '../common/input';
+import { containing, filterOf, paged, searchText } from '../common/paged';
 import { recordAudit } from './audit';
 import { settlementStatementPdf } from '../settlement/settlement-statement';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
+
+const ROLES = ['buyer', 'artist', 'curator', 'operator', 'admin'] as const;
+const TRANSFER_STATUSES = ['pending', 'processing', 'dispatched', 'canceled', 'failed'] as const;
+type Query = Record<string, unknown>;
 
 @Injectable()
 export class AdminService {
@@ -102,21 +108,18 @@ export class AdminService {
 
   // ── Users ────────────────────────────────────────────────────────────────────
 
-  async listUsers(page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.user.findMany({
-        orderBy: [{ created_at: 'desc' }],
-        select: {
-          id: true, email: true, name: true, role: true,
-          email_verified_at: true, created_at: true,
-        },
-        skip,
-        take: perPage,
-      }),
-      this.prisma.user.count(),
-    ]);
-    return { data, meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
+  /** `q` looks for a name or an address, `email` (as in Laravel) only for an address. */
+  listUsers(query: Query = {}) {
+    const q = searchText(query);
+    const where: Prisma.UserWhereInput = {
+      ...filterOf(query, 'role', ROLES),
+      ...(typeof query.email === 'string' && query.email !== '' && { email: containing(query.email) }),
+      ...(q && { OR: [{ name: containing(q) }, { email: containing(q) }] }),
+    };
+    return paged(this.prisma.user, {
+      where, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+      select: { id: true, email: true, name: true, role: true, email_verified_at: true, created_at: true },
+    }, query);
   }
 
   async getUser(userId: number) {
@@ -132,36 +135,35 @@ export class AdminService {
   }
 
   /** Operators may correct a name. Only an admin changes roles, and never their own. */
-  async updateUser(userId: number, dto: { role?: string; name?: string }, actor: { id: number; role: string }) {
-    const role = dto?.role === undefined ? undefined : oneOf(dto.role, 'role', ['buyer', 'artist', 'curator', 'operator', 'admin']);
+  /** `current_role` is what the admin saw. Without it a role that a colleague has just changed would be lost. */
+  async updateUser(userId: number, dto: { role?: string; name?: string; current_role?: string }, actor: { id: number; role: string }) {
+    const role = dto?.role === undefined ? undefined : oneOf(dto.role, 'role', ROLES);
     const name = dto?.name === undefined ? undefined : text(dto.name, 'name', 255);
     if (role && actor.role !== 'admin') throw new ForbiddenException('Only an admin can change roles.');
     if (role && actor.id === userId) throw new UnprocessableEntityException('You cannot change your own role.');
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
       const user = await tx.user.findUnique({ where: { id: BigInt(userId) }, select: { id: true, role: true } });
       if (!user) throw new NotFoundException(`User ${userId} not found`);
+      if (role && dto.current_role !== undefined && dto.current_role !== user.role) throw new UnprocessableEntityException(`Somebody else has changed this role to '${user.role}' meanwhile.`);
       if (role && role !== user.role) await recordAudit(tx, actor.id, 'User', user.id, 'user.role_changed', { from: user.role, to: role });
       return tx.user.update({
         where: { id: user.id }, data: { role, name, updated_at: new Date() },
         select: { id: true, email: true, name: true, role: true, updated_at: true },
       });
-    });
+    }, { isolationLevel: 'ReadCommitted' });
   }
 
   // ── Transfer outbox ──────────────────────────────────────────────────────────
 
-  async listTransferOutbox(page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.transfer_outbox.findMany({
-        orderBy: [{ next_attempt_at: 'asc' }, { id: 'asc' }],
-        skip,
-        take: perPage,
-      }),
-      this.prisma.transfer_outbox.count(),
+  /** With the number and the sum of the transfers of each status, as in Laravel. */
+  async listTransferOutbox(query: Query = {}) {
+    const [page, groups] = await Promise.all([
+      paged(this.prisma.transfer_outbox, { where: filterOf(query, 'status', TRANSFER_STATUSES), orderBy: { id: 'desc' } }, query),
+      this.prisma.transfer_outbox.groupBy({ by: ['status'], _count: true, _sum: { amount_cents: true } }),
     ]);
-    return { data, meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
+    return { ...page, summary: Object.fromEntries(groups.map((g) => [g.status, { cnt: g._count, total_cents: g._sum.amount_cents ?? 0 }])) };
   }
 
   async getTransferOutboxItem(id: number) {

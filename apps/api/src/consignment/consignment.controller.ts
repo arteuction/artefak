@@ -22,8 +22,9 @@ export class ConsignmentController {
     @CurrentUser() user: AuthenticatedUser,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
+    @Query('status') status?: string,
   ) {
-    return this.consignmentService.listConsignments(user.id, user.role, page, perPage);
+    return this.consignmentService.listConsignments(user.id, user.role, page, perPage, status);
   }
 
   @Get(':consignment')

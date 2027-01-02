@@ -33,3 +33,4 @@ export function day(value: unknown, field: string): Date {
   const date = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00Z`) : null;
   return date && !isNaN(date.getTime()) && date.toISOString().startsWith(value as string) ? date : fail(`${field} must be a date (YYYY-MM-DD).`);
 }
+export const optionalDay = (value: unknown, field: string): Date | null => (missing(value) ? null : day(value, field));

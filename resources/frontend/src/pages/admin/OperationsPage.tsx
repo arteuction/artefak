@@ -1,10 +1,11 @@
 import { useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { LIVE as ANSWERED } from '@/components/admin/live';
+import { needsLook } from '@/components/admin/transfer';
 import { Button, Spinner } from '@/components/ui';
-import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
+import { price, time } from '@/lib/format';
 import { useDocTitle } from '@/lib/useDocTitle';
 
 type Alert = { alert_type: string; count: number; message: string };
@@ -13,14 +14,9 @@ type Transfer = Failed & { amount_cents: number; currency: string; stripe_accoun
 type Reversal = Failed & { amount_cents: number; currency: string; stripe_transfer_id: string };
 type DomainEvent = Failed & { event_type: string; aggregate_type: string; aggregate_id: number };
 
-const price = (cents: number, currency: string) => new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
-const time = (date: string) => new Date(date).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' });
-/** Without a connection the request fails and the page says so. Otherwise it would wait and keep showing the old answer. */
-const LIVE = { networkMode: 'always', refetchOnReconnect: true, refetchInterval: 60_000 } as const;
+const LIVE = { ...ANSWERED, refetchInterval: 60_000 };
 /** A new attempt is a new row, so that its button works again. */
 const rowKey = (row: Failed) => `${row.id} ${row.attempt} ${row.updated_at}`;
-/** An older attempt left no mark in Stripe, so the server cannot find out whether the money was sent. */
-const needsLook = (row: Transfer) => row.external_ref === null && row.stripe_transfer_id === null && row.attempt > 0;
 
 function RetryRow({ row, title, detail, path, question }: { row: Failed; title: string; detail: string; path: string; question?: string }) {
     const queryClient = useQueryClient();
@@ -28,7 +24,7 @@ function RetryRow({ row, title, detail, path, question }: { row: Failed; title: 
     const retry = useMutation({
         networkMode: 'always',
         mutationFn: () => api.post(path, question ? { no_transfer_at_stripe: checked } : {}),
-        onSettled: () => queryClient.invalidateQueries({ queryKey: ['operations'] }), // also after a failure, because only the answer may have been lost
+        onSettled: () => queryClient.invalidateQueries({ queryKey: ['admin', 'operations'] }), // also after a failure, because only the answer may have been lost
     });
     return (
         <li className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
@@ -57,7 +53,7 @@ function RetryRow({ row, title, detail, path, question }: { row: Failed; title: 
 /** Failed work of one kind. Nothing is shown when there is none. */
 function FailedList<T extends Failed>({ title, name, url, children }: { title: string; name: string; url: string; children: (row: T) => ReactNode }) {
     const { data, isError } = useQuery({
-        queryKey: ['operations', name],
+        queryKey: ['admin', 'operations', name],
         queryFn: async () => (await api.get<{ data: T[] }>(url)).data.data,
         ...LIVE,
     });
@@ -71,9 +67,10 @@ function FailedList<T extends Failed>({ title, name, url, children }: { title: s
     );
 }
 
-function Operations() {
+export default function OperationsPage() {
+    useDocTitle('Operations');
     const alerts = useQuery({
-        queryKey: ['operations', 'alerts'],
+        queryKey: ['admin', 'operations', 'alerts'],
         queryFn: async () => (await api.get<{ data: Alert[] }>('/ops/alerts')).data.data,
         ...LIVE,
     });
@@ -103,18 +100,6 @@ function Operations() {
             <FailedList<DomainEvent> title="Events that failed" name="failed-events" url="/domain-events?status=failed&per_page=50">
                 {(row) => <RetryRow key={rowKey(row)} row={row} title={`Event ${row.id}: ${row.event_type}`} detail={`About ${row.aggregate_type} ${row.aggregate_id}`} path={`/ops/domain-events/${row.id}/retry`} />}
             </FailedList>
-        </div>
-    );
-}
-
-export default function OperationsPage() {
-    useDocTitle('Operations');
-    const { user, loading } = useAuth();
-    if (loading) return null;
-    if (user?.role === 'admin') return <Operations />;
-    return (
-        <div className="py-16 text-center text-[var(--color-text-muted)]">
-            {user ? <p>Only administrators can open this page.</p> : <Link to="/login" className="underline">Sign in</Link>}
         </div>
     );
 }

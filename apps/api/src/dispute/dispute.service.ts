@@ -1,9 +1,11 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { disputes, Prisma } from '@prisma/client';
 import { isStaffRole } from '../art-lot/lot-rules';
+import { filterOf } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 
+const DISPUTE_STATUSES = ['open', 'under_review', 'resolved', 'dismissed'] as const;
 const TYPES = ['condition_mismatch', 'damage_after_delivery', 'unauthorized_sale', 'title_dispute', 'payment_dispute', 'other'];
 const EVIDENCE_TYPES = ['document', 'photo', 'message_log', 'condition_report', 'other'];
 const SUBJECTS = ['art_lot_id', 'auction_item_id', 'sell_now_offer_id', 'ownership_transfer_id'] as const;
@@ -25,12 +27,13 @@ const isClosed = (dispute: disputes) => dispute.status === 'resolved' || dispute
 export class DisputeService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listDisputes(userId: number, role: string, page = 1, perPage = 20) {
+  async listDisputes(userId: number, role: string, page = 1, perPage = 20, filter: { status?: string; type?: string } = {}) {
     const skip = (page - 1) * perPage;
     // Admin/operator sees all; regular user sees disputes they opened
-    const where = role === 'admin' || role === 'operator'
-      ? {}
-      : { opened_by: BigInt(userId) };
+    const where = {
+      ...filterOf(filter, 'status', DISPUTE_STATUSES), ...filterOf(filter, 'type', TYPES),
+      ...(isStaffRole(role) ? {} : { opened_by: BigInt(userId) }),
+    };
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.disputes.findMany({

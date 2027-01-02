@@ -1,3 +1,5 @@
+import { oneOf } from './input';
+
 export interface PageQuery { page?: number | string; per_page?: number | string }
 
 interface Delegate { findMany(args: any): Promise<any[]>; count(args: any): Promise<number> }
@@ -12,6 +14,18 @@ export async function paged<T = any>(table: Delegate, args: Record<string, unkno
   ]);
   return { data: data as T[], meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
 }
+
+/** One filter of a query string, checked against the values that the column can have. */
+export function filterOf<F extends string, T extends string>(query: Record<string, unknown>, field: F, allowed: readonly T[]): { [K in F]?: T } {
+  const value = query[field];
+  return (value === undefined || value === '' ? {} : { [field]: oneOf(value, field, allowed) }) as { [K in F]?: T };
+}
+
+/** What somebody typed into the search field `q`, or null. */
+export const searchText = ({ q }: Record<string, unknown>): string | null => (typeof q === 'string' && q.trim() !== '' ? q.trim().slice(0, 100) : null);
+
+/** A condition for text that contains exactly this. Prisma would leave `%` and `_` as wildcards. */
+export const containing = (part: string) => ({ contains: part.replace(/[\\%_]/g, '\\$&') });
 
 /** Keeps the non-empty filters of a query string. */
 export function filters(query: Record<string, unknown>, ...fields: string[]): Record<string, string> {

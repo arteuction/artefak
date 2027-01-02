@@ -1,7 +1,9 @@
 import { Routes, Route } from 'react-router-dom';
-import { Suspense } from 'react';
+import { lazy, Suspense } from 'react';
 import { AuthProvider } from './context/AuthContext';
 import Layout from './components/Layout';
+import LoadBoundary from './components/LoadBoundary';
+import { Spinner } from './components/ui';
 import ArtworkListPage from './pages/ArtworkListPage';
 import ArtworkDetailPage from './pages/ArtworkDetailPage';
 import AuctionListPage from './pages/AuctionListPage';
@@ -25,9 +27,10 @@ import VenueListPage from './pages/metro/VenueListPage';
 import VenueDetailPage from './pages/metro/VenueDetailPage';
 import QrScanPage from './pages/metro/QrScanPage';
 import OfferManagePage from './pages/gallery/OfferManagePage';
-import OperationsPage from './pages/admin/OperationsPage';
-import { lazy } from 'react';
 import NotFoundPage from './pages/NotFoundPage';
+
+/** Only administrators need these pages, so nobody else downloads them. */
+const AdminArea = lazy(() => import('./pages/admin/AdminArea'));
 
 const DesignLabPage = import.meta.env.DEV
     ? lazy(() => import('./pages/DesignLabPage'))
@@ -62,7 +65,7 @@ export default function App() {
                     <Route path="metro/scan" element={<QrScanPage />} />
                     <Route path="gallery/consignments" element={<ConsignmentListPage />} />
                     <Route path="gallery/offers" element={<OfferManagePage />} />
-                    <Route path="admin/operations" element={<OperationsPage />} />
+                    <Route path="admin/*" element={<LoadBoundary><Suspense fallback={<Spinner />}><AdminArea /></Suspense></LoadBoundary>} />
                     {import.meta.env.DEV && DesignLabPage && (
                         <Route path="design-lab" element={
                             <Suspense fallback={null}>

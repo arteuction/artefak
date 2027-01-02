@@ -190,7 +190,8 @@ final class ArtworkController extends Controller
         $user = $request->user();
         if (! $user || ! Gate::check('admin-area')) {
             $query->where('verification_status', 'verified')
-                  ->where('visibility', 'public');
+                  ->where('visibility', 'public')
+                  ->select(['id', 'artwork_id', 'type', 'issuer', 'issued_at', 'verification_status', 'visibility', 'created_at']);
         }
 
         return response()->json(['data' => $query->orderByDesc('issued_at')->get()]);

@@ -6,7 +6,7 @@ _Written 2026-11-03, brought up to date 2026-12-30._ What NestJS can do today: `
 
 ## Executive Summary
 
-ARTeuCtion runs on a Laravel 13 monolith that owns all production work. NestJS now has every route, job and e-mail of Laravel, but it has never served a visitor or talked to the real Stripe. What stands between the two is mostly not code: merging, a staging server, a rehearsal with Stripe in test mode, a decision about the admin panel, and the waiting periods below. The move goes domain by domain. Laravel stays the only writer of a domain until NestJS has met its criteria on staging.
+ARTeuCtion runs on a Laravel 13 monolith that owns all production work. NestJS now has every route, job and e-mail of Laravel, but it has never served a visitor or talked to the real Stripe. What stands between the two is mostly not code: merging, a staging server, a rehearsal with Stripe in test mode, and the waiting periods below. The move goes domain by domain. Laravel stays the only writer of a domain until NestJS has met its criteria on staging.
 
 ---
 
@@ -20,7 +20,7 @@ ARTeuCtion runs on a Laravel 13 monolith that owns all production work. NestJS n
 - [x] 554 tests passing (exit 0)
 - [x] Prisma migration baseline on a test database; against the production schema **outstanding**
 - [ ] 50-concurrent-bid load test (P95 < 200ms, P99 < 500ms). Exactly one bid wins; P95 was about 1.2 s on a Windows computer. **Not measured on a server**
-- [ ] Admin panel decision documented (Filament replacement or keep Laravel for admin)
+- [ ] Admin panel decision documented. A replacement exists; whether it replaces Filament is still to be decided
 
 ### Stage 2 — Functional Migration
 **Entry criteria:** Stage 1 exit criteria all green.  
@@ -43,7 +43,7 @@ ARTeuCtion runs on a Laravel 13 monolith that owns all production work. NestJS n
 - [ ] Each domain has passed production acceptance tests listed in PRODUCTION_CUTOVER_PLAN.md
 - [ ] Stripe webhook transitioned to NestJS with shadow comparison complete (zero discrepancies)
 - [ ] Queue workers and scheduled tasks running in NestJS for 7 days without failure
-- [ ] Admin panel available (Filament migrated or replaced)
+- [ ] Admin panel available: built, not yet used on staging
 - [ ] All Laravel routes returning 4xx/5xx have been triaged
 - [ ] Zero dual-write states active
 
@@ -87,7 +87,7 @@ NestJS has all of them (`route-inventory.spec.ts`), and they do real work (Secti
 | Queue Workers | Laravel Horizon / artisan queue:listen | DB outbox + lease claims + cron (no BullMQ) | IMPLEMENTED |
 | Scheduled Tasks | routes/console.php | `@nestjs/schedule` crons in `apps/api/src/scheduler` | IMPLEMENTED, parallel run pending |
 | Email/Notifications | Postmark/Resend via Laravel Mail | `EmailService` and `EventMailsService` (nodemailer) | IMPLEMENTED, real mail provider not tried |
-| Admin Panel | Filament 4.0 (8 resources) | One page (`/admin/operations`); routes only for the rest | MISSING |
+| Admin Panel | Filament 4.0 (8 resources) | Pages under `/admin` in `resources/frontend`, lists in `PanelService` | IMPLEMENTED, not used by anybody yet |
 | Activity Log | spatie/laravel-activitylog | `common/activity-log.ts`, same table and format | IMPLEMENTED |
 | PDF Generation | barryvdh/laravel-dompdf | `settlement-statement.ts` (PDFKit) | IMPLEMENTED |
 | Health Monitoring | spatie/laravel-health + laravel/pulse | Health endpoint and operational alerts | PARTIAL |
@@ -117,24 +117,28 @@ NestJS has all of them (`route-inventory.spec.ts`), and they do real work (Secti
 
 ### Admin Panel (Filament 4.0)
 
-| Resource | Purpose | NestJS/Replacement |
-|----------|---------|-------------------|
-| ArtworkResource | View/manage artworks + evidence | Routes only |
-| UserResource | View/manage users + roles | Routes only |
-| ConsignmentResource | View/manage consignments | Routes only |
-| AuctionResource | View/manage auctions | Routes only |
-| DisputeResource | View/manage disputes | Routes only |
-| ReconciliationMismatchResource | View/resolve mismatches | Routes only |
-| TransferOutboxResource | View transfer outbox | Failed transfers on `/admin/operations`; routes only for the rest |
-| ArtworkEvidenceResource | Review evidence of artworks | Routes only |
+Only admins can open Filament, and only admins can open the new pages. Search, filters and page are in the address.
 
-No Filament replacement has been built or decided. This is a blocking dependency for retirement.
+| Resource | New page | What can be done there |
+|----------|----------|------------------------|
+| ArtworkResource | `/admin/artworks` | Look only, as in Filament |
+| UserResource | `/admin/users` | Change a role (Filament only shows it). Written to the audit log |
+| ConsignmentResource | `/admin/consignments` | Approve a draft |
+| AuctionResource | `/admin/auctions` | Look only, as in Filament |
+| DisputeResource | `/admin/disputes` | Take over, resolve or dismiss with a text |
+| ReconciliationMismatchResource | `/admin/mismatches` | Investigate, resolve with a reason, suppress |
+| TransferOutboxResource | `/admin/transfers` | Try a failed transfer again |
+| ArtworkEvidenceResource | `/admin/evidence` | Verify or reject once. Verified evidence can be shown to everybody and hidden again. Written to the audit log |
+
+Filament has the address `/admin` too. If both should be open on one domain for a while, one of them must move (`->path('admin')` in `AdminPanelProvider`).
+
+Verified evidence stays hidden until it is also public, and nothing else makes it public. That is why the new page has a button for it.
 
 ---
 
 ## What is still missing (2026-12-30)
 
-1. **Admin panel.** Eight Filament resources have no replacement, and nobody has decided what replaces them. The routes exist.
+1. **Admin panel: the decision.** Every Filament resource has a page now. Somebody has to work with them on staging and then decide whether Filament goes. There are no pages for creating an auction and for the money (settlements, ledger, refunds), in Laravel neither.
 2. **Staging server.** Every step of Stage 3 needs it.
 3. **Stripe in test mode**, a real bucket and a real mail server. All three are faked in the tests.
 4. **When the money of a winning bid is taken** (decision L4): automatically at the close, or by an admin.
@@ -149,7 +153,7 @@ No Filament replacement has been built or decided. This is a blocking dependency
 | 1 | Dual-write data corruption during cutover | Medium | Critical | Single-writer rule enforced: each domain has exactly one authoritative writer at any time. No NestJS domain goes live until Laravel for that domain is behind a proxy redirect, not running in parallel write mode. |
 | 2 | Settlement calculation divergence | Medium | Critical | Port Laravel's SettlementCalculator to NestJS with identical test vectors. Run comparison in shadow mode (log both results, diff) for 30 days before cutover. |
 | 3 | Stripe webhook missed during transition | High | High | Keep Laravel webhook endpoint active until NestJS has processed ≥30 days of production events without discrepancy. Do not switch Stripe dashboard endpoint until shadow comparison is complete. |
-| 4 | Admin panel gap blocks operations | High | High | Decide on replacement before Stage 2 starts: (a) keep Laravel for admin indefinitely as internal tool, (b) build React admin in frontend, (c) port Filament resources to a NestJS-backed admin. This is a hard dependency — do not retire Laravel until resolved. |
+| 4 | Admin panel gap blocks operations | High | High | The pages exist in `resources/frontend` (`/admin`). Keep Filament until the people who use it have worked with them on staging. |
 | 5 | Queue job failure silently corrupts financial state | Low | Critical | Implement dead-letter queues, idempotency keys (already present in Laravel), and ops alert commands before any financial job is migrated. |
 
 ---
