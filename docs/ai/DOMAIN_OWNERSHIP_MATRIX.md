@@ -28,7 +28,7 @@ _Brought up to date 2026-12-30. Update after each cutover._
 | **Artwork (IIIF / Linked Art / EDM)** | Laravel (primary) | NestJS | IN PROGRESS | Validators of IIIF and Europeana | The IIIF image service answers 501, because there is no image server |
 | **ArtLot** | Laravel (primary) | NestJS | IN PROGRESS | Stripe in test mode | Purchase at a fixed price included |
 | **Auction (read)** | Laravel (primary) | NestJS | IN PROGRESS | Parallel read comparison for 7 days | Complete |
-| **Auction (admin: create/publish/open/close)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Routes work; there are no pages |
+| **Auction (admin: create/publish/open/close)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Routes and pages work |
 | **Bidding (place bid, max-bid, re-authorize)** | Laravel (primary) | NestJS | IN PROGRESS | Load test (50 concurrent, P95<200ms); BidConcurrencyService SELECT FOR UPDATE | Bids, automatic bids and renewed payments work on MariaDB. Not tried with real Stripe |
 | **Sell Now (offers, counter, accept, reject)** | Laravel (primary) | NestJS | IN PROGRESS | Stripe in test mode | Checkout included |
 | **Fulfillment (ship, confirm-delivery, close)** | Laravel (primary) | NestJS | IN PROGRESS | Decision L5: who may do it | Shipping, delivery and closing work. A page for winners exists |

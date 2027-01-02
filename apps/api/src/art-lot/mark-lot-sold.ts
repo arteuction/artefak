@@ -3,7 +3,7 @@ import { logged } from '../common/activity-log';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 
 /** Lot statuses that still allow a sale. */
-const FOR_SALE = ['active', 'scheduled', 'catalogued'];
+export const FOR_SALE = ['active', 'scheduled', 'catalogued'] as const;
 
 /**
  * Port of Laravel CloseArtLot with outcome "sold". The caller holds the locks.
@@ -15,7 +15,7 @@ export async function markLotSold(
 ): Promise<boolean> {
   const lot = await tx.art_lots.findUniqueOrThrow({ where: { id: lotId }, select: { id: true, status: true, artwork_id: true } });
   if (lot.status === 'sold') return false;
-  if (!FOR_SALE.includes(lot.status)) throw new Error(`ArtLot ${lot.id} cannot be sold from status '${lot.status}'`);
+  if (!(FOR_SALE as readonly string[]).includes(lot.status)) throw new Error(`ArtLot ${lot.id} cannot be sold from status '${lot.status}'`);
 
   await logged(tx, 'art_lots', lot.id, () => tx.art_lots.update({ where: { id: lot.id }, data: { status: 'sold', closed_at: now, updated_at: now } }));
   await appendDomainEvent(tx, {
@@ -26,7 +26,7 @@ export async function markLotSold(
 
   // The artwork is sold only when none of its other lots is still for sale.
   const others = await tx.art_lots.count({
-    where: { artwork_id: lot.artwork_id, id: { not: lot.id }, status: { in: FOR_SALE as any[] } },
+    where: { artwork_id: lot.artwork_id, id: { not: lot.id }, status: { in: [...FOR_SALE] } },
   });
   if (others === 0) await logged(tx, 'artworks', lot.artwork_id, () => tx.artworks.update({ where: { id: lot.artwork_id }, data: { status: 'sold', updated_at: now } }));
   return true;

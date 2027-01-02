@@ -50,14 +50,14 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Staging server | 5–8 | Hosting decision |
 | Rehearsal with Stripe in test mode, and what it finds | 5–10 | Staging server |
 | Real bucket and mail server | 2–4 | Accounts there |
-| Admin panel: pages for auctions and money, and what the first users miss | 3–6 | Staging server |
+| Admin panel: pages for money, and what the first users miss | 2–5 | Staging server |
 | Taking the money of winning bids | 2–4 | Decision L4 |
 | Comparing answers of Laravel and NestJS | 5–8 | Staging server |
 | Load test on server hardware, and what it finds | 2–5 | Staging server |
 | Stripe in shadow mode | 5–10 | Production events |
 | Moving the domains one by one, with the new website | 15–25 | Everything above |
 | Monitoring | 3–5 | Staging server |
-| **Together** | **50–90** | |
+| **Together** | **49–89** | |
 
 ### Calendar floor (independent of headcount)
 
@@ -338,6 +338,22 @@ Every Filament resource has a page under `/admin` in `resources/frontend`. The t
 - Filters that NestJS ignored now work: role and e-mail of users, status of transfers, consignments and disputes, type of disputes.
 - `POST /artworks/{artwork}/evidence` lost the date and the document of the evidence. It keeps them now, and refuses an unknown type with 422.
 - A search for `%` or `_` looks for that sign. It used to match everything.
+
+### Running an auction
+
+`AuctionAdminService`, tested on MariaDB in `admin/auction-admin-db.spec.ts`. The old routes keep their addresses. What is different:
+
+- The answers are `{ data }`, as in Laravel. Removing a lot answers 204.
+- An auction can change only as a draft or when it is announced. After the start nothing changes any more, not even its rules.
+- The slug comes from the title. A sent slug is ignored.
+- A lot joins an auction only when it can be sold there: status `catalogued`, `scheduled` or `active`, sale mode `auction` or `hybrid`, the same currency, and in no other waiting or open auction. Without `lot_number` it gets the next number.
+- A bid below the reserve price stays with the seller to decide. Such a lot joins another auction only with `decline_bid: true`, which declines that bid. The same happens when the lot is sold at a fixed price or with an accepted offer. The reserved money of that bidder is then free (`auction/undecided-bids.ts`).
+- An auction starts only when every lot can still be sold and its end is still to come.
+- New: `GET /admin/auctions/{id}`, `GET /admin/auctions/{id}/available-lots`, `GET /admin/lots`.
+
+Without a ruleset, or with one where `reserve_enabled` is off, reserve prices do not count. The page of the auction says it before the start.
+
+Stored but without effect in NestJS: `anti_sniping_seconds`, `extension_seconds`, `counter_offer_enabled`, `seller_approval_required`. The page with the rules leaves them out.
 
 ### Scheduled work
 

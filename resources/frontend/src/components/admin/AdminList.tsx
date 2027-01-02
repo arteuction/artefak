@@ -12,6 +12,8 @@ export interface Column<T> { head: string; cell: (row: T) => ReactNode }
 
 interface Props<T> {
     title: string;
+    /** Next to the title, for example a link to a page that adds something. */
+    beside?: ReactNode;
     url: string;
     columns: Column<T>[];
     /** What `q` searches in, for example "Title or artist". Without it there is no search field. */
@@ -27,7 +29,7 @@ interface Props<T> {
 const FIELD = 'rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-1.5 text-sm';
 
 /** A list with search, filters and pages. They are in the address, so that Back, a reload and a link keep them. */
-export default function AdminList<T extends { id: number }>({ title, url, columns, search, filters = [], details, actions }: Props<T>) {
+export default function AdminList<T extends { id: number }>({ title, beside, url, columns, search, filters = [], details, actions }: Props<T>) {
     useDocTitle(title);
     const [address, setAddress] = useSearchParams();
     const [open, setOpen] = useState<number | null>(null);
@@ -60,7 +62,7 @@ export default function AdminList<T extends { id: number }>({ title, url, column
 
     return (
         <div>
-            <h1 className="mb-4 text-3xl font-semibold">{title}</h1>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h1 className="text-3xl font-semibold">{title}</h1>{beside}</div>
 
             {(search || filters.length > 0) && (
                 <div className="mb-4 flex flex-wrap items-end gap-3">

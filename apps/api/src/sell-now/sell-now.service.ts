@@ -5,6 +5,7 @@ import type { Prisma, sell_now_offers } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { appUrl } from '../common/public-urls';
 import { markLotSold } from '../art-lot/mark-lot-sold';
+import { declineUndecided, releaseOutbid } from '../auction/undecided-bids';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 import { assertNotRefunded } from '../settlement/assert-not-refunded';
 import { PrismaService } from '../prisma.service';
@@ -56,7 +57,8 @@ export class SellNowService {
 
   /** Buys the lot at its fixed price. The buyer pays through the checkout session of the returned offer. */
   async purchaseAtFixedPrice(artLotId: number, buyerId: number) {
-    return this.withLockedLot(BigInt(artLotId), async (tx, lot, now) => {
+    const freed: bigint[] = [];
+    const bought = await this.withLockedLot(BigInt(artLotId), async (tx, lot, now) => {
       if (lot.status !== 'active') throw new UnprocessableEntityException(`The lot is not available (status: ${lot.status}).`);
       if (lot.buy_now_price_cents === null) throw new UnprocessableEntityException('The lot has no fixed price.');
       if (lot.buy_now_expires_at !== null && lot.buy_now_expires_at < now)
@@ -69,9 +71,11 @@ export class SellNowService {
           currency: lot.currency, status: 'accepted', created_at: now, updated_at: now,
         },
       });
-      await this.sellLot(tx, lot, offer, lot.buy_now_price_cents, `art_lot.sold.purchase_now:${lot.id}:${offer.id}`, now);
+      freed.push(...await this.sellLot(tx, lot, offer, lot.buy_now_price_cents, `art_lot.sold.purchase_now:${lot.id}:${offer.id}`, now));
       return offer;
     });
+    await releaseOutbid(this.prisma, this.stripe, freed);
+    return bought;
   }
 
   async listUserOffers(userId: number, page = 1, perPage = 20) {
@@ -131,7 +135,8 @@ export class SellNowService {
    * accept either, so a buyer can accept their own offer.
    */
   async acceptOffer(offerId: number, user: AuthenticatedUser) {
-    return this.withLockedOffer(offerId, async (tx, lot, offer, now) => {
+    const freed: bigint[] = [];
+    const sold = await this.withLockedOffer(offerId, async (tx, lot, offer, now) => {
       this.assertParty(user, [offer.buyer_id, lot.consignor_id], 'Only the buyer or the seller may accept an offer.');
       if (offer.status === 'accepted') return offer;
       if (offer.status !== 'submitted' && offer.status !== 'countered')
@@ -148,9 +153,11 @@ export class SellNowService {
       await this.lotEvent(tx, offer, 'offer.accepted', {
         buyer_id: Number(offer.buyer_id), agreed_price_cents: Number(price), currency: offer.currency,
       });
-      await this.sellLot(tx, lot, offer, price, `art_lot.sold.offer:${lot.id}:${offer.id}`, now);
+      freed.push(...await this.sellLot(tx, lot, offer, price, `art_lot.sold.offer:${lot.id}:${offer.id}`, now));
       return accepted;
     });
+    await releaseOutbid(this.prisma, this.stripe, freed);
+    return sold;
   }
 
   async rejectOffer(offerId: number, user: AuthenticatedUser) {
@@ -261,15 +268,20 @@ export class SellNowService {
     if (!isStaff(user) && !parties.some((id) => id !== null && Number(id) === user.id)) throw new ForbiddenException(message);
   }
 
-  /** Marks the lot sold. A live auction of the same lot ends without a sale, unless somebody has already bid. */
+  /**
+   * Marks the lot sold. A live auction of the same lot ends without a sale, unless somebody has already bid.
+   * A bid that still waited for the seller loses. Returns the auction items whose reserved money is free.
+   */
   private async sellLot(
     tx: Prisma.TransactionClient, lot: LockedLot, offer: sell_now_offers, price: bigint, idempotencyKey: string, now: Date,
-  ): Promise<void> {
+  ): Promise<bigint[]> {
     const open = { art_lot_id: lot.id, status: { in: ['pending' as const, 'open' as const] } };
     if (await tx.bid.count({ where: { auction_item: open, status: 'accepted' } }))
       throw new UnprocessableEntityException('The lot already has bids in an auction.');
     await tx.auctionItem.updateMany({ where: open, data: { status: 'canceled', updated_at: now } });
+    const freed = await declineUndecided(tx, lot.id, null, now);
     await markLotSold(tx, lot.id, { priceCents: price, buyerId: offer.buyer_id, idempotencyKey }, now);
+    return freed;
   }
 
   private lotEvent(

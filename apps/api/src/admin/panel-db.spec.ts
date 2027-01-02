@@ -35,7 +35,7 @@ describeWithDb('Admin pages on MariaDB', () => {
     const [{ name }] = await db.$queryRaw<[{ name: string }]>`SELECT DATABASE() AS name`;
     if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
     await cleanup();
-    panel = new PanelService(db); admin = new AdminService(db, {} as any);
+    panel = new PanelService(db); admin = new AdminService(db);
     const now = new Date('2026-12-01T10:00:00Z'); const later = new Date('2026-12-02T10:00:00Z');
     const user = async (key: string, role: any) =>
       (await db.user.create({ data: { name: `${P} ${key}`, email: `${P}-${key}@test.invalid`, password: 'x', role, created_at: now } })).id;
@@ -54,6 +54,8 @@ describeWithDb('Admin pages on MariaDB', () => {
         `DELETE FROM admin_audit_log WHERE actor_id IN ${users}`,
         `DELETE FROM disputes WHERE opened_by IN ${users}`,
         `DELETE FROM consignments WHERE owner_id IN ${users}`,
+        `DELETE FROM auction_items WHERE auction_id IN (SELECT id FROM auctions WHERE slug LIKE '${P}-%')`,
+        `DELETE FROM art_lots WHERE consignor_id IN ${users}`,
         `DELETE FROM artwork_evidence WHERE artwork_id IN (SELECT id FROM artworks WHERE slug LIKE '${P}-%')`,
         `DELETE FROM artworks WHERE slug LIKE '${P}-%'`,
         `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
@@ -126,6 +128,19 @@ describeWithDb('Admin pages on MariaDB', () => {
     const auction = await db.auction.create({ data: { title: `${P} Winter`, slug: `${P}-winter`, starts_at: new Date(), ends_at: new Date(), status: 'draft' } });
     expect((await panel.auctions({ q: `${P} winter`, status: 'draft' })).data).toEqual([expect.objectContaining({ id: auction.id, status: 'draft', lots: 0 })]);
     expect((await panel.auctions({ q: `${P} winter`, status: 'live' })).data).toEqual([]);
+  });
+
+  it('lists lots of every status with the auction that they wait or run in', async () => {
+    const lot = await db.art_lots.create({ data: { artwork_id: sea, consignor_id: ana, status: 'submitted', sale_mode: 'hybrid', reserve_price_cents: 5000n } });
+    const [old, next] = await Promise.all(['Old', 'Next'].map((title) => db.auction.create({ data: { title: `${P} ${title}`, slug: `${P}-${title}`, starts_at: new Date(), ends_at: new Date() } })));
+    await db.auctionItem.createMany({ data: [{ auction_id: old.id, art_lot_id: lot.id, lot_number: 1, status: 'passed' }, { auction_id: next.id, art_lot_id: lot.id, lot_number: 1, status: 'pending' }] });
+    const [row] = (await panel.lots({ q: `${P} ana`, status: 'submitted', sale_mode: 'hybrid' })).data;
+    expect(row).toMatchObject({
+      id: lot.id, status: 'submitted', reserve_price_cents: 5000n, gallery: null, seller: { id: ana, name: `${P} Ana` },
+      artwork: { id: sea, title: `${P} Sea`, artist: { id: ana } }, auction: { id: next.id, title: `${P} Next` },
+    });
+    expect((await panel.lots({ q: `${P} sea`, status: 'active' })).data).toEqual([]);
+    await expect(panel.lots({ status: 'gone' })).rejects.toThrow('status must be one of');
   });
 
   it('lists consignments with the people, and everybody else sees only their own', async () => {

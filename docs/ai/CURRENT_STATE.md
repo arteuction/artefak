@@ -41,7 +41,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Import of artworks from CSV | `node dist/commands/import-artworks.js` |
 | Answers 501 | The IIIF image service, and confirming a sell-now payment by hand |
 | Admin panel | Pages under `/admin` on the website for all eight Filament resources, and one for alerts and failed work. Admins only. Nobody has worked with them yet |
-| Missing | Pages for creating and running an auction, and for settlements, ledger, refunds, payouts and the audit log. Their routes work. Laravel has no such pages either |
+| Missing | Pages for settlements, ledger, refunds, payouts and the audit log. Their routes work. Laravel has no such pages either |
 
 The website for NestJS is `resources/frontend`. It is not deployed. The live website is `resources/js/marketplace`, served by Laravel.
 

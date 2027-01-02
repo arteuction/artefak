@@ -6,6 +6,7 @@
  */
 import { jest } from '@jest/globals';
 import { AdminService } from '../admin/admin.service';
+import { AuctionAdminService } from '../admin/auction-admin.service';
 import { OpsService } from '../admin/ops.service';
 import { AuctionModule } from '../auction/auction.module';
 import { BidConcurrencyService } from '../auction/bid-concurrency.service';
@@ -54,7 +55,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     bids      = new BidConcurrencyService(db, gateway as any);
     closer    = new CloseAuctionItemService(db, stripe as any, gateway as any);
     scheduler = new SchedulerService(db, stripe as any, closer, { alert: fn() } as any);
-    admin     = new AdminService(db, closer);
+    admin     = new AdminService(db);
     refunds   = new RefundService(db);
     reserves  = new ReserveService(db, closer);
 
@@ -265,10 +266,11 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     await db.auction.update({ where: { id: auction.id }, data: { status: 'draft' } });
     await db.auctionItem.update({ where: { id: item.id }, data: { status: 'pending' } });
     const id = Number(auction.id);
-    await admin.publishAuction(id);
-    await admin.openAuction(id);
+    const auctions = new AuctionAdminService(db, closer, stripe as any);
+    await auctions.publish(id);
+    await auctions.open(id);
     await bid(item.id, bob, 1500);
-    expect(await admin.closeAuction(id)).toMatchObject({ status: 'closed' });
+    expect((await auctions.close(id)).data).toMatchObject({ status: 'closed' });
     expect(await itemRow(item.id)).toMatchObject({ status: 'sold', winner_user_id: bob });
   });
 

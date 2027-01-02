@@ -1,9 +1,11 @@
 import { Link, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '@/context/AuthContext';
 import NotFoundPage from '@/pages/NotFoundPage';
-import { ArtworksPage, AuctionsPage, ConsignmentsPage, DisputesPage, EvidencePage } from './ArtPages';
+import { ArtworksPage, AuctionsPage, ConsignmentsPage, DisputesPage, EvidencePage, LotsPage } from './ArtPages';
+import { AuctionPage, NewAuctionPage } from './AuctionPages';
 import { MismatchesPage, TransfersPage } from './MoneyPages';
 import OperationsPage from './OperationsPage';
+import RulesPage from './RulesPage';
 import UsersPage from './UsersPage';
 
 const PAGES = [
@@ -11,7 +13,9 @@ const PAGES = [
     ['users', 'Users', UsersPage],
     ['artworks', 'Artworks', ArtworksPage],
     ['evidence', 'Evidence', EvidencePage],
+    ['lots', 'Lots', LotsPage],
     ['auctions', 'Auctions', AuctionsPage],
+    ['rules', 'Auction rules', RulesPage],
     ['consignments', 'Consignments', ConsignmentsPage],
     ['disputes', 'Disputes', DisputesPage],
     ['mismatches', 'Mismatches', MismatchesPage],
@@ -40,6 +44,8 @@ export default function AdminArea() {
             <Routes>
                 <Route index element={<Navigate to="/admin/operations" replace />} />
                 {PAGES.map(([path, , Page]) => <Route key={path} path={path} element={<Page />} />)}
+                <Route path="auctions/new" element={<NewAuctionPage />} />
+                <Route path="auctions/:id" element={<AuctionPage />} />
                 <Route path="*" element={<NotFoundPage />} />
             </Routes>
         </>

@@ -11,6 +11,8 @@ const newest = [{ created_at: 'desc' }, { id: 'desc' }];
 const person = { select: { id: true, name: true } } as const;
 
 const ARTWORK_STATUSES = ['draft', 'listed', 'in_auction', 'sold', 'archived'] as const;
+const LOT_STATUSES = ['draft', 'submitted', 'verification', 'approved', 'catalogued', 'scheduled', 'active', 'sold', 'unsold', 'archived'] as const;
+const SALE_MODES = ['auction', 'sell_now', 'gallery', 'private', 'hybrid'] as const;
 const AUCTION_STATUSES = ['draft', 'published', 'live', 'closed', 'canceled'] as const;
 const CONSIGNMENT_STATUSES = ['draft', 'active', 'expired', 'terminated', 'completed'] as const;
 const DISPUTE_STATUSES = ['open', 'under_review', 'resolved', 'dismissed'] as const;
@@ -77,6 +79,25 @@ export class PanelService {
       await recordAudit(tx, actorId, 'ArtworkEvidence', evidence.id, `artwork_evidence.${action}`, { artwork_id: Number(evidence.artwork_id), type: evidence.type, visibility: evidence.visibility });
       return { data: evidence };
     });
+  }
+
+  /** Everything that is or was for sale. `auction` is the one that a lot waits or runs in. */
+  async lots(query: Query) {
+    const q = searchText(query);
+    const where: Prisma.art_lotsWhereInput = {
+      ...filterOf(query, 'status', LOT_STATUSES), ...filterOf(query, 'sale_mode', SALE_MODES),
+      ...(q && { OR: [{ artworks: { title: containing(q) } }, { artworks: { users: { name: containing(q) } } }, { galleries: { name: containing(q) } }] }),
+    };
+    const page = await paged(this.prisma.art_lots, {
+      where, orderBy: newest,
+      include: {
+        artworks: { select: { id: true, title: true, slug: true, users: person } }, galleries: person, users: person,
+        auction_items: { where: { status: { in: ['pending', 'open'] } }, take: 1, select: { auction: { select: { id: true, title: true } } } },
+      },
+    }, query);
+    return { ...page, data: page.data.map(({ artworks: { users: artist, ...artwork }, galleries: gallery, users: seller, auction_items: [item], ...lot }) => ({
+      ...lot, artwork: { ...artwork, artist }, gallery, seller, auction: item?.auction ?? null,
+    })) };
   }
 
   async auctions(query: Query) {
