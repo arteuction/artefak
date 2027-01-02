@@ -40,7 +40,7 @@ PRs #1–#17 are itemised in Git history (phase 158 deploy infra, optimization f
 | Realtime | Socket.io `BidGateway` present |
 | Email | `nodemailer` service with 5 templates |
 | Still stubs | Most of `admin.controller.ts` (reconciliation, split profiles, rulesets, books, connected payouts, ArtMetro), `artmetro-legacy`, `misc.controller` (api-clients, partners), book-files upload-intent, GDPR erasure (records intent only) |
-| Not present at all | PDF generation, activity log, Filament/admin UI replacement, Slack alerts |
+| Not present at all | Filament/admin UI replacement, Slack alerts |
 
 ## Key unverified items
 

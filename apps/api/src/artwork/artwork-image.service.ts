@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
+import { logged } from '../common/activity-log';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
@@ -61,10 +62,10 @@ export class ArtworkImageService {
       const original = `artworks/${id}/images/${upload}.${extension}`;
       await this.s3.write(original, file, type);
       const copies = await this.storeCopies(original, picture.copies);
-      await this.prisma.artworks.update({
+      await logged(this.prisma, 'artworks', id, (tx) => tx.artworks.update({
         where: { id },
         data: { primary_image_key: original, primary_image_status: 'confirmed', image_derivatives: JSON.stringify(copies), updated_at: new Date() },
-      });
+      }));
       await this.s3.remove(key).catch(() => undefined); // the storage deletes what stays in quarantine/
       return confirmed(copies);
     });
@@ -80,7 +81,7 @@ export class ArtworkImageService {
       const picture = await readPicture(file).catch((error: Error) => { throw refusal(error); });
       const copies = await this.storeCopies(original, picture.copies);
       // Not if the artist changed the image meanwhile.
-      await this.prisma.artworks.updateMany({ where: { id, primary_image_key: original }, data: { image_derivatives: JSON.stringify(copies), updated_at: new Date() } });
+      await logged(this.prisma, 'artworks', id, (tx) => tx.artworks.updateMany({ where: { id, primary_image_key: original }, data: { image_derivatives: JSON.stringify(copies), updated_at: new Date() } }));
       return { image_derivatives: copies };
     });
   }

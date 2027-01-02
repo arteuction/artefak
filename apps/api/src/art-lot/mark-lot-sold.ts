@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { logged } from '../common/activity-log';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 
 /** Lot statuses that still allow a sale. */
@@ -16,7 +17,7 @@ export async function markLotSold(
   if (lot.status === 'sold') return false;
   if (!FOR_SALE.includes(lot.status)) throw new Error(`ArtLot ${lot.id} cannot be sold from status '${lot.status}'`);
 
-  await tx.art_lots.update({ where: { id: lot.id }, data: { status: 'sold', closed_at: now, updated_at: now } });
+  await logged(tx, 'art_lots', lot.id, () => tx.art_lots.update({ where: { id: lot.id }, data: { status: 'sold', closed_at: now, updated_at: now } }));
   await appendDomainEvent(tx, {
     aggregateType: 'ArtLot', aggregateId: lot.id, eventType: 'art_lot.sold',
     payload: { sold_price_cents: Number(sale.priceCents), buyer_id: Number(sale.buyerId) },
@@ -27,6 +28,6 @@ export async function markLotSold(
   const others = await tx.art_lots.count({
     where: { artwork_id: lot.artwork_id, id: { not: lot.id }, status: { in: FOR_SALE as any[] } },
   });
-  if (others === 0) await tx.artworks.update({ where: { id: lot.artwork_id }, data: { status: 'sold', updated_at: now } });
+  if (others === 0) await logged(tx, 'artworks', lot.artwork_id, () => tx.artworks.update({ where: { id: lot.artwork_id }, data: { status: 'sold', updated_at: now } }));
   return true;
 }

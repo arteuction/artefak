@@ -58,6 +58,7 @@ const mockPrisma = {
   artwork_revisions: { findMany: fn(), findFirst: fn(), create: fn(), update: fn(), updateMany: fn() },
   art_lots: { findMany: fn() },
   ownership_transfers: { findMany: fn() },
+  activity_log: { create: fn() },
   $transaction: fn(),
 };
 
@@ -74,7 +75,12 @@ describe('Phase 0.3V — ArtworkService', () => {
     svc = module.get(ArtworkService);
   });
 
-  beforeEach(() => { jest.resetAllMocks(); });
+  beforeEach(() => {
+    jest.resetAllMocks();
+    // A write and its entry in the activity log share a transaction.
+    mockPrisma.$transaction.mockImplementation(async (work: any) => work(mockPrisma));
+    mockPrisma.artworks.findUniqueOrThrow.mockResolvedValue({});
+  });
 
   it('AW1: listArtworks default pagination', async () => {
     mockPrisma.$transaction.mockResolvedValueOnce([[STUB], 1]);

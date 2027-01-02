@@ -1,4 +1,5 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { logged, loggedCreate } from '../common/activity-log';
 import type { art_lots, Prisma } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma.service';
@@ -122,12 +123,12 @@ export class ArtLotService {
       throw new UnprocessableEntityException(`Gallery ${dto.gallery_id} does not exist.`);
 
     const now = new Date();
-    return this.prisma.art_lots.create({
+    return loggedCreate(this.prisma, 'art_lots', (tx) => tx.art_lots.create({
       data: {
         artwork_id: BigInt(dto.artwork_id), consignor_id: ownerId, gallery_id: dto.gallery_id == null ? null : BigInt(dto.gallery_id),
         sale_mode: dto.sale_mode as any, currency: dto.currency ?? 'EUR', status: 'draft', ...prices, created_at: now, updated_at: now,
       },
-    });
+    }));
   }
 
   async updateArtLot(id: string, user: AuthenticatedUser, dto: LotPrices & { sale_mode?: string }) {
@@ -137,7 +138,7 @@ export class ArtLotService {
       const prices = lotPrices(dto);
       const saleMode = dto.sale_mode ?? lot.sale_mode;
       assertSaleMode(saleMode, prices.buy_now_price_cents === undefined ? lot.buy_now_price_cents : prices.buy_now_price_cents);
-      return tx.art_lots.update({ where: { id: lot.id }, data: { ...prices, sale_mode: saleMode as any, updated_at: new Date() } });
+      return logged(tx, 'art_lots', lot.id, () => tx.art_lots.update({ where: { id: lot.id }, data: { ...prices, sale_mode: saleMode as any, updated_at: new Date() } }));
     });
   }
 
@@ -154,7 +155,7 @@ export class ArtLotService {
       if (!step.from.includes(lot.status))
         throw new UnprocessableEntityException(`Cannot ${transition} a lot with status '${lot.status}'.`);
 
-      const updated = await tx.art_lots.update({ where: { id: lot.id }, data: { status: step.to as any, updated_at: new Date() } });
+      const updated = await logged(tx, 'art_lots', lot.id, () => tx.art_lots.update({ where: { id: lot.id }, data: { status: step.to as any, updated_at: new Date() } }));
       await appendDomainEvent(tx, {
         aggregateType: 'ArtLot', aggregateId: lot.id, eventType: step.event,
         payload: { lot_id: Number(lot.id) }, idempotencyKey: `${step.event}:${lot.id}:${step.to}`,

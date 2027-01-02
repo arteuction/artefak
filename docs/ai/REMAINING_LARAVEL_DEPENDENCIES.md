@@ -12,7 +12,6 @@ _The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, rea
 | Responsibility | Laravel implementation | Risk if missing |
 |---|---|---|
 | PDF generation | `barryvdh/laravel-dompdf` | Settlement statements. NestJS makes them with PDFKit now. The tax receipt of a donor is JSON in Laravel, not a PDF |
-| Activity log | `spatie/laravel-activitylog` | No audit trail on model mutations |
 | Admin UI | Filament 4.0 (7 resources) | **No decision made** — hard blocker for retirement |
 | Commands that a person runs | 9 of 15 commands | CSV import of artworks, settlement by hand, governance and conformance reports, release and security checks. All scheduled commands are ported (Section K, Scheduled work) |
 | Screen for operational alerts | none | Both applications send alerts to a private live channel that no page shows. NestJS also writes them to the log |
@@ -73,8 +72,8 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Fulfillment close + settlement trigger | 5–8 | Partial |
 | API clients / partner onboarding | 5–8 | Stub |
 | Remaining stubs (rights, IIIF/Linked Art/EDM conformance, tax receipt) | 8–13 | Stub |
-| **PDF generation** | 5–8 | Absent |
-| **Activity log** | 5–8 | Absent |
+| PDF generation | 0 | Settlement statement ported (Section A) |
+| Activity log | 0 | Ported (Section K) |
 | Prisma migration baseline (needs staging DB) | 2–3 | Partial |
 | 50-concurrent-bid load test | 3–5 | Spec exists, never run on real DB |
 | **Stage 2 total** | **≈112–182 SP** | was 154–236 |
@@ -319,6 +318,15 @@ Winners have a page (`/wins`): the lots they won, a new confirmation when the ba
 - A bidder can raise a maximum, but not lower or withdraw it.
 - If the reservation expires after 7 days, the maximum stays valid. The winner then confirms the payment again, as for a single bid.
 - Tests play random auctions on MariaDB and check that the highest limit always leads, for at most one step more than the best limit of the others. Stripe is faked.
+
+### Activity log
+
+Laravel keeps a log of changes to artworks, lots, auctions and galleries in `activity_log`. NestJS now writes the same rows (`common/activity-log.ts`): the same fields, names and format, so one query reads the entries of both.
+
+- The change and its entry are saved together or not at all.
+- The entry names the signed-in user. Jobs and webhooks have no user, as in Laravel.
+- A test reads the code and fails when something writes to one of these tables without the log.
+- No page of either application shows the log. The table grows for ever, because Laravel does not schedule the command that removes entries after 365 days. NestJS does not remove any either.
 
 ## Section L: The website on NestJS (2026-12-30)
 
