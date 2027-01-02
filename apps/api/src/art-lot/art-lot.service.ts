@@ -1,15 +1,37 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import type { art_lots, Prisma } from '@prisma/client';
+import type { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma.service';
+import { appendDomainEvent } from '../settlement/append-domain-event';
+import { assertSaleMode, currentOwnerId, isStaffRole, lotPrices, worksAtGallery, type LotPrices } from './lot-rules';
+
+export interface LotInput extends LotPrices {
+  artwork_id: number; sale_mode?: string; currency?: string; gallery_id?: number | null;
+}
+
+/** What visitors see in the list, as in Laravel. */
+const LISTED = ['active', 'catalogued', 'scheduled'];
+
+/** Port of Laravel TransitionArtLot. */
+const TRANSITIONS: Record<string, { from: string[]; to: string; event: string }> = {
+  submit:    { from: ['draft'],        to: 'submitted',    event: 'art_lot.submitted' },
+  verify:    { from: ['submitted'],    to: 'verification', event: 'art_lot.verification_started' },
+  approve:   { from: ['verification'], to: 'approved',     event: 'art_lot.approved' },
+  catalogue: { from: ['approved'],     to: 'catalogued',   event: 'art_lot.catalogued' },
+  schedule:  { from: ['catalogued'],   to: 'scheduled',    event: 'art_lot.scheduled' },
+  activate:  { from: ['scheduled', 'catalogued', 'approved'], to: 'active', event: 'art_lot.activated' },
+};
 
 @Injectable()
 export class ArtLotService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listArtLots(query: { status?: string; page?: number; perPage?: number } = {}) {
+  async listArtLots(query: { status?: string; saleMode?: string; galleryId?: number; page?: number; perPage?: number } = {}) {
     const { status, page = 1, perPage = 20 } = query;
     const skip = (page - 1) * perPage;
-    const where: Record<string, unknown> = {};
-    if (status) where['status'] = status;
+    const where: Record<string, unknown> = { status: { in: status ? LISTED.filter((s) => s === status) : LISTED } };
+    if (query.saleMode) where['sale_mode'] = query.saleMode;
+    if (query.galleryId) where['gallery_id'] = BigInt(query.galleryId);
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.art_lots.findMany({
@@ -19,6 +41,8 @@ export class ArtLotService {
           starting_bid_cents: true, buy_now_price_cents: true,
           currency: true, estimate_low_cents: true, estimate_high_cents: true,
           published_at: true, closed_at: true, created_at: true,
+          artworks: { select: { id: true, title: true, slug: true } },
+          galleries: { select: { id: true, name: true, slug: true } },
         },
         orderBy: [{ created_at: 'desc' }],
         skip,
@@ -38,22 +62,27 @@ export class ArtLotService {
     };
   }
 
-  async getArtLot(idOrSlug: string) {
-    const lot = /^\d+$/.test(idOrSlug)
-      ? await this.prisma.art_lots.findFirst({ where: { id: BigInt(idOrSlug) } })
-      : await this.prisma.art_lots.findFirst({ where: { slug: idOrSlug } as never });
-
-    if (!lot) throw new NotFoundException(`ArtLot "${idOrSlug}" not found`);
+  async getArtLot(id: string) {
+    const lot = /^\d+$/.test(id) ? await this.prisma.art_lots.findFirst({ where: { id: BigInt(id) } }) : null;
+    if (!lot) throw new NotFoundException(`ArtLot "${id}" not found`);
     return lot;
   }
 
-  async listBids(idOrSlug: string) {
-    const lot = await this.getArtLot(idOrSlug);
-    return this.prisma.bid.findMany({
-      where: { auction_item_id: lot.id, status: 'accepted' },
-      select: { id: true, amount_cents: true, status: true, bid_type: true, created_at: true },
-      orderBy: [{ created_at: 'desc' }],
+  /** The lot for everybody, without the reserve price: bidders must not learn it. */
+  async getPublicArtLot(id: string) {
+    const { reserve_price_cents: _secret, ...lot } = await this.getArtLot(id);
+    return lot;
+  }
+
+  /** Amounts and times only, never who bid. */
+  async listBids(id: string) {
+    const lot = await this.getArtLot(id);
+    const data = await this.prisma.bid.findMany({
+      where: { auction_item: { art_lot_id: lot.id }, status: 'accepted' },
+      select: { id: true, amount_cents: true, created_at: true },
+      orderBy: [{ amount_cents: 'desc' }],
     });
+    return { data: data.map((bid) => ({ ...bid, currency: lot.currency })), meta: { total: data.length } };
   }
 
   async getProvenance(idOrSlug: string) {
@@ -61,24 +90,74 @@ export class ArtLotService {
     return [];
   }
 
-  async createArtLot(_userId: number, _role: string, dto: Record<string, unknown>) {
-    return { id: 1, ...dto, status: 'draft', created_at: new Date().toISOString() };
+  /** The current owner of the artwork, or staff on their behalf, puts it up as a draft. */
+  async createArtLot(user: AuthenticatedUser, dto: LotInput) {
+    const prices = lotPrices(dto);
+    assertSaleMode(dto.sale_mode, prices.buy_now_price_cents);
+    if (dto.currency !== undefined && !/^[A-Z]{3}$/.test(dto.currency)) throw new UnprocessableEntityException('currency must have three letters.');
+    const ownerId = await currentOwnerId(this.prisma, dto.artwork_id);
+    if (!isStaffRole(user.role) && Number(ownerId) !== user.id) throw new ForbiddenException('Only the owner of the artwork may sell it.');
+    if (dto.gallery_id != null && !(await this.prisma.galleries.findUnique({ where: { id: BigInt(dto.gallery_id) }, select: { id: true } })))
+      throw new UnprocessableEntityException(`Gallery ${dto.gallery_id} does not exist.`);
+
+    const now = new Date();
+    return this.prisma.art_lots.create({
+      data: {
+        artwork_id: BigInt(dto.artwork_id), consignor_id: ownerId, gallery_id: dto.gallery_id == null ? null : BigInt(dto.gallery_id),
+        sale_mode: dto.sale_mode as any, currency: dto.currency ?? 'EUR', status: 'draft', ...prices, created_at: now, updated_at: now,
+      },
+    });
   }
 
-  async updateArtLot(idOrSlug: string, _userId: number, _role: string, dto: Record<string, unknown>) {
-    await this.getArtLot(idOrSlug);
-    return { ...dto, updated_at: new Date().toISOString() };
+  async updateArtLot(id: string, user: AuthenticatedUser, dto: LotPrices & { sale_mode?: string }) {
+    return this.withLockedLot(id, async (tx, lot) => {
+      if (!isStaffRole(user.role) && Number(lot.consignor_id) !== user.id) throw new ForbiddenException('Only the seller may change the lot.');
+      if (lot.status !== 'draft') throw new UnprocessableEntityException('Only draft lots can be updated.');
+      const prices = lotPrices(dto);
+      const saleMode = dto.sale_mode ?? lot.sale_mode;
+      assertSaleMode(saleMode, prices.buy_now_price_cents === undefined ? lot.buy_now_price_cents : prices.buy_now_price_cents);
+      return tx.art_lots.update({ where: { id: lot.id }, data: { ...prices, sale_mode: saleMode as any, updated_at: new Date() } });
+    });
   }
 
-  async transition(idOrSlug: string, transition: string, _userId: number, _role: string) {
-    await this.getArtLot(idOrSlug);
-    return { status: transition, transitioned_at: new Date().toISOString() };
+  /** The seller submits a lot. Staff of its gallery, admins and operators take the next steps. */
+  async transition(id: string, transition: string, user: AuthenticatedUser) {
+    const step = Object.hasOwn(TRANSITIONS, transition) ? TRANSITIONS[transition] : undefined;
+    if (!step) throw new UnprocessableEntityException(`Unknown transition '${transition}'.`);
+    return this.withLockedLot(id, async (tx, lot) => {
+      const allowed = transition === 'submit'
+        ? Number(lot.consignor_id) === user.id
+        : isStaffRole(user.role) || await worksAtGallery(tx, lot.gallery_id, user.id);
+      if (!allowed) throw new ForbiddenException(transition === 'submit' ? 'Only the seller can submit a lot.' : 'Gallery staff or admin required.');
+      if (lot.status === step.to) return lot;
+      if (!step.from.includes(lot.status))
+        throw new UnprocessableEntityException(`Cannot ${transition} a lot with status '${lot.status}'.`);
+
+      const updated = await tx.art_lots.update({ where: { id: lot.id }, data: { status: step.to as any, updated_at: new Date() } });
+      await appendDomainEvent(tx, {
+        aggregateType: 'ArtLot', aggregateId: lot.id, eventType: step.event,
+        payload: { lot_id: Number(lot.id) }, idempotencyKey: `${step.event}:${lot.id}:${step.to}`,
+      });
+      return updated;
+    });
   }
 
+  /** READ COMMITTED: a request that waited for the lock must see what the previous one changed. */
+  private withLockedLot<T>(id: string, work: (tx: Prisma.TransactionClient, lot: art_lots) => Promise<T>): Promise<T> {
+    const lotId = /^\d+$/.test(id) ? BigInt(id) : 0n;
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM art_lots WHERE id = ${lotId} FOR UPDATE`;
+      const lot = await tx.art_lots.findUnique({ where: { id: lotId } });
+      if (!lot) throw new NotFoundException(`ArtLot "${id}" not found`);
+      return work(tx, lot);
+    }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  /** The seller and staff see every offer on the lot, a buyer only their own. */
   async listSellNowOffers(idOrSlug: string, userId: number, role: string) {
     const lot = await this.getArtLot(idOrSlug);
     const where: Record<string, unknown> = { art_lot_id: lot.id };
-    if (role !== 'admin' && role !== 'operator') where['buyer_id'] = BigInt(userId);
+    if (!isStaffRole(role) && Number(lot.consignor_id) !== userId) where['buyer_id'] = BigInt(userId);
     return this.prisma.sell_now_offers.findMany({
       where,
       select: { id: true, offered_price_cents: true, counter_price_cents: true, status: true, currency: true, expires_at: true, created_at: true },

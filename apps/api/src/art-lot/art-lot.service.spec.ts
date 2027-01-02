@@ -5,11 +5,8 @@
  * AL2  listArtLots with status filter
  * AL3  getArtLot by numeric id — found
  * AL4  getArtLot by numeric id — not found: throws NotFoundException
- * AL5  getArtLot by slug — found
- * AL6  listBids — delegates after getArtLot
- * AL7  createArtLot — returns draft
- * AL8  updateArtLot — found: returns updated dto
- * AL10 transition — found: returns transitioned status
+ *
+ * The write methods are tested on MariaDB in art-lot/lots-consignments-disputes-db.spec.ts.
  */
 
 import { jest } from '@jest/globals';
@@ -70,37 +67,6 @@ describe('Phase 0.3V — ArtLotService', () => {
   it('AL4: getArtLot by numeric id — not found: throws NotFoundException', async () => {
     mockPrisma.art_lots.findFirst.mockResolvedValueOnce(null);
     await expect(svc.getArtLot('999')).rejects.toThrow(NotFoundException);
-  });
-
-  it('AL5: getArtLot by slug — found', async () => {
-    mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
-    const result = await svc.getArtLot('test-lot');
-    expect((result as any).slug).toBe('test-lot');
-  });
-
-  it('AL6: listBids — returns bids for lot', async () => {
-    mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
-    mockPrisma.bid.findMany.mockResolvedValueOnce([]);
-    const result = await svc.listBids('1');
-    expect(Array.isArray(result)).toBe(true);
-  });
-
-  it('AL7: createArtLot — returns draft with id', async () => {
-    const result = await svc.createArtLot(1, 'artist', { title: 'Test' });
-    expect(result.status).toBe('draft');
-    expect(result).toHaveProperty('id');
-  });
-
-  it('AL8: updateArtLot — found: returns updated dto', async () => {
-    mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
-    const result = await svc.updateArtLot('1', 1, 'admin', { title: 'Updated' });
-    expect(result).toHaveProperty('updated_at');
-  });
-
-  it('AL10: transition — found: returns transitioned status', async () => {
-    mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
-    const result = await svc.transition('1', 'closed', 1, 'admin');
-    expect(result.status).toBe('closed');
   });
 
   it('AL11: getProvenance — found: returns empty provenance array', async () => {

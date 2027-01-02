@@ -28,6 +28,7 @@ const FORBIDDEN_WRITES = [
   'POST artworks', 'PATCH artworks/{artwork}', 'POST artworks/{artwork}/submit', 'POST artworks/{artwork}/evidence',
   'POST artworks/{artwork}/sdg-claims', 'POST artworks/{artwork}/revisions', 'POST artworks/{artwork}/images/presign',
   'PATCH artworks/{artwork}/rights', 'GET artworks/{artwork}', 'GET evidence', 'GET api-clients', 'GET domain-events',
+  'POST art-lots', 'POST consignments',
   'POST sell-now-offers/1/confirm-delivery', 'POST sell-now-offers/1/close',
   'POST admin/settlement-lines/1/disburse', 'POST ops/transfer-outbox/1/retry',
 ];
@@ -106,7 +107,7 @@ try {
   const artwork = await db.artworks.create({ data: { user_id: user.id, title: 'Smoke', slug: 'smoke-artwork', medium: 'painting', status: 'draft' } });
   for (const entry of FORBIDDEN_WRITES) {
     const [method, path] = entry.replace('{artwork}', artwork.id).replace('{gallery}', gallery.id).split(' ');
-    const body = method === 'GET' || method === 'DELETE' ? undefined : { venue_id: 1 };
+    const body = method === 'GET' || method === 'DELETE' ? undefined : { venue_id: 1, artwork_id: Number(artwork.id), sale_mode: 'auction' };
     const { status } = await call(method, `/api/v1/${path}`, { body, headers: { authorization: `Bearer ${buyerToken}` } });
     if (status !== 403) check(false, `${entry} as a buyer: ${status}, expected 403`);
   }

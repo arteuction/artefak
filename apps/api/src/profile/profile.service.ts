@@ -1,45 +1,61 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
+
+/** Laravel stores the model class as the type. Both applications read the same rows. */
+const SUBJECT_CLASSES: Record<string, string> = {
+  artwork: 'App\\Models\\Artwork', auction_item: 'App\\Models\\AuctionItem', art_lot: 'App\\Models\\ArtLot',
+};
+const SUBJECT_NAMES = Object.fromEntries(Object.entries(SUBJECT_CLASSES).map(([name, cls]) => [cls, name]));
+
+function watchedClass(subjectType: string): string {
+  if (!Object.hasOwn(SUBJECT_CLASSES, subjectType))
+    throw new UnprocessableEntityException(`subject_type must be one of: ${Object.keys(SUBJECT_CLASSES).join(', ')}.`);
+  return SUBJECT_CLASSES[subjectType];
+}
 
 @Injectable()
 export class ProfileService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getWatchlist(userId: number) {
-    return this.prisma.watchlist.findMany({
+    const rows = await this.prisma.watchlist.findMany({
       where: { user_id: BigInt(userId) },
-      select: {
-        id: true, subject_type: true, subject_id: true, created_at: true,
-      },
+      select: { id: true, subject_type: true, subject_id: true, created_at: true },
       orderBy: [{ created_at: 'desc' }],
     });
+    return rows.map((row) => ({ ...row, subject_type: SUBJECT_NAMES[row.subject_type] ?? row.subject_type }));
   }
 
   async addToWatchlist(userId: number, subjectType: string, subjectId: number) {
-    return this.prisma.watchlist.upsert({
-      where: {
-        user_id_subject_type_subject_id: {
-          user_id: BigInt(userId),
-          subject_type: subjectType,
-          subject_id: BigInt(subjectId),
-        },
-      },
-      create: {
-        user_id: BigInt(userId),
-        subject_type: subjectType,
-        subject_id: BigInt(subjectId),
-      },
+    const type = watchedClass(subjectType);
+    if (!Number.isSafeInteger(subjectId)) throw new UnprocessableEntityException('subject_id is required.');
+    const query = { where: { id: BigInt(subjectId) }, select: { id: true } };
+    const subject = subjectType === 'artwork' ? await this.prisma.artworks.findUnique(query)
+      : subjectType === 'art_lot' ? await this.prisma.art_lots.findUnique(query)
+      : await this.prisma.auctionItem.findUnique(query);
+    if (!subject) throw new NotFoundException(`${subjectType} ${subjectId} not found`);
+
+    const key = { user_id: BigInt(userId), subject_type: type, subject_id: BigInt(subjectId) };
+    const now = new Date();
+    const row = await this.prisma.watchlist.upsert({
+      where: { user_id_subject_type_subject_id: key },
+      create: { ...key, created_at: now, updated_at: now },
       update: {},
       select: { id: true, subject_type: true, subject_id: true, created_at: true },
+    });
+    return { ...row, subject_type: subjectType };
+  }
+
+  /** Removing something that is not on the list is fine, as in Laravel. */
+  async unwatch(userId: number, subjectType: string, subjectId: number): Promise<void> {
+    await this.prisma.watchlist.deleteMany({
+      where: { user_id: BigInt(userId), subject_type: watchedClass(subjectType), subject_id: BigInt(subjectId) },
     });
   }
 
   async removeFromWatchlist(userId: number, watchlistId: number) {
-    const entry = await this.prisma.watchlist.findFirst({
-      where: { id: BigInt(watchlistId), user_id: BigInt(userId) },
-    });
-    if (!entry) throw new NotFoundException(`Watchlist entry ${watchlistId} not found`);
-    await this.prisma.watchlist.delete({ where: { id: BigInt(watchlistId) } });
+    const { count } = await this.prisma.watchlist.deleteMany({ where: { id: BigInt(watchlistId), user_id: BigInt(userId) } });
+    if (count === 0) throw new NotFoundException(`Watchlist entry ${watchlistId} not found`);
     return { deleted: true };
   }
 
@@ -119,9 +135,27 @@ export class ProfileService {
     return { data, meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
   }
 
-  async getGalleryOffers(_userId: number, _page = 1, _perPage = 20) {
-    // gallery_offers table not yet in schema — stub
-    return { data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } };
+  /** Offers on the lots that the user sells. */
+  async getGalleryOffers(userId: number, page = 1, perPage = 20) {
+    const where = { art_lots: { consignor_id: BigInt(userId) } };
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.sell_now_offers.findMany({
+        where,
+        select: {
+          id: true, art_lot_id: true, buyer_id: true, offered_price_cents: true, counter_price_cents: true, agreed_price_cents: true,
+          currency: true, status: true, expires_at: true, notes: true, created_at: true,
+          art_lots: { select: { artworks: { select: { id: true, title: true, slug: true } } } },
+        },
+        orderBy: [{ created_at: 'desc' }],
+        skip: (page - 1) * perPage,
+        take: perPage,
+      }),
+      this.prisma.sell_now_offers.count({ where }),
+    ]);
+    return {
+      data: data.map(({ art_lots, ...offer }) => ({ ...offer, artwork: art_lots.artworks })),
+      meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total },
+    };
   }
 
   async getWonItems(userId: number, page = 1, perPage = 20) {

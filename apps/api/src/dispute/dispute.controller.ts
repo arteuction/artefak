@@ -7,6 +7,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { DisputeService } from './dispute.service';
+import type { DisputeInput } from './dispute.service';
 
 @ApiTags('disputes')
 @ApiBearerAuth()
@@ -39,7 +40,7 @@ export class DisputeController {
   @ApiOperation({ summary: 'Open a new dispute' })
   create(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { type: string; description: string; art_lot_id?: number },
+    @Body() body: DisputeInput,
   ) {
     return this.disputeService.createDispute(user.id, body);
   }
@@ -50,9 +51,9 @@ export class DisputeController {
   assign(
     @Param('dispute', ParseIntPipe) dispute: number,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { assignee_id: number },
+    @Body() body: { user_id: number },
   ) {
-    return this.disputeService.assignDispute(dispute, user.id, user.role, body.assignee_id);
+    return this.disputeService.assignDispute(dispute, user.role, body.user_id);
   }
 
   @Post(':dispute/resolve')
@@ -61,7 +62,7 @@ export class DisputeController {
   resolve(
     @Param('dispute', ParseIntPipe) dispute: number,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { resolution: string },
+    @Body() body: { outcome: string; resolution: string },
   ) {
     return this.disputeService.resolveDispute(dispute, user.id, user.role, body);
   }
@@ -72,7 +73,7 @@ export class DisputeController {
   attachEvidence(
     @Param('dispute', ParseIntPipe) dispute: number,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { reason: string },
+    @Body() body: { type: string; document_path?: string; notes?: string },
   ) {
     return this.disputeService.attachEvidence(dispute, user.id, user.role, body);
   }
