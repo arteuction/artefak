@@ -1,7 +1,8 @@
 import fastifyCookie from '@fastify/cookie';
-import { NotFoundException } from '@nestjs/common';
+import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { normalizePaging } from './common/list-query';
+import { readOnly } from './common/read-only';
 
 /**
  * Prisma returns every id and amount as BigInt, which JSON.stringify refuses to serialize.
@@ -21,6 +22,9 @@ export const laravelUrl = (url: string): string => url.replace(/^\/api\/(artifac
 export async function configureApp(app: NestFastifyApplication): Promise<void> {
   serializeBigIntAsNumber();
   await app.register(fastifyCookie as any); // the auth controller sets HTTP-only cookies
+  if (readOnly()) app.getHttpAdapter().getInstance().addHook('onRequest', async (request: any) => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) throw new ServiceUnavailableException('This instance only reads.');
+  });
   app.getHttpAdapter().getInstance().addHook('preValidation', async (request: any) => {
     normalizePaging(request.query ?? {});
     request.body ??= {}; // without a body, the checks of the route name the field that is missing

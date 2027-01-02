@@ -7,6 +7,7 @@
  * Exit code 1: something has to be done before the move.
  */
 import { readFileSync, readdirSync } from 'node:fs';
+import { readOnlyAddress } from '../common/read-only';
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import { PrismaClient } from '@prisma/client';
 import { FINISHED_LOTS, STANDARD_PROFILE } from '../art-lot/lot-rules';
@@ -139,8 +140,7 @@ export async function checkData(db: Reader): Promise<Finding[]> {
 
 /** Every connection of this client can only read. The other options of the address, such as `ssl`, stay. */
 export function readOnlyClient(address: string): PrismaClient {
-  const url = new URL(address);
-  url.searchParams.set('initSql', 'SET@@session.tx_read_only=1'); // the driver would keep a "+" for a space
+  const url = new URL(readOnlyAddress(address));
   url.searchParams.set('connectionLimit', '1');
   return new PrismaClient({ adapter: new PrismaMariaDb(url.toString()) });
 }
