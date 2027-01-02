@@ -86,7 +86,12 @@ export type Auction = {
     starts_at: string | null;
     ends_at: string | null;
     created_at: string;
+    /** Where it takes place. Not every auction has a place. */
+    venue?: { id: number; name: string; slug: string; address: string | null; city: string } | null;
 };
+
+/** "Hall, 1 Main Street, Vidin" */
+export const placeText = ({ name, address, city }: NonNullable<Auction['venue']>): string => [name, address, city].filter(Boolean).join(', ');
 
 export type GalleryConsignment = {
     id: number;

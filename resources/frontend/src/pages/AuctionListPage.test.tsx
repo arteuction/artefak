@@ -116,6 +116,16 @@ describe('AuctionListPage — list rendering', () => {
         expect(screen.getByText('Test Auction 2')).toBeInTheDocument();
     });
 
+    it('says where an auction takes place, if it has a place', async () => {
+        const venue = { id: 5, name: 'Hall', slug: 'hall', address: null, city: 'Vidin' };
+        mockGet.mockResolvedValue({
+            data: makePaginatedResponse([makeAuction(1, 'published', { venue }), makeAuction(2, 'published', { venue: null })]),
+        });
+        render(<Wrapper><AuctionListPage /></Wrapper>);
+        expect(await screen.findAllByText('Hall, Vidin')).toHaveLength(1);
+        expect(screen.getByText('Test Auction 2')).toBeInTheDocument();
+    });
+
     it('shows "Upcoming" badge for an announced auction', async () => {
         mockGet.mockResolvedValue({
             data: makePaginatedResponse([makeAuction(1, 'published')]),

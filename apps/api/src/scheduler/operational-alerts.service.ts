@@ -1,17 +1,21 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { isErased } from '../auth/erased-user';
+import { EmailService } from '../email/email.service';
+import { claimMail, sendClaimed } from '../email/mail-record';
 import { PrismaService } from '../prisma.service';
 import { BidGateway } from '../realtime/bid.gateway';
 
 const MINUTE = 60_000;
+export interface Problem { alert_type: string; count: number; message: string }
 
-/** Tells the operators about work that needs a person: one log line and a message to the `admin` room. */
+/** Tells the operators about work that needs a person: one log line, a message to the `admin` room and an e-mail to the admins. */
 @Injectable()
 export class OperationalAlertsService {
   private readonly logger = new Logger('OperationalAlert');
   private readonly logged = new Map<string, number>();
 
-  constructor(private readonly prisma: PrismaService, private readonly gateway: BidGateway) {}
+  constructor(private readonly prisma: PrismaService, private readonly gateway: BidGateway, private readonly email: EmailService) {}
 
   alert(type: string, message: string, context: Record<string, unknown> = {}): void {
     this.logger.error(`${type}: ${message}`);
@@ -25,7 +29,32 @@ export class OperationalAlertsService {
    */
   @Cron('*/5 * * * *', { name: 'check-operational-alerts' })
   async check(): Promise<void> {
-    for (const { alert_type, count, message } of await openProblems(this.prisma)) this.report(alert_type, count, message);
+    const problems = await openProblems(this.prisma);
+    for (const { alert_type, count, message } of problems) this.report(alert_type, count, message);
+    await this.write(problems.filter(({ count }) => count > 0));
+  }
+
+  /**
+   * One e-mail a day (UTC) for each kind of problem, to every admin with a confirmed address. It says how many there
+   * are and nothing about people. A mail server that does not answer is asked again at the next check.
+   */
+  private async write(problems: Problem[]): Promise<void> {
+    if (!problems.length || !this.email.enabled) return;
+    const day = new Date().toISOString().slice(0, 10);
+    const admins = await this.prisma.user.findMany({ where: { role: 'admin', email_verified_at: { not: null } }, select: { id: true, email: true } });
+    for (const { id, email } of admins) {
+      if (isErased(email)) continue;
+      const key = ({ alert_type }: Problem) => `alert:${day}:${alert_type}:${id}`;
+      const sent = await this.prisma.notification_records.findMany({ where: { idempotency_key: { in: problems.map(key) }, status: 'sent' }, select: { idempotency_key: true } });
+      const news: Problem[] = [];
+      for (const problem of problems) {
+        if (sent.some((one) => one.idempotency_key === key(problem))) continue;
+        if (await claimMail(this.prisma, key(problem), id, `alert.${problem.alert_type}`) === 'mine') news.push(problem);
+      }
+      if (!news.length) continue;
+      await sendClaimed(this.prisma, news.map(key), () => this.email.sendOperationalAlerts(email, news.map(({ message }) => message)))
+        .catch((err: Error) => this.logger.error(`Admin ${id} was not told about ${news.length} problem(s). ${err.message}`));
+    }
   }
 
   /** The room hears every check, so an operator who has just connected knows too. The log only hears changes. */
@@ -39,7 +68,7 @@ export class OperationalAlertsService {
 }
 
 /** What needs a person now. The page for operators asks for the same. */
-export async function openProblems(prisma: PrismaService): Promise<{ alert_type: string; count: number; message: string }[]> {
+export async function openProblems(prisma: PrismaService): Promise<Problem[]> {
   const now = Date.now();
   const old = new Date(now - 10 * MINUTE);
   const abandoned = new Date(now - 5 * MINUTE);

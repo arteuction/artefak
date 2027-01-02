@@ -23,7 +23,7 @@ import { PrismaService } from '../prisma.service';
 const STUB_AUCTION = {
   id: 1, title: 'Spring Auction', slug: 'spring-auction', status: 'active',
   starts_at: new Date(), ends_at: new Date(), created_at: new Date(),
-  ruleset_id: null,
+  ruleset_id: null, venue_id: null,
 };
 
 const STUB_ITEM = {

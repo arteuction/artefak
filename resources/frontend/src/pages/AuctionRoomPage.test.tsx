@@ -449,6 +449,13 @@ describe('AuctionRoomPage — outbid', () => {
     });
 });
 
+describe('AuctionRoomPage — place', () => {
+    it('says where the auction takes place', async () => {
+        await renderAndConnect(BUYER, makeAuction({ venue: { id: 5, name: 'Hall', slug: 'hall', address: '1 Main Street', city: 'Vidin' } }));
+        expect(screen.getByText('Hall, 1 Main Street, Vidin')).toBeInTheDocument();
+    });
+});
+
 describe('AuctionRoomPage — automatic bids', () => {
     const automatic = makeAuction({ automatic_bidding: 'enabled' });
     const giveMaximum = (value: string) => {

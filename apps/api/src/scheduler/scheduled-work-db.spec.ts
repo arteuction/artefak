@@ -45,7 +45,7 @@ describeWithDb('Scheduled work on MariaDB', () => {
     Object.assign(email, { enabled: true, transport: { sendMail } });
     bids    = new BidConcurrencyService(db);
     events  = new DomainEventsService(db, new EventMailsService(db, email));
-    alerts  = new OperationalAlertsService(db, gateway as any);
+    alerts  = new OperationalAlertsService(db, gateway as any, { enabled: false } as any);
     nightly = new NightlyReconciliationService(db, stripe as any, alerts);
     for (const service of [events, alerts, nightly]) (service as any).logger = { log: fn(), warn: fn(), error: fn() };
 
@@ -254,6 +254,79 @@ describeWithDb('Scheduled work on MariaDB', () => {
       await db.governance_policies.deleteMany({ where: { version: P } });
     }
     expect((await counts()).policy_missing ?? 0).toBe(missing);
+  });
+
+  describe('e-mails to the admins', () => {
+    const mails = () => (sendMail.mock.calls as any[]).map(([mail]) => mail).filter((mail) => mail.to.startsWith(P));
+    let telling: OperationalAlertsService; let rows: bigint[] = [];
+    const wait = async (type: string) => {
+      const { id } = await db.domain_events.create({ data: { event_type: type, aggregate_type: 'X', aggregate_id: 1n, payload: '{}', idempotency_key: `${P}-mail-${type}`, status: 'failed', created_at: new Date(), updated_at: new Date() } as any });
+      rows.push(id);
+    };
+    beforeEach(async () => {
+      telling = new OperationalAlertsService(db, gateway as any, email);
+      (telling as any).logger = { error: fn() };
+      await db.user.updateMany({ where: { id: { in: [ana, bob, gone] } }, data: { role: 'admin', email_verified_at: new Date() } });
+      await db.user.update({ where: { id: eve }, data: { role: 'admin', email_verified_at: null } });
+      await wait('x.failed');
+    });
+    afterEach(async () => {
+      await db.user.updateMany({ where: { id: { in: [ana, bob, eve, gone] } }, data: { role: 'buyer', email_verified_at: null } });
+      await db.notification_records.deleteMany({ where: { type: { startsWith: 'alert.' } } });
+      await db.domain_events.deleteMany({ where: { id: { in: rows } } }); rows = [];
+    });
+
+    it('tell every admin with a confirmed address once a day, also with several instances', async () => {
+      await Promise.all([telling.check(), telling.check(), telling.check()]);
+      await telling.check();
+      const told = mails();
+      // Two instances can share the problems between them, but nobody hears of one twice.
+      for (const name of ['ana', 'bob']) {
+        const text = told.filter((mail) => mail.to === `${P}_${name}@test.invalid`).map((mail) => mail.text).join();
+        expect(text.match(/domain event\(s\) failed/g)).toHaveLength(1);
+        expect(text).toContain('/admin/operations');
+      }
+      expect(told.some((mail) => /eve|gone/.test(mail.to))).toBe(false);
+
+      // The next day the same problem is told again.
+      const tomorrow = new Date(Date.now() + 86_400_000);
+      sendMail.mockReset();
+      jest.useFakeTimers({ now: tomorrow, doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask', 'performance', 'hrtime'] });
+      try { await telling.check(); } finally { jest.useRealTimers(); }
+      expect(mails().map((mail) => mail.to).sort()).toEqual([`${P}_ana@test.invalid`, `${P}_bob@test.invalid`]);
+    });
+
+    it('are tried again after a failure, and a failure for one admin does not stop the others', async () => {
+      sendMail.mockImplementation(async (mail: any) => { if (mail.to.startsWith(`${P}_ana`)) throw Object.assign(new Error(`no ${mail.to}`), { responseCode: 451 }); });
+      await telling.check();
+      expect(mails().map((mail) => mail.to).sort()).toEqual([`${P}_ana@test.invalid`, `${P}_bob@test.invalid`]);
+      const logged = (telling as any).logger.error.mock.calls.join();
+      expect(logged).toContain(`Admin ${ana} was not told about`);
+      expect(logged).toContain('451');
+      expect(logged).not.toContain('@');
+
+      sendMail.mockReset();
+      await telling.check();
+      expect(mails().map((mail) => mail.to)).toEqual([`${P}_ana@test.invalid`]);
+    });
+
+    it('say nothing about people, and a new kind of problem is told the same day', async () => {
+      await telling.check();
+      expect(mails()[0].text).not.toMatch(/ana|bob|@/);
+      sendMail.mockReset();
+      const { id } = await db.disputes.create({ data: { type: 'x', description: P, opened_by: ana } });
+      try {
+        const waiting = (await counts()).escalation_waiting ?? 0;
+        await db.dispute_escalations.create({ data: { dispute_id: id, escalated_by: ana, created_at: new Date(Date.now() - 8 * 86_400_000) } });
+        await telling.check();
+        const [mail] = mails();
+        if (waiting === 0) {
+          expect(mail.subject).toBe('ARTeuCtion needs you: one thing to look at');
+          expect(mail.text).toContain('1 escalated dispute(s) are waiting');
+          expect(mail.text).not.toContain('domain event');
+        } else expect(mail).toBeUndefined(); // the data of a demo has one already
+      } finally { await db.disputes.delete({ where: { id } }); }
+    });
   });
 
   it('operators hear about work that needs them: every time in the room, once in the log', async () => {

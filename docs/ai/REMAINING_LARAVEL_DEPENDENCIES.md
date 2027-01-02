@@ -13,7 +13,7 @@ _Written 2026-11-03. Sections A to E were brought up to date on 2026-12-30, in t
 | PDF generation | `barryvdh/laravel-dompdf` | Settlement statements. NestJS makes them with PDFKit now. The tax receipt of a donor is JSON in Laravel, not a PDF |
 | Admin UI | Filament 4.0 (8 resources) | Every resource has a page under `/admin` in `resources/frontend` now (Section K). **Still to be decided** whether they replace Filament |
 | Commands that a person runs | 8 of 15 commands | None. `catalogue:import-csv` is `node dist/commands/import-artworks.js`, and `governance:health` is two operational alerts. Two commands only serve the tests of Laravel (`settlement:create-test`, `refund:create-test`). The others check the Laravel application itself and leave with it: `cultural:conformance`, `pilot:payment-rehearsal`, `pilot:readiness`, `release:gate`, `security:audit`, `supply-chain:audit`. All scheduled commands are ported (Section K, Scheduled work) |
-| Screen for operational alerts | none | `/admin/operations` in `resources/frontend` shows them to administrators. NestJS also writes them to the log. Nobody gets an e-mail about them |
+| Screen for operational alerts | none | `/admin/operations` in `resources/frontend` shows them to administrators. NestJS also writes them to the log, and every admin with a confirmed address gets an e-mail once a day |
 
 ## Section B: NestJS stubs (route exists, returns placeholder)
 
@@ -67,7 +67,7 @@ Stripe shadow comparison (30 days) + post-cutover webhook monitoring (30 days) +
 
 ## Section E: Next steps
 
-1. Merge the open pull requests, #32 first.
+1. Merge the open pull requests, #72 first.
 2. Decide about L4, and whether the pages under `/admin` replace Filament.
 3. Set up the staging server. Then P0.4 (Stripe) and the load test.
 
@@ -404,7 +404,7 @@ Everything on the schedule of Laravel now has a counterpart, tested on MariaDB i
 |---|---|
 | `outbox:dispatch` | `DomainEventsService`, every 30 seconds. New events were never picked up before, because they have no `next_attempt_at` |
 | Listeners for accepted offers, requested changes and outbid bidders | `EventMailsService`. An event sends at most one e-mail, recorded in `notification_records` |
-| `arteuction:check-operational-alerts` | `OperationalAlertsService`, every 5 minutes: log and the private live room `admin` (`subscribe-admin`, `admin:alert`) |
+| `arteuction:check-operational-alerts` | `OperationalAlertsService`, every 5 minutes: log, the private live room `admin` (`subscribe-admin`, `admin:alert`) and an e-mail. Every admin with a confirmed address gets it once a day for each kind of problem, for as long as it stays. It has numbers and no names |
 | `reconciliation:nightly` | `NightlyReconciliationService`, 02:00 UTC. It also catches up on the two days before |
 
 Differences from Laravel:
@@ -498,3 +498,32 @@ Tested on MariaDB in `answers-db.spec.ts`.
 - **The places of Bulgaria**, which venues need: `node dist/commands/load-places.js`, once, with the data of Laravel's `GeoSeeder` (`apps/api/data/bg-geo.json`). The container that makes the tables does it. The lines and stops of the Sofia metro (`MetroSeeder`) are not loaded, because no route of NestJS reads them. Categories of books (`BookCategorySeeder`) are made by the staff.
 
 Not shown by this: payments (the check has no key of Stripe), a certificate and a real domain, a storage of a cloud provider, and moving existing data.
+
+## Section O: Before an existing database is moved (2026-12-31)
+
+`node dist/commands/check-data.js` (in `apps/api`, with `DATABASE_URL`) says which rows need a person before NestJS takes over. The connection refuses to write, and the output has only names of checks and numbers of rows. It ends with 1 when something has to be done first:
+
+- **Migrations** of Laravel or of the API that did not run, or that the API does not know.
+- **Work that one application has started and only the same one can finish**: jobs in Laravel's queue, transfers and reversals that were started or tried, events from Stripe of the last day that are not finished (7 days for winning bids).
+- **Money that can be put right now**: a paid offer without a settlement, a refund that is not written down, a sale whose parts are not the whole or with more given back than paid.
+- **A lot that is open for bids and could not be settled** once somebody wins it.
+
+Other things are only named, because waiting for them would not help. They can be put right in NestJS after the move, or they need a decision:
+
+- **Rows that the API refuses**: something for sale, or won and not paid, in another currency than EUR or with a split profile that does not exist or does not fit.
+- **Payments that need a decision**: a paid bid or book without a settlement, a paid offer in another currency than EUR or without an event that says that the money came, an offer that somebody confirmed by hand, and a payment that Stripe reports and that belongs to no paid sale.
+- **What Laravel has given up**: older events from Stripe that are not finished, and refunds that have been waiting for more than 10 days.
+
+**A payment without a settlement**: its event from Stripe counts as processed, so nothing looks at it again, and Stripe sends an old event again only for 15 days (30 with its command line tool). The event is still in `webhook_events`:
+
+- `node dist/commands/process-event.js --offer <number of the offer>` writes the settlement of a paid, delivered or closed offer, and after it the refund when there was one. The offer keeps its status.
+- `node dist/commands/process-event.js <number of the event> --again` does the same for any other event, such as the checkout of a book. It says so and ends with 1 when money came and no sale can be settled with it. A book with a split profile that does not exist stays without a settlement until L2 is decided.
+- It only writes down whose money it is. No transfer is made, as for every sale of art or of a book: nothing pays those shares out yet.
+- The sale gets the date of that day. The nightly comparison with Stripe then reports this one day as different, and the admins hear of it for up to 30 days. Do all of them on the same day.
+- The command never takes money: it refuses the event that captures the winning bids of an auction. Nothing writes the settlement of a bid whose money was taken by hand.
+
+The command sees Laravel's queue only when it is in the database. With `QUEUE_CONNECTION=redis`, let the worker finish it first.
+
+It also names lots that are open for bids now, passwords in another format, images without small copies, and no admin with a confirmed address.
+
+It has never looked at the production database. Its tests make such rows in the test database and take them back.
