@@ -183,6 +183,8 @@ export type AuctionItem = {
     lot_number: number;
     status: 'pending' | 'open' | 'reserve_not_met' | 'sold' | 'passed' | 'canceled';
     currency: string;
+    estimate_low_cents?: number | null;
+    estimate_high_cents?: number | null;
     starting_bid_cents: number | null;
     current_bid_cents: number | null;
     bid_count: number;

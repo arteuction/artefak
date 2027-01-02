@@ -134,6 +134,14 @@ describe('AuctionListPage — list rendering', () => {
         await waitFor(() => expect(screen.getByText('Upcoming')).toBeInTheDocument());
     });
 
+    it('opens the lots of an announced auction and the results of one that is over', async () => {
+        mockGet.mockResolvedValue({ data: makePaginatedResponse([makeAuction(1, 'published'), makeAuction(2, 'closed'), makeAuction(3, 'canceled')]) });
+        render(<Wrapper><AuctionListPage /></Wrapper>);
+        expect(await screen.findByRole('link', { name: 'Lots of Test Auction 1' })).toHaveAttribute('href', '/auctions/1');
+        expect(screen.getByRole('link', { name: 'Results of Test Auction 2' })).toHaveAttribute('href', '/auctions/2');
+        expect(screen.getAllByRole('link')).toHaveLength(2);
+    });
+
     it('shows "Live" badge for live auction', async () => {
         mockGet.mockResolvedValue({
             data: makePaginatedResponse([makeAuction(1, 'live')]),

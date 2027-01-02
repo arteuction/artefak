@@ -33,6 +33,11 @@ function formatEur(cents: number, currency = 'EUR'): string {
     return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
 }
 
+/** An announced auction becomes live without a message, so the page asks. */
+const UNTIL_LIVE_MS = 60_000;
+/** In the time of the visitor, which the text names. */
+const moment = (at: string) => new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+
 export default function AuctionRoomPage() {
     const { id } = useParams<{ id: string }>();
     const queryClient = useQueryClient();
@@ -53,7 +58,7 @@ export default function AuctionRoomPage() {
             return res.data;
         },
         enabled: !!id,
-        refetchInterval: (query) => (query.state.data?.status === 'live' ? RECONCILE_MS : false),
+        refetchInterval: (query) => (query.state.data?.status === 'live' ? RECONCILE_MS : query.state.data?.status === 'published' ? UNTIL_LIVE_MS : false),
     });
 
     // Only the API knows who leads: events hide the bidder, and an automatic bid of ours raises the amount.
@@ -174,6 +179,8 @@ export default function AuctionRoomPage() {
     }
 
     const isLive = auction.status === 'live';
+    const upcoming = auction.status === 'published';
+    const notice = upcoming ? (auction.starts_at ? `Begins ${moment(auction.starts_at)}` : 'Begins soon') : auction.status === 'closed' ? 'This auction has ended' : auction.status === 'canceled' ? 'This auction was canceled' : null;
 
     return (
         <div className="max-w-4xl">
@@ -202,8 +209,10 @@ export default function AuctionRoomPage() {
                     </span>
                 )}
 
-                {/* Connection indicator */}
-                <span
+                {notice && <p className="text-sm bg-[var(--color-bg-muted)] px-3 py-1 rounded-[var(--radius-sm)]">{notice}</p>}
+
+                {/* Connection indicator: only where bids arrive */}
+                {isLive && <span
                     className={[
                         'flex items-center gap-1.5 text-xs px-2 py-1 rounded-[var(--radius-full)]',
                         connStatus === 'connected'
@@ -224,7 +233,7 @@ export default function AuctionRoomPage() {
                         ].join(' ')}
                     />
                     {connStatus === 'connected' ? 'Connected' : connStatus === 'disconnected' ? 'Reconnecting…' : 'Connecting…'}
-                </span>
+                </span>}
             </div>
 
             {auction.venue && <p className="-mt-4 mb-6 text-sm text-[var(--color-text-muted)]">{placeText(auction.venue)}</p>}
@@ -281,12 +290,15 @@ export default function AuctionRoomPage() {
                                                 ? `Starting ${formatEur(lot.starting_bid_cents, lot.currency)}`
                                                 : 'No bids yet'}
                                         </p>
-                                        <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                                        {lot.estimate_low_cents != null && lot.estimate_high_cents != null && (
+                                            <p className="text-xs text-[var(--color-text-muted)] mt-0.5">Estimate {formatEur(lot.estimate_low_cents, lot.currency)} – {formatEur(lot.estimate_high_cents, lot.currency)}</p>
+                                        )}
+                                        {!upcoming && <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
                                             {lot.bid_count} bid{lot.bid_count !== 1 ? 's' : ''}
                                             {live && (
                                                 <span className="ml-2 text-green-700 font-medium">● Just updated</span>
                                             )}
-                                        </p>
+                                        </p>}
                                     </div>
                                     <Badge variant={effectiveStatus === 'open' ? 'default' : 'draft'}>
                                         {LOT_STATUS_LABEL[effectiveStatus] ?? effectiveStatus}
@@ -320,11 +332,11 @@ export default function AuctionRoomPage() {
                 </div>
 
                 {/* Bid history sidebar */}
-                <div className="space-y-2">
+                {isLive && <div className="space-y-2">
                     <h2 className="text-sm font-medium text-[var(--color-text)] mb-3">Recent bids</h2>
                     {recentBids.length === 0 && (
                         <p className="text-xs text-[var(--color-text-faint)]">
-                            {isLive ? 'New bids appear here.' : 'The auction is not live.'}
+                            New bids appear here.
                         </p>
                     )}
                     {recentBids.map((bid, i) => (
@@ -340,7 +352,7 @@ export default function AuctionRoomPage() {
                             </span>
                         </div>
                     ))}
-                </div>
+                </div>}
             </div>
         </div>
     );
