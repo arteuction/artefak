@@ -224,6 +224,11 @@ export class RefundService {
         data: { status: (priorSucceeded + p.amountCents >= gross ? 'refunded' : 'partially_refunded') as any, updated_at: now },
       });
 
+      // All the money is back, so the book is not theirs any more. Access from another purchase or a gift stays.
+      if (priorSucceeded + p.amountCents >= gross) await tx.book_entitlements.updateMany({
+        where: { book_purchases: { stripe_payment_intent_id: p.paymentIntentId }, source: 'paid', revoked_at: null }, data: { revoked_at: now },
+      });
+
       return refund.id;
     });
 

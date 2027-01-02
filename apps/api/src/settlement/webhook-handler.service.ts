@@ -86,8 +86,8 @@ export class WebhookHandlerService {
   }
 
   private async route(event: any): Promise<void> {
-    // A connected account can have customers of its own. Their refunds are none of our sales.
-    if (event.account && /^(charge\.refunded$|refund\.)/.test(event.type)) return;
+    // A connected account can have customers of its own. Their payments and refunds are none of our sales.
+    if (event.account && !event.type.startsWith('payout.')) return;
 
     switch (event.type) {
       case 'checkout.session.completed':
@@ -137,7 +137,7 @@ export class WebhookHandlerService {
     if (offerId) {
       const sale = await this.sellNow.execute({
         offerId: Number(offerId), sessionId: session.id, paymentIntentId: piId,
-        stripeEventId: event.id, amountCents,
+        stripeEventId: event.id, amountCents, currency: session.currency ?? null,
       });
       if (sale) await this.sendConfirmation(sale.buyerId, `Artwork #${offerId}`, sale.grossCents, sale.currency);
       return;

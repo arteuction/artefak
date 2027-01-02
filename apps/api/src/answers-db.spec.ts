@@ -171,7 +171,7 @@ describeWithDb('Complete answers on MariaDB', () => {
       await refused(create({ starts_at: '2027-02-02', ends_at: '2027-02-01' }), 'after starts_at');
       const made = await create({ consignor_id: n('rival'), commission_bps: 1500, starts_at: '2027-02-01', notes: 'Fragile' });
       expect(await consignments.getConsignment(Number(made.id), n('artist'), 'artist')).toMatchObject({
-        commission_bps: 1500, notes: 'Fragile', starts_at: new Date('2027-02-01T00:00:00Z'), artwork: { id: BigInt(artwork_id) }, gallery: null, owner: { name: 'Name of artist' }, consignor: { name: 'Name of rival' },
+        commission_bps: 1500, notes: 'Fragile', starts_at: new Date('2027-02-01T00:00:00Z'), artwork: { id: BigInt(artwork_id) }, gallery: null, owner: { name: 'Name of artist' }, consignor: { id: BigInt(n('rival')), name: null }, // who has agreed to nothing
       });
       await expect(consignments.getConsignment(Number(made.id), n('buyer'), 'buyer')).rejects.toThrow(ForbiddenException);
       const listed = async (who: string, query = {}) => (await consignments.listConsignments(n(who), 'buyer', query)).data.map((row) => row.id);

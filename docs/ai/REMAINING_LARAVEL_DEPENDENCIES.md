@@ -579,3 +579,18 @@ Nobody can bring these back, so somebody has to think of them:
 - Some messages are sent a second time, such as the confirmation of a payment.
 
 Tried with a database and events that the tests make. Never tried with the real Stripe, nor with a backup of the production database.
+
+## Section R: Rules that came out of a review of the whole API (2027-01-01)
+
+Every controller, guard and money path was read by two reviewers, and each finding was checked by another one. What works differently since then:
+
+- **Consignments.** When one is for a gallery, the gallery has to approve it before it starts. A lot that the owner or consignor makes from it is a draft and goes the same way as every other lot; only staff and an owner or curator of the gallery put it on sale at once. Nothing can be sold before the consignment begins or after it ends. Somebody who was named by number is shown without a name to the other side.
+- **Offers and purchases.** Buying at a fixed price needs a confirmed e-mail address, and nobody can have more than three works that are not paid. One person can make three offers a day for a lot. No amount can be higher than Stripe takes in one payment (999,999.99).
+- **Staff** may answer for a seller, which the audit log keeps, but never about their own offer or bid.
+- **Reserve price.** The answer to a change of a lot does not have it any more.
+- **Roles.** A changed role ends the live connections of that person.
+- **Events of connected accounts** count only for payouts, and the currency of a paid offer has to be the right one.
+- **Bids with a confirmed payment.** Two requests with the same payment wait for each other.
+- **Books.** When the whole price is given back, the download ends. Open: for a book with tax the settlement has the price without tax, so a refund of the whole price is refused and stays visible as a failed event. How tax is given back has to be decided together with the split of books.
+
+Open, because somebody has to decide: how long a buyer may take to pay, how long a seller may take after a reserve that was not met, and whether staff of a gallery may bid on its lots.

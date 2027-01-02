@@ -11,10 +11,11 @@ import { PanelController } from './panel.controller';
 import { PanelService } from './panel.service';
 import { AuctionAdminController } from './auction-admin.controller';
 import { AuctionAdminService } from './auction-admin.service';
+import { GatewayModule } from '../realtime/gateway.module';
 import { AuctionModule } from '../auction/auction.module';
 
 @Module({
-  imports: [AuctionModule],
+  imports: [AuctionModule, GatewayModule],
   controllers: [AdminController, PanelController, AuctionAdminController, OpsController, EvidenceController, ApiClientController, PartnerController, DomainEventController],
   providers: [AdminService, PanelService, AuctionAdminService, OpsService, BackOfficeService, ApiClientsService, ArtmetroAdminService],
 })

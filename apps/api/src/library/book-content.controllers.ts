@@ -2,6 +2,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../auth/auth.types';
+import { PerMinute } from '../common/rate-limit';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
@@ -23,6 +24,7 @@ export class BookAuthorsController {
 
   @Post(':book/authors') @HttpCode(201) @UseGuards(JwtAuthGuard) @ApiBearerAuth()
   @ApiOperation({ summary: 'Add book author with a share of the author pool' })
+  @PerMinute(20)
   store(@Param('book') book: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Json) { return this.content.addAuthor(book, user, body); }
 
   @Patch(':book/authors/:bookAuthor') @UseGuards(JwtAuthGuard) @ApiBearerAuth()

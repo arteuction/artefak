@@ -14,6 +14,7 @@ export interface SellNowPayment {
   stripeEventId:   string;
   /** checkout session amount_total, when Stripe sent it */
   amountCents:     number | null;
+  currency?: string | null;
 }
 
 interface OfferRow {
@@ -61,6 +62,8 @@ export class SettleSellNowService {
       const grossCents = Number(offer.agreed_price_cents ?? offer.offered_price_cents);
       if (p.amountCents !== null && p.amountCents !== grossCents)
         throw new Error(`Sell-now offer ${p.offerId}: expected ${grossCents} cents, Stripe sent ${p.amountCents}.`);
+      if (p.currency && p.currency.toUpperCase() !== offer.currency.toUpperCase())
+        throw new Error(`Sell-now offer ${p.offerId}: expected ${offer.currency}, Stripe sent ${p.currency}.`);
 
       const lot = await tx.art_lots.findUnique({
         where:  { id: offer.art_lot_id },

@@ -138,6 +138,22 @@ describeWithDb('Paid bids and auction fulfilment on MariaDB', () => {
         expect(stripe.cancelPaymentIntent).not.toHaveBeenCalled();
       });
 
+      it('two requests with one payment wait for each other, so a refusal does not take the money from a bid', async () => {
+        const item = await openItem();
+        const payment = await unconfirmed(item);
+        let running = 0; let most = 0;
+        const answer = await stripe.retrievePaymentIntent();
+        stripe.retrievePaymentIntent.mockImplementation(async () => { most = Math.max(most, ++running); await new Promise((next) => { setTimeout(next, 100); }); running--; return answer; });
+        await Promise.all([1, 2, 3].map(() => bid(item, bob, 1500, item.auction, payment)));
+        expect(most).toBe(1);
+        expect(await db.cache_locks.count({ where: { key: { contains: payment.paymentIntentId } } })).toBe(0);
+        // A payment for a maximum is not one for a bid.
+        stripe.retrievePaymentIntent.mockResolvedValueOnce({ ...answer, metadata: { ...answer.metadata, maximum: 'true' } });
+        await expect(bid(await openItem(), alice, 1500, item.auction, payment)).rejects.toMatchObject({ status: 404 });
+        stripe.retrievePaymentIntent.mockResolvedValueOnce({ ...answer, metadata: { ...answer.metadata, maximum: 'true' } });
+        await expect(bid(item, bob, 1500, item.auction, payment)).rejects.toThrow('made for something else');
+      });
+
       it('somebody was faster: the money is released', async () => {
         const item = await openItem();
         const payment = await unconfirmed(item);

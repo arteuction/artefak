@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
+import { PerMinute } from '../common/rate-limit';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { GalleryService } from './gallery.service';
@@ -65,6 +66,7 @@ export class GalleryController {
   }
 
   @Post(':gallery/staff')
+  @PerMinute(20)
   @HttpCode(201)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()

@@ -2,6 +2,7 @@ import {
   HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException,
 } from '@nestjs/common';
 import { appUrl } from '../common/public-urls';
+import { inTurn } from '../common/one-at-a-time';
 import { PrismaService } from '../prisma.service';
 import { type PaymentAuthorization, StripeService } from '../stripe/stripe.service';
 import { BidConcurrencyService } from './bid-concurrency.service';
@@ -22,6 +23,10 @@ export const CONFIRMATION_MINUTES = 15;
  * The bank may ask the bidder to confirm. Then nothing is reserved yet, and the same request comes
  * again with the confirmed payment.
  */
+interface PaidBid {
+  auction: string; auctionItemId: number; bidderId: number; amountCents: number; payment: CardPayment; automatic?: boolean; ipAddress?: string;
+}
+
 @Injectable()
 export class BidPaymentService {
   private readonly logger = new Logger(BidPaymentService.name);
@@ -33,9 +38,11 @@ export class BidPaymentService {
   ) {}
 
   /** With `automatic` the amount is a maximum. The card reserves all of it, and only the price of the lot is taken later. */
-  async placeBid(params: {
-    auction: string; auctionItemId: number; bidderId: number; amountCents: number; payment: CardPayment; automatic?: boolean; ipAddress?: string;
-  }) {
+  placeBid(params: PaidBid) {
+    return this.alone(params.payment, () => this.place(params));
+  }
+
+  private async place(params: PaidBid) {
     const { auctionItemId, bidderId, automatic = false } = params;
     const auction = /^\d+$/.test(params.auction) ? { id: BigInt(params.auction) } : { slug: params.auction };
     const item = await this.prisma.auctionItem.findFirst({
@@ -66,7 +73,11 @@ export class BidPaymentService {
   }
 
   /** The winner authorizes the payment again after the first authorization has expired. */
-  async reAuthorize(auctionItemId: number, userId: number, payment: CardPayment) {
+  reAuthorize(auctionItemId: number, userId: number, payment: CardPayment) {
+    return this.alone(payment, () => this.renew(auctionItemId, userId, payment));
+  }
+
+  private async renew(auctionItemId: number, userId: number, payment: CardPayment) {
     const bid = await this.prisma.bid.findFirst({
       where: { auction_item_id: BigInt(auctionItemId), user_id: BigInt(userId), status: 'won' },
       select: { id: true, amount_cents: true, payment_status: true, auction_item: { select: { auction_id: true, auction: { select: { currency: true } } } } },
@@ -92,6 +103,14 @@ export class BidPaymentService {
     return { bid: { id: bid.id, payment_status: 'authorized', authorization_expires_at: expiresAt } };
   }
 
+  /**
+   * The same confirmed payment can come in two requests at the same moment. If one is refused, it releases the money,
+   * and a bid of the other would stand on nothing. So the second waits for the first.
+   */
+  private alone<T>(payment: CardPayment, work: () => Promise<T>): Promise<T> {
+    return 'paymentIntentId' in payment ? inTurn(this.prisma, `payment:${payment.paymentIntentId}`.slice(0, 200), 60, work) : work();
+  }
+
   /** `purpose` says what the payment is for. A confirmed payment must have been made for the same thing. */
   private async authorize(amountCents: number, currency: string, payment: CardPayment, purpose: Record<string, string>): Promise<{ id: string; expiresAt: Date }> {
     if (!this.stripe.enabled) throw new ServiceUnavailableException('Payments are not configured.');
@@ -107,7 +126,7 @@ export class BidPaymentService {
       throw err;
     }
     if ('paymentIntentId' in payment && !(intent.amountCents === amountCents && intent.currency === currency.toUpperCase()
-      && Object.entries(metadata).every(([key, value]) => intent.metadata[key] === value)))
+      && Object.entries(metadata).every(([key, value]) => intent.metadata[key] === value) && intent.metadata['maximum'] === purpose['maximum']))
       throw new UnprocessableEntityException('This payment was made for something else.');
 
     const late = Date.now() - intent.createdAt.getTime() > CONFIRMATION_MINUTES * 60_000;

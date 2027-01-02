@@ -29,6 +29,7 @@ const mockTx = {
   transfer_outbox:     { updateMany: fn(), update: fn(), findMany: fn() },
   transfer_reversal_orders: { create: fn() },
   settlements:         { update: fn() },
+  book_entitlements:   { updateMany: fn() },
 };
 const mockPrisma = { $transaction: fn() };
 

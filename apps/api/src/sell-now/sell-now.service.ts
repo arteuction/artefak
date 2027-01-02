@@ -3,6 +3,7 @@ import {
 } from '@nestjs/common';
 import type { Prisma, sell_now_offers } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.types';
+import { recordAudit } from '../admin/audit';
 import { appUrl } from '../common/public-urls';
 import { assertDirectSale, sellsLot } from '../art-lot/lot-rules';
 import { euro } from '../common/input';
@@ -24,6 +25,12 @@ interface LockedLot {
   buy_now_price_cents: bigint | null; buy_now_expires_at: Date | null; currency: string; split_profile_key: string;
 }
 
+/** Stripe takes no more in one payment. */
+const MOST_CENTS = 99_999_999;
+/** So that one person cannot take every work off sale, or fill the list of a seller. */
+const UNPAID_AT_ONCE = 3;
+const OFFERS_A_DAY = 3;
+
 const isStaff = (user: AuthenticatedUser) => user.role === 'admin' || user.role === 'operator';
 
 @Injectable()
@@ -37,6 +44,7 @@ export class SellNowService {
     if (!Number.isInteger(dto.offered_price_cents) || dto.offered_price_cents <= 0) {
       throw new BadRequestException('offered_price_cents must be a positive integer');
     }
+    if (dto.offered_price_cents > MOST_CENTS) throw new UnprocessableEntityException('This amount is too high for one payment.');
 
     return this.withLockedLot(BigInt(artLotId), async (tx, lot, now) => {
       if (lot.status !== 'active') throw new UnprocessableEntityException(`The lot is not available for offers (status: ${lot.status}).`);
@@ -47,6 +55,8 @@ export class SellNowService {
         select: { id: true },
       });
       if (active) throw new UnprocessableEntityException('You already have an active offer on this lot.');
+      const today = { art_lot_id: lot.id, buyer_id: BigInt(buyerId), created_at: { gt: new Date(now.getTime() - 864e5) } };
+      if (await tx.sell_now_offers.count({ where: today }) >= OFFERS_A_DAY) throw new UnprocessableEntityException(`You have made ${OFFERS_A_DAY} offers for this lot within a day. Please try again tomorrow.`);
 
       const offer = await tx.sell_now_offers.create({
         data: {
@@ -68,6 +78,11 @@ export class SellNowService {
       if (lot.buy_now_price_cents === null) throw new UnprocessableEntityException('The lot has no fixed price.');
       if (lot.buy_now_expires_at !== null && lot.buy_now_expires_at < now)
         throw new UnprocessableEntityException('The Buy Now window for this lot has expired.');
+      // The lock makes simultaneous purchases of one person wait for each other.
+      const [person] = await tx.$queryRaw<{ email_verified_at: Date | null }[]>`SELECT email_verified_at FROM users WHERE id = ${BigInt(buyerId)} FOR UPDATE`;
+      if (!person?.email_verified_at) throw new UnprocessableEntityException('Please confirm your e-mail address first. You find the link in your mailbox.');
+      if (await tx.sell_now_offers.count({ where: { buyer_id: BigInt(buyerId), status: 'accepted' } }) >= UNPAID_AT_ONCE)
+        throw new UnprocessableEntityException(`You have ${UNPAID_AT_ONCE} works that are not paid yet. Please pay for one of them first.`);
 
       const offer = await tx.sell_now_offers.create({
         data: {
@@ -124,8 +139,10 @@ export class SellNowService {
     if (!Number.isInteger(counterPriceCents) || counterPriceCents <= 0) {
       throw new BadRequestException('counter_price_cents must be a positive integer');
     }
+    if (counterPriceCents > MOST_CENTS) throw new UnprocessableEntityException('This amount is too high for one payment.');
     return this.withLockedOffer(offerId, async (tx, lot, offer, now) => {
       this.assertParty(user, [lot.consignor_id], 'Only the seller may make a counter-offer.');
+      await this.decidesForSeller(tx, user, lot, offer, 'offer.countered');
       if (offer.status !== 'submitted') throw new UnprocessableEntityException(`Can only counter a submitted offer (status: ${offer.status}).`);
       const updated = await tx.sell_now_offers.update({
         where: { id: offer.id }, data: { counter_price_cents: BigInt(counterPriceCents), status: 'countered', updated_at: now },
@@ -150,6 +167,7 @@ export class SellNowService {
         ? [lot.consignor_id, offer.offered_price_cents]
         : [offer.buyer_id, offer.counter_price_cents!];
       this.assertParty(user, [decider], 'The other side has to accept this offer.');
+      if (offer.status === 'submitted') await this.decidesForSeller(tx, user, lot, offer, 'offer.accepted');
       if (lot.status !== 'active') throw new UnprocessableEntityException(`The lot is no longer available (status: ${lot.status}).`);
 
       const accepted = await tx.sell_now_offers.update({
@@ -273,6 +291,12 @@ export class SellNowService {
     });
     if (!offer) throw new NotFoundException(`Offer ${offerId} not found`);
     return offer;
+  }
+
+  /** Staff may answer for a seller, but not about an offer of their own. The audit log keeps who did it. */
+  private async decidesForSeller(tx: Prisma.TransactionClient, user: AuthenticatedUser, lot: LockedLot, offer: sell_now_offers, action: string): Promise<void> {
+    if (Number(offer.buyer_id) === user.id) throw new ForbiddenException('Nobody decides about their own offer.');
+    if (lot.consignor_id === null || Number(lot.consignor_id) !== user.id) await recordAudit(tx, user.id, 'SellNowOffer', offer.id, action, { for_seller: lot.consignor_id && Number(lot.consignor_id) });
   }
 
   private assertParty(user: AuthenticatedUser, parties: Array<bigint | null>, message: string): void {

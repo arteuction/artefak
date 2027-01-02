@@ -43,6 +43,7 @@ export class ReserveService {
       const { item, reserve } = await this.lockUndecided(tx, reserveId, itemId);
       const best = await this.lots.highestBid(tx, item.id);
       if (!best) throw new UnprocessableEntityException(`No accepted bid found on item #${item.id} to waive reserve for.`);
+      if (Number(best.user_id) === user.id) throw new ForbiddenException('Nobody decides about their own bid.');
 
       const now = new Date();
       const updated = await tx.reserves.update({
@@ -89,6 +90,7 @@ export class ReserveService {
 
     return this.prisma.$transaction(async (tx) => {
       const { reserve } = await this.lockUndecided(tx, reserveId, itemId);
+      if (Number((await this.lots.highestBid(tx, itemId))?.user_id) === user.id) throw new ForbiddenException('Nobody decides about their own bid.');
       if (BigInt(cents) <= reserve.highest_bid_cents)
         throw new UnprocessableEntityException(`Counter-offer of ${cents} cents must exceed the highest bid of ${reserve.highest_bid_cents} cents.`);
       if (BigInt(cents) >= reserve.reserve_price_cents)

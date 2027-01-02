@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ConflictException } from '@nestjs/common';
 import type { PrismaService } from '../prisma.service';
 
 /**
@@ -18,4 +19,12 @@ export async function oneAtATime(prisma: PrismaService, name: string, seconds: n
   } finally {
     await prisma.cache_locks.deleteMany({ where: { key, owner } });
   }
+}
+
+/** As `oneAtATime`, but waits until the other one is ready. */
+export async function inTurn<T>(prisma: PrismaService, name: string, seconds: number, work: () => Promise<T>): Promise<T> {
+  let result: T | undefined;
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await new Promise((next) => { setTimeout(next, 150); }))
+    if (await oneAtATime(prisma, name, seconds, async () => { result = await work(); })) return result as T;
+  throw new ConflictException('The same request is still being processed. Please look at the result in a moment.');
 }

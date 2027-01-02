@@ -74,7 +74,11 @@ describeWithDb('Admin area on MariaDB', () => {
     await expect(users.updateUser(admin.id, { role: 'buyer' }, admin)).rejects.toThrow(UnprocessableEntityException);
     await expect(users.updateUser(buyer, { role: 'king' }, admin)).rejects.toThrow(UnprocessableEntityException);
     await expect(users.updateUser(999_999_999, { role: 'artist' }, admin)).rejects.toThrow(NotFoundException);
-    expect((await users.updateUser(buyer, { role: 'artist' }, admin)).role).toBe('artist');
+    const ended: number[] = [];
+    const live = new AdminService(db, { disconnectUser: async (id: number) => { ended.push(id); } } as any);
+    expect((await live.updateUser(buyer, { role: 'artist' }, admin)).role).toBe('artist');
+    await live.updateUser(buyer, { role: 'artist' }, admin); // nothing changes
+    expect(ended).toEqual([buyer]);
     const log = await office.auditLog({ subject_id: String(buyer), action: 'user.role_changed' });
     expect(log.data).toMatchObject([{ actor_id: BigInt(admin.id), payload: { from: 'buyer', to: 'artist' }, users: { name: 'admin' } }]);
     expect((await office.auditEntry(Number(log.data[0].id))).data.subject_type).toBe('App\\Models\\User');
