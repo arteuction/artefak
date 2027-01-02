@@ -2,6 +2,7 @@
 import { Test } from '@nestjs/testing';
 import { NestFastifyApplication, FastifyAdapter } from '@nestjs/platform-fastify';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
 import { BookCategoryAdminController } from '../book-category/book-category.controller';
 import { BookCategoryService } from '../book-category/book-category.service';
 import { BookAuthorsController, BookFilesController, LibraryStaffController } from './book-content.controllers';
@@ -24,7 +25,7 @@ describe('Library content routes', () => {
     const module = await Test.createTestingModule({
       controllers: [BookAuthorsController, BookFilesController, LibraryStaffController, BookCategoryAdminController],
       providers: [BookContentService, LibraryService, BookCategoryService].map((provide) => ({ provide, useValue: recorder })),
-    }).overrideGuard(JwtAuthGuard).useValue(guard).compile();
+    }).overrideGuard(JwtAuthGuard).useValue(guard).overrideGuard(OptionalJwtAuthGuard).useValue(guard).compile();
     app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
     await app.init();
     await app.getHttpAdapter().getInstance().ready();

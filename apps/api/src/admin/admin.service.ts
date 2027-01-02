@@ -195,16 +195,22 @@ export class AdminService {
   /** With the number and the sum of the transfers of each status, as in Laravel. */
   async listTransferOutbox(query: Query = {}) {
     const [page, groups] = await Promise.all([
-      paged(this.prisma.transfer_outbox, { where: filterOf(query, 'status', TRANSFER_STATUSES), orderBy: { id: 'desc' } }, query),
+      paged(this.prisma.transfer_outbox, {
+        where: filterOf(query, 'status', TRANSFER_STATUSES), orderBy: { id: 'desc' }, include: { settlement_lines: { select: { settlement_id: true, recipient_type: true, entity_name: true } } },
+      }, query),
       this.prisma.transfer_outbox.groupBy({ by: ['status'], _count: true, _sum: { amount_cents: true } }),
     ]);
-    return { ...page, summary: Object.fromEntries(groups.map((g) => [g.status, { cnt: g._count, total_cents: g._sum.amount_cents ?? 0 }])) };
+    return { ...page, data: page.data.map(({ settlement_lines, ...row }) => ({ ...row, ...settlement_lines })), summary: Object.fromEntries(groups.map((g) => [g.status, { cnt: g._count, total_cents: g._sum.amount_cents ?? 0 }])) };
   }
 
   async getTransferOutboxItem(id: number) {
-    const item = await this.prisma.transfer_outbox.findUnique({ where: { id: BigInt(id) } });
+    const item = await this.prisma.transfer_outbox.findUnique({
+      where: { id: BigInt(id) },
+      include: { settlement_lines: { select: { id: true, settlement_id: true, recipient_type: true, user_id: true, entity_name: true, amount_cents: true, currency: true, status: true } } },
+    });
     if (!item) throw new NotFoundException(`Transfer outbox item ${id} not found`);
-    return item;
+    const { settlement_lines: settlement_line, ...row } = item;
+    return { ...row, settlement_line };
   }
 
   // ── Settlement lines / disburse ──────────────────────────────────────────────

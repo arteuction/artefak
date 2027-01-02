@@ -1,5 +1,4 @@
-import { PerMinute } from '../common/rate-limit';
-import { Controller, Get, Post, Body, Param, ParseIntPipe, UseGuards, HttpCode } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, ParseIntPipe, Query, UseGuards, HttpCode } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -21,9 +20,11 @@ export class AuctionItemsController {
   ) {}
 
   @Get(':item/bid-history')
-  @ApiOperation({ summary: 'Full bid history for auction item (public)' })
-  bidHistory(@Param('item', ParseIntPipe) itemId: number) {
-    return this.auctionService.getBidHistory(itemId);
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Own bids on an open item, or all bids on one that is decided' })
+  bidHistory(@Param('item', ParseIntPipe) itemId: number, @CurrentUser() user: AuthenticatedUser, @Query() query: Record<string, unknown>) {
+    return this.auctionService.getBidHistory(itemId, user.id, query);
   }
 
   @Post(':item/re-authorize')
@@ -64,24 +65,5 @@ export class AuctionItemsController {
   @ApiOperation({ summary: 'Confirm delivery and record the new owner' })
   confirmDelivery(@Param('item', ParseIntPipe) itemId: number, @Body() body?: { notes?: string }) {
     return this.fulfillment.confirmDelivery(itemId, body);
-  }
-
-  /**
-   * POST /api/v1/auction-items/:item/checkout-session
-   * Creates a Stripe checkout URL for the auction winner to complete payment.
-   * Only callable by the winner; item must be in 'won' status.
-   */
-  @Post(':item/checkout-session')
-  @PerMinute(10)
-  @HttpCode(201)
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Create Stripe checkout session for auction item winner' })
-  checkoutSession(
-    @Param('item', ParseIntPipe) itemId: number,
-    @Body() body: { success_url: string; cancel_url: string },
-    @CurrentUser() user: AuthenticatedUser,
-  ) {
-    return this.auctionService.createCheckoutSession(itemId, user.id, body);
   }
 }

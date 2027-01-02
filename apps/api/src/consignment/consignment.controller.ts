@@ -1,13 +1,9 @@
-import {
-  Controller, Get, Post, Param, Body, Query,
-  DefaultValuePipe, ParseIntPipe, UseGuards, HttpCode,
-} from '@nestjs/common';
+import { Controller, Get, Post, Param, Body, Query, ParseIntPipe, UseGuards, HttpCode } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { ConsignmentService } from './consignment.service';
-import type { ConsignmentInput, ConsignmentLotInput } from './consignment.service';
 
 @ApiTags('consignments')
 @ApiBearerAuth()
@@ -17,14 +13,9 @@ export class ConsignmentController {
   constructor(private readonly consignmentService: ConsignmentService) {}
 
   @Get()
-  @ApiOperation({ summary: 'List consignments (own, or all for admin/operator)' })
-  list(
-    @CurrentUser() user: AuthenticatedUser,
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-    @Query('status') status?: string,
-  ) {
-    return this.consignmentService.listConsignments(user.id, user.role, page, perPage, status);
+  @ApiOperation({ summary: 'List consignments (own, or all for admin/operator); filter: status' })
+  list(@CurrentUser() user: AuthenticatedUser, @Query() query: Record<string, unknown>) {
+    return this.consignmentService.listConsignments(user.id, user.role, query);
   }
 
   @Get(':consignment')
@@ -41,7 +32,7 @@ export class ConsignmentController {
   @ApiOperation({ summary: 'Create a consignment' })
   create(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: ConsignmentInput,
+    @Body() body: Record<string, unknown>,
   ) {
     return this.consignmentService.createConsignment(user, body);
   }
@@ -66,9 +57,9 @@ export class ConsignmentController {
   requestChanges(
     @Param('consignment', ParseIntPipe) id: number,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { reason: string },
+    @Body() body: Record<string, unknown>,
   ) {
-    return this.consignmentService.requestChanges(id, user, body?.reason);
+    return this.consignmentService.requestChanges(id, user, body);
   }
 
   @Post(':consignment/create-lot')
@@ -77,7 +68,7 @@ export class ConsignmentController {
   createLot(
     @Param('consignment', ParseIntPipe) id: number,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: ConsignmentLotInput,
+    @Body() body: Record<string, unknown>,
   ) {
     return this.consignmentService.createLot(id, user, body);
   }

@@ -25,14 +25,15 @@ export class AuctionFulfillmentService {
     const notes = optionalText(dto.notes, 'notes', 2000);
 
     return this.withLockedItem(itemId, async (tx, item, now) => {
-      if (item.winner_user_id !== BigInt(userId)) throw new ForbiddenException('Only the winner gives the shipping address.');
+      const winnerId = item.winner_user_id ?? item.bids_auction_items_winning_bid_idTobids?.user_id; // lots that were closed elsewhere have only the bid
+      if (winnerId !== BigInt(userId)) throw new ForbiddenException('Only the winner gives the shipping address.');
       if (item.fulfillment_status !== 'paid' && item.fulfillment_status !== 'preparing')
         throw new UnprocessableEntityException(`The address can be given after payment and before shipment (status: ${item.fulfillment_status}).`);
       await assertNotRefunded(tx, item.bids_auction_items_winning_bid_idTobids?.stripe_payment_intent_id);
       await this.setStatus(tx, item.id, 'preparing', now);
       return tx.auction_fulfillments.upsert({
         where:  { auction_item_id: item.id },
-        create: { auction_item_id: item.id, winner_user_id: item.winner_user_id, ...address, notes, created_at: now, updated_at: now },
+        create: { auction_item_id: item.id, winner_user_id: winnerId, ...address, notes, created_at: now, updated_at: now },
         update: { ...address, notes, updated_at: now },
       });
     });
@@ -113,6 +114,6 @@ export class AuctionFulfillmentService {
 const ITEM = {
   auction_fulfillments: true,
   art_lots: { select: { consignor_id: true, currency: true } },
-  bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, stripe_payment_intent_id: true } },
+  bids_auction_items_winning_bid_idTobids: { select: { user_id: true, amount_cents: true, stripe_payment_intent_id: true } },
 } as const;
 type LockedItem = Prisma.AuctionItemGetPayload<{ include: typeof ITEM }>;

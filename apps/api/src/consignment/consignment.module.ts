@@ -1,10 +1,9 @@
 import { Module } from '@nestjs/common';
 import { ConsignmentController } from './consignment.controller';
-import { ActiveConsignmentsController } from './active-consignments.controller';
 import { ConsignmentService } from './consignment.service';
 
 @Module({
-  controllers: [ConsignmentController, ActiveConsignmentsController],
+  controllers: [ConsignmentController],
   providers: [ConsignmentService],
   exports: [ConsignmentService],
 })

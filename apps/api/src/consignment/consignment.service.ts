@@ -1,30 +1,20 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { logged, loggedCreate } from '../common/activity-log';
 import type { consignments, Prisma } from '@prisma/client';
-import { FINISHED_LOTS, assertNotForSale, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, worksAtGallery, type LotPrices } from '../art-lot/lot-rules';
+import { FINISHED_LOTS, assertNotForSale, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, splitProfile, worksAtGallery } from '../art-lot/lot-rules';
 import { listAgain } from '../art-lot/mark-lot-sold';
 import type { AuthenticatedUser } from '../auth/auth.types';
-import { filterOf } from '../common/paged';
+import { euro, moment, optionalText, optionalWhole, text } from '../common/input';
+import { filterOf, paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
-import { SplitProfile } from '../settlement/split-profile';
 
-export interface ConsignmentInput {
-  artwork_id: number; consignor_id?: number; gallery_id?: number | null; commission_bps?: number;
-  starts_at?: string; ends_at?: string; notes?: string;
-}
-export interface ConsignmentLotInput extends LotPrices { sale_mode?: string; split_profile_key?: string; currency?: string }
+type Json = Record<string, unknown>;
 
 const CONSIGNMENT_STATUSES = ['draft', 'active', 'expired', 'terminated', 'completed'] as const;
+const PERSON = { select: { id: true, name: true } } as const;
 
-/** A lot with one of these statuses no longer holds the artwork. */
-
-function dateOrNull(value: string | undefined, field: string): Date | null {
-  if (value === undefined || value === null) return null;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) throw new UnprocessableEntityException(`${field} must be a date.`);
-  return date;
-}
+const momentOrNull = (value: unknown, field: string): Date | null => (value === undefined || value === null || value === '' ? null : moment(value, field));
 
 const isParty = (c: { owner_id: bigint; consignor_id: bigint }, userId: number) =>
   Number(c.owner_id) === userId || Number(c.consignor_id) === userId;
@@ -33,38 +23,19 @@ const isParty = (c: { owner_id: bigint; consignor_id: bigint }, userId: number) 
 export class ConsignmentService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listConsignments(userId: number, role: string, page = 1, perPage = 20, status?: string) {
-    const skip = (page - 1) * perPage;
-    const where = {
-      ...filterOf({ status }, 'status', CONSIGNMENT_STATUSES),
-      ...(isStaffRole(role) ? {} : { OR: [{ owner_id: BigInt(userId) }, { consignor_id: BigInt(userId) }] }),
-    };
-
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.consignments.findMany({
-        where,
-        select: {
-          id: true, artwork_id: true, gallery_id: true, commission_bps: true, status: true, notes: true,
-          starts_at: true, ends_at: true, created_at: true,
-          artworks: { select: { id: true, title: true, slug: true, medium: true, status: true } },
-          galleries: { select: { id: true, name: true, slug: true } },
-        },
-        orderBy: [{ created_at: 'desc' }],
-        skip,
-        take: perPage,
-      }),
-      this.prisma.consignments.count({ where }),
-    ]);
-
-    return {
-      data: data.map(({ artworks: artwork, galleries: gallery, ...consignment }) => ({ ...consignment, artwork, gallery })),
-      meta: {
-        current_page: page,
-        last_page: Math.max(1, Math.ceil(Number(total) / perPage)),
-        per_page: perPage,
-        total: Number(total),
+  /** Staff see all, everybody else those in which they are the owner or the consignor. */
+  async listConsignments(userId: number, role: string, query: Json = {}) {
+    const { data, meta } = await paged(this.prisma.consignments, {
+      where: { ...filterOf(query, 'status', CONSIGNMENT_STATUSES), ...(isStaffRole(role) ? {} : { OR: [{ owner_id: BigInt(userId) }, { consignor_id: BigInt(userId) }] }) },
+      select: {
+        id: true, artwork_id: true, gallery_id: true, commission_bps: true, status: true, notes: true,
+        starts_at: true, ends_at: true, created_at: true,
+        artworks: { select: { id: true, title: true, slug: true, medium: true, status: true } },
+        galleries: { select: { id: true, name: true, slug: true } },
       },
-    };
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+    }, query);
+    return { data: data.map(({ artworks: artwork, galleries: gallery, ...consignment }) => ({ ...consignment, artwork, gallery })), meta };
   }
 
   async getConsignment(consignmentId: number, userId: number, role: string) {
@@ -73,6 +44,7 @@ export class ConsignmentService {
       include: {
         artworks: { select: { id: true, title: true, slug: true, medium: true } },
         galleries: { select: { id: true, name: true, slug: true } },
+        users_consignments_owner_idTousers: PERSON, users_consignments_consignor_idTousers: PERSON,
       },
     });
     if (!consignment) throw new NotFoundException(`Consignment ${consignmentId} not found`);
@@ -80,32 +52,34 @@ export class ConsignmentService {
         && !(await worksAtGallery(this.prisma, consignment.gallery_id, userId))) {
       throw new ForbiddenException('Access denied');
     }
-    return consignment;
+    const { artworks: artwork, galleries: gallery, users_consignments_owner_idTousers: owner, users_consignments_consignor_idTousers: consignor, ...rest } = consignment;
+    return { ...rest, artwork, gallery, owner, consignor };
   }
 
   /** The current owner of the artwork, or staff on their behalf, entrusts it to a consignor. */
-  async createConsignment(user: AuthenticatedUser, dto: ConsignmentInput) {
-    const commission = dto.commission_bps ?? 0;
-    if (!Number.isInteger(commission) || commission < 0 || commission > 10_000)
-      throw new UnprocessableEntityException('commission_bps must be a whole number from 0 to 10000.');
-    const startsAt = dateOrNull(dto.starts_at, 'starts_at');
-    const endsAt   = dateOrNull(dto.ends_at, 'ends_at');
+  async createConsignment(user: AuthenticatedUser, dto: Json = {}) {
+    const commission = optionalWhole(dto.commission_bps, 'commission_bps', 0, 10_000) ?? 0;
+    const consignor = optionalWhole(dto.consignor_id, 'consignor_id', 1);
+    const gallery = optionalWhole(dto.gallery_id, 'gallery_id', 1);
+    const notes = optionalText(dto.notes, 'notes', 2000);
+    const startsAt = momentOrNull(dto.starts_at, 'starts_at');
+    const endsAt   = momentOrNull(dto.ends_at, 'ends_at');
     if (startsAt && endsAt && endsAt <= startsAt) throw new UnprocessableEntityException('ends_at must be after starts_at.');
 
     const ownerId = await currentOwnerId(this.prisma, dto.artwork_id);
     if (!isStaffRole(user.role) && Number(ownerId) !== user.id) throw new ForbiddenException('Only the owner of the artwork may consign it.');
-    const consignorId = dto.consignor_id == null ? ownerId : BigInt(dto.consignor_id);
+    const consignorId = consignor === null ? ownerId : BigInt(consignor);
     if (!(await this.prisma.user.findUnique({ where: { id: consignorId }, select: { id: true } })))
       throw new UnprocessableEntityException(`User ${consignorId} does not exist.`);
-    if (dto.gallery_id != null && !(await this.prisma.galleries.findUnique({ where: { id: BigInt(dto.gallery_id) }, select: { id: true } })))
-      throw new UnprocessableEntityException(`Gallery ${dto.gallery_id} does not exist.`);
+    if (gallery !== null && !(await this.prisma.galleries.findUnique({ where: { id: BigInt(gallery) }, select: { id: true } })))
+      throw new UnprocessableEntityException(`Gallery ${gallery} does not exist.`);
 
     const now = new Date();
     return this.prisma.consignments.create({
       data: {
-        artwork_id: BigInt(dto.artwork_id), owner_id: ownerId, consignor_id: consignorId,
-        gallery_id: dto.gallery_id == null ? null : BigInt(dto.gallery_id), commission_bps: commission, status: 'draft',
-        starts_at: startsAt, ends_at: endsAt, notes: dto.notes ?? null, created_at: now, updated_at: now,
+        artwork_id: BigInt(dto.artwork_id as number), owner_id: ownerId, consignor_id: consignorId,
+        gallery_id: gallery === null ? null : BigInt(gallery), commission_bps: commission, status: 'draft',
+        starts_at: startsAt, ends_at: endsAt, notes, created_at: now, updated_at: now,
       },
     });
   }
@@ -129,9 +103,8 @@ export class ConsignmentService {
   }
 
   /** The gallery asks for changes. The consignment stays a draft. */
-  async requestChanges(id: number, user: AuthenticatedUser, reason: string) {
-    if (typeof reason !== 'string' || !reason.trim() || reason.length > 2000)
-      throw new UnprocessableEntityException('reason is required, at most 2000 characters.');
+  async requestChanges(id: number, user: AuthenticatedUser, dto: Json = {}) {
+    const reason = text(dto.reason, 'reason', 2000);
     return this.withLocked(id, async (tx, c) => {
       await this.assertReviewer(tx, c, user);
       if (c.status !== 'draft') throw new UnprocessableEntityException(`Cannot request changes with status '${c.status}'.`);
@@ -141,11 +114,11 @@ export class ConsignmentService {
   }
 
   /** An active consignment is put up for sale. It has one unfinished lot at a time. */
-  async createLot(id: number, user: AuthenticatedUser, dto: ConsignmentLotInput) {
+  async createLot(id: number, user: AuthenticatedUser, dto: Json = {}) {
     const prices = lotPrices(dto);
-    assertSaleMode(dto.sale_mode, prices.buy_now_price_cents);
-    if (dto.currency !== undefined && !/^[A-Z]{3}$/.test(dto.currency)) throw new UnprocessableEntityException('currency must have three letters.');
-    const profile = this.splitProfile(dto.split_profile_key, user);
+    const sale_mode = assertSaleMode(dto.sale_mode, prices.buy_now_price_cents);
+    const currency = euro(dto.currency);
+    const profile = splitProfile(dto.split_profile_key, user, sale_mode);
 
     return this.withLocked(id, async (tx, c) => {
       if (!isStaffRole(user.role) && !isParty(c, user.id) && !(await worksAtGallery(tx, c.gallery_id, user.id, ['owner', 'curator'])))
@@ -161,15 +134,15 @@ export class ConsignmentService {
       const lot = await loggedCreate(tx, 'art_lots', () => tx.art_lots.create({
         data: {
           artwork_id: c.artwork_id, consignor_id: c.consignor_id, gallery_id: c.gallery_id, consignment_id: c.id,
-          artwork_revision_id: revision?.id ?? null, sale_mode: dto.sale_mode as any, status: 'active',
-          split_profile_key: profile, currency: dto.currency ?? 'EUR', starting_bid_cents: 0n, ...prices,
+          artwork_revision_id: revision?.id ?? null, sale_mode, status: 'active',
+          split_profile_key: profile, currency, starting_bid_cents: 0n, ...prices,
           created_at: now, updated_at: now,
         },
       }));
       await listAgain(tx, c.artwork_id, now);
       await appendDomainEvent(tx, {
         aggregateType: 'ArtLot', aggregateId: lot.id, eventType: 'art_lot.created_from_consignment',
-        payload: { consignment_id: Number(c.id), sale_mode: dto.sale_mode, created_by: user.id, gallery_id: c.gallery_id && Number(c.gallery_id) },
+        payload: { consignment_id: Number(c.id), sale_mode, created_by: user.id, gallery_id: c.gallery_id && Number(c.gallery_id) },
         idempotencyKey: `art_lot.from_consignment:${c.id}:${lot.id}`,
       });
       return lot;
@@ -205,18 +178,6 @@ export class ConsignmentService {
   private async assertReviewer(tx: Prisma.TransactionClient, c: consignments, user: AuthenticatedUser): Promise<void> {
     if (isStaffRole(user.role) || await worksAtGallery(tx, c.gallery_id, user.id, ['owner', 'curator'])) return;
     throw new ForbiddenException('An owner or curator of the gallery has to do this.');
-  }
-
-  /** The profile decides how much goes to the fund, so only staff may choose another one. */
-  private splitProfile(key: string | undefined, user: AuthenticatedUser): string {
-    const standard = 'social_pilot_45_45_10';
-    if (key === undefined || key === standard) return standard;
-    if (!isStaffRole(user.role)) throw new ForbiddenException('Only staff may choose the split profile.');
-    try {
-      return SplitProfile.fromKey(key).key;
-    } catch (err) {
-      throw new UnprocessableEntityException((err as Error).message);
-    }
   }
 
   private event(tx: Prisma.TransactionClient, c: consignments, eventType: string, payload: Record<string, unknown>, suffix = ''): Promise<void> {

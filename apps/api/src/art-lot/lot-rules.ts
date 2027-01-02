@@ -1,5 +1,7 @@
-import { UnprocessableEntityException } from '@nestjs/common';
+import { ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { euro, oneOf } from '../common/input';
+import { SplitProfile } from '../settlement/split-profile';
 
 type Db = Pick<Prisma.TransactionClient, 'artworks' | 'ownership_transfers' | 'gallery_staff'>;
 type Edition = { is_original: boolean; edition_number: number | null };
@@ -8,39 +10,70 @@ const EDITION = { is_original: true, edition_number: true, edition_total: true }
 /** An edition without a number stands for all its copies. Anything else is one thing. */
 const manyCopies = (work: Edition) => !work.is_original && work.edition_number === null;
 
-export const SALE_MODES = ['auction', 'sell_now', 'gallery', 'private', 'hybrid'];
+export const SALE_MODES = ['auction', 'sell_now', 'gallery', 'private', 'hybrid'] as const;
 /** Lots that everybody may see. Before `catalogued` a lot is between the seller, the gallery and the staff. */
 export const PUBLIC_LOT_STATUSES = ['catalogued', 'scheduled', 'active', 'sold', 'unsold'] as const;
 const PRICES = ['reserve_price_cents', 'starting_bid_cents', 'buy_now_price_cents', 'estimate_low_cents', 'estimate_high_cents'] as const;
-export type LotPrices = Partial<Record<typeof PRICES[number], number | null>>;
+
+const STANDARD_PROFILE = 'social_pilot_45_45_10';
 
 export const isStaffRole = (role: string): boolean => role === 'admin' || role === 'operator';
 
 /** Checks the prices of a request and returns only those that were sent. */
-export function lotPrices(dto: LotPrices): Partial<Record<typeof PRICES[number], bigint | null>> {
+export function lotPrices(dto: Record<string, unknown>): Partial<Record<typeof PRICES[number], bigint | null>> {
   const result: Partial<Record<typeof PRICES[number], bigint | null>> = {};
   for (const field of PRICES) {
     const value = dto[field];
     if (value === undefined) continue;
     const min = field === 'buy_now_price_cents' ? 1 : 0;
-    if (value !== null && (!Number.isSafeInteger(value) || value < min))
+    if (value !== null && (!Number.isSafeInteger(value) || (value as number) < min))
       throw new UnprocessableEntityException(`${field} must be a whole number of cents, at least ${min}.`);
-    result[field] = value === null ? null : BigInt(value);
+    result[field] = value === null ? null : BigInt(value as number);
   }
   return result;
 }
 
-export function assertSaleMode(mode: string | undefined, buyNowPrice: bigint | null | undefined): void {
-  if (!mode || !SALE_MODES.includes(mode)) throw new UnprocessableEntityException(`sale_mode must be one of: ${SALE_MODES.join(', ')}.`);
+export function assertSaleMode(value: unknown, buyNowPrice: bigint | null | undefined): typeof SALE_MODES[number] {
+  const mode = oneOf(value, 'sale_mode', SALE_MODES);
   if (mode === 'hybrid' && buyNowPrice == null) throw new UnprocessableEntityException('A hybrid sale needs buy_now_price_cents.');
+  return mode;
+}
+
+/** The profile decides how the money of a sale is divided, so only staff may choose another one than the standard. */
+export function splitProfile(key: unknown, user: { role: string }, saleMode: string): string {
+  if (key === undefined || key === null || key === '' || key === STANDARD_PROFILE) return STANDARD_PROFILE;
+  if (!isStaffRole(user.role)) throw new ForbiddenException('Only staff may choose the split profile.');
+  const profile = assertProfile(String(key));
+  assertProfileFits(profile, saleMode);
+  return profile;
+}
+
+/** With an unknown profile the money of a paid sale could not be divided. */
+export function assertProfile(key: string): string {
+  try {
+    return SplitProfile.fromKey(key).key;
+  } catch (err) {
+    throw new UnprocessableEntityException(`split_profile_key: ${(err as Error).message}`);
+  }
+}
+
+/** Sales at a fixed price and offers are always divided by the standard profile. Another one would be a promise that nobody keeps. */
+export function assertProfileFits(profile: string, saleMode: string): void {
+  if (profile !== STANDARD_PROFILE && saleMode !== 'auction') throw new UnprocessableEntityException(`A lot with the split profile '${profile}' can only be sold in an auction.`);
+}
+
+/** Before somebody promises to buy a lot outside an auction: a sale that cannot be settled must not begin. */
+export function assertDirectSale(lot: { currency: string; split_profile_key: string }): void {
+  euro(lot.currency);
+  assertProfileFits(lot.split_profile_key, 'sell_now');
 }
 
 /**
  * The buyer of the last recorded transfer, or the artist while the artwork was never sold. Of an edition
  * without a number the buyers own single copies, so it stays with the artist.
  */
-export async function currentOwnerId(db: Db, artworkId: number): Promise<bigint> {
-  if (!Number.isSafeInteger(artworkId)) throw new UnprocessableEntityException('artwork_id is required.');
+export async function currentOwnerId(db: Db, artworkId: unknown): Promise<bigint> {
+  if (typeof artworkId !== 'number' || !Number.isSafeInteger(artworkId)) throw new UnprocessableEntityException('artwork_id is required.');
   const artwork = await db.artworks.findFirst({ where: { id: BigInt(artworkId), deleted_at: null }, select: { user_id: true, ...EDITION } });
   if (!artwork) throw new UnprocessableEntityException(`Artwork ${artworkId} does not exist.`);
   const transfer = manyCopies(artwork) ? null : await db.ownership_transfers.findFirst({

@@ -136,7 +136,8 @@ export class ProfileService {
   /** The auction lots that the user won, with what is left for them to do. */
   async getWonItems(userId: number, page = 1, perPage = 20) {
     const { data, meta } = await paged(this.prisma.auctionItem, {
-      where: { winner_user_id: BigInt(userId), status: 'sold' }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+      // Lots that were closed elsewhere have only the winning bid.
+      where: { status: 'sold', OR: [{ winner_user_id: BigInt(userId) }, { winner_user_id: null, bids_auction_items_winning_bid_idTobids: { is: { user_id: BigInt(userId) } } }] }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
       select: {
         id: true, lot_number: true, status: true, fulfillment_status: true, payment_deadline: true, created_at: true,
         auction: { select: { id: true, title: true, slug: true, currency: true } },
@@ -235,36 +236,18 @@ export class ProfileService {
     return this.getArtistProfile(userId);
   }
 
+  /** What somebody bid on and how it ended. */
   async getUserBids(userId: number, page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.bid.findMany({
-        where: { user_id: BigInt(userId) },
-        select: {
-          id: true, amount_cents: true, status: true, bid_type: true, created_at: true,
-          auction_item: {
-            select: {
-              id: true, lot_number: true,
-              auction: { select: { id: true, title: true, slug: true } },
-            },
-          },
-        },
-        orderBy: [{ created_at: 'desc' }],
-        skip,
-        take: perPage,
-      }),
-      this.prisma.bid.count({ where: { user_id: BigInt(userId) } }),
-    ]);
-
-    return {
-      data,
-      meta: {
-        current_page: page,
-        last_page: Math.max(1, Math.ceil(total / perPage)),
-        per_page: perPage,
-        total,
+    const { data, meta } = await paged(this.prisma.bid, {
+      where: { user_id: BigInt(userId) }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true, amount_cents: true, status: true, bid_type: true, created_at: true,
+        auction_item: { select: {
+          id: true, lot_number: true, status: true, fulfillment_status: true, auction: { select: { id: true, title: true, slug: true } },
+          art_lots: { select: { artworks: { select: { id: true, title: true, slug: true } } } },
+        } },
       },
-    };
+    }, { page, per_page: perPage });
+    return { data: data.map(({ auction_item: { art_lots, ...item }, ...bid }) => ({ ...bid, auction_item: { ...item, artwork: art_lots.artworks } })), meta };
   }
 }

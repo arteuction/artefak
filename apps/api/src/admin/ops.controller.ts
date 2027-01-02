@@ -15,10 +15,10 @@ export class OpsController {
 
   @Get('summary') @ApiOperation({ summary: 'Operations summary' }) summary() { return this.ops.summary(); }
   @Get('alerts') @ApiOperation({ summary: 'What needs a person now' }) alerts() { return this.ops.alerts(); }
-  @Get('pending-events') @ApiOperation({ summary: 'Pending events' }) pendingEvents() { return this.ops.pendingDomainEvents(); }
-  @Get('failed-outbox') @ApiOperation({ summary: 'Failed outbox items' }) failedOutbox() { return this.ops.failedOutbox(); }
-  @Get('failed-reversals') @ApiOperation({ summary: 'Transfer reversals that gave up' }) failedReversals() { return this.ops.failedReversals(); }
-  @Get('open-reserves') @ApiOperation({ summary: 'Open reserves' }) openReserves() { return this.ops.openReserves(); }
+  @Get('pending-events') @ApiOperation({ summary: 'Pending events' }) pendingEvents(@Query() query: Record<string, string>) { return this.ops.pendingDomainEvents(query); }
+  @Get('failed-outbox') @ApiOperation({ summary: 'Failed outbox items' }) failedOutbox(@Query() query: Record<string, string>) { return this.ops.failedOutbox(query); }
+  @Get('failed-reversals') @ApiOperation({ summary: 'Transfer reversals that gave up' }) failedReversals(@Query() query: Record<string, string>) { return this.ops.failedReversals(query); }
+  @Get('open-reserves') @ApiOperation({ summary: 'Open reserves' }) openReserves(@Query() query: Record<string, string>) { return this.ops.openReserves(query); }
   @Get('active-consignments') @ApiOperation({ summary: 'Active consignments (ops)' }) activeConsignments(@Query() query: Record<string, string>) { return this.ops.activeConsignments(query); }
   @Get(['fiscal-year', 'fiscal-year/:year']) @ApiOperation({ summary: 'Fiscal year summary' }) fiscalYear(@Query() query: Record<string, string>, @Param('year') year?: string) { return this.ops.fiscalYear(year, query); }
   @Get(['zkpo-report', 'zkpo-report/:year']) @ApiOperation({ summary: 'ZKPO report' }) zkpoReport(@Param('year') year?: string) { return this.ops.zkpoReport(year); }

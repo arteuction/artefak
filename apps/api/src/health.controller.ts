@@ -1,5 +1,6 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, Res } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { SkipThrottle } from '@nestjs/throttler';
 import { AuctionService } from './auction/auction.service';
 
 @ApiTags('health')
@@ -7,10 +8,13 @@ import { AuctionService } from './auction/auction.service';
 export class HealthController {
   constructor(private readonly auctionService: AuctionService) {}
 
-  /** GET /api/v1/health — liveness + DB connectivity probe */
+  /** Monitors and the check of the container look only at the status code. APP_VERSION names the build. */
   @Get()
-  @ApiOperation({ summary: 'Health check' })
-  check() {
-    return this.auctionService.health();
+  @SkipThrottle()
+  @ApiOperation({ summary: 'Health check: 503 when the database does not answer' })
+  async check(@Res({ passthrough: true }) reply: { status(code: number): unknown }) {
+    const health = await this.auctionService.health();
+    if (health.status !== 'ok') reply.status(503);
+    return { ...health, version: process.env.APP_VERSION ?? '1.0.0' };
   }
 }

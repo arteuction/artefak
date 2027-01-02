@@ -13,24 +13,16 @@ export class OpsService {
     return { data: (await openProblems(this.prisma)).filter(({ count }) => count > 0) };
   }
 
-  async pendingDomainEvents(limit = 50) {
-    const rows = await this.prisma.domain_events.findMany({
-      where: { status: 'pending' as any },
-      orderBy: [{ created_at: 'asc' }],
+  pendingDomainEvents(query: PageQuery = {}) {
+    return paged(this.prisma.domain_events, {
+      where: { status: 'pending' }, orderBy: { id: 'asc' },
       select: { id: true, event_type: true, aggregate_type: true, aggregate_id: true, status: true, created_at: true, next_attempt_at: true },
-      take: limit,
-    });
-    return { data: rows, meta: { count: rows.length } };
+    }, { per_page: 50, ...query });
   }
 
   /** Transfers that gave up after their last attempt. */
-  async failedOutbox(limit = 50) {
-    const rows = await this.prisma.transfer_outbox.findMany({
-      where: { status: 'failed' },
-      orderBy: [{ updated_at: 'desc' }],
-      take: limit,
-    });
-    return { data: rows, meta: { count: rows.length } };
+  failedOutbox(query: PageQuery = {}) {
+    return paged(this.prisma.transfer_outbox, { where: { status: 'failed' }, orderBy: [{ updated_at: 'desc' }, { id: 'desc' }] }, { per_page: 50, ...query });
   }
 
   /**
@@ -65,9 +57,8 @@ export class OpsService {
     return { message: `Row #${id} reset to pending for retry.` };
   }
 
-  async failedReversals(limit = 50) {
-    const rows = await this.prisma.transfer_reversal_orders.findMany({ where: { status: 'failed' }, orderBy: [{ updated_at: 'desc' }], take: limit });
-    return { data: rows, meta: { count: rows.length } };
+  failedReversals(query: PageQuery = {}) {
+    return paged(this.prisma.transfer_reversal_orders, { where: { status: 'failed' }, orderBy: [{ updated_at: 'desc' }, { id: 'desc' }] }, { per_page: 50, ...query });
   }
 
   /**
@@ -98,14 +89,16 @@ export class OpsService {
     throw new UnprocessableEntityException(`Event #${id} has status '${event.status}'; only 'failed' events can be tried again.`);
   }
 
-  async openReserves(limit = 50) {
-    const rows = await this.prisma.reserves.findMany({
-      where: { status: 'not_reached' },
-      orderBy: [{ created_at: 'asc' }],
-      select: { id: true, auction_item_id: true, reserve_price_cents: true, highest_bid_cents: true, status: true, created_at: true },
-      take: limit,
-    });
-    return { data: rows, meta: { count: rows.length } };
+  /** Lots that ended below their reserve and wait for a decision, the oldest first. */
+  async openReserves(query: PageQuery = {}) {
+    const { data, meta } = await paged(this.prisma.reserves, {
+      where: { status: 'not_reached' }, orderBy: { id: 'asc' },
+      select: {
+        id: true, auction_item_id: true, reserve_price_cents: true, highest_bid_cents: true, status: true, created_at: true,
+        auction_items: { select: { id: true, auction_id: true, art_lot_id: true, lot_number: true, status: true } },
+      },
+    }, { per_page: 50, ...query });
+    return { data: data.map(({ auction_items: auction_item, ...reserve }) => ({ ...reserve, auction_item })), meta };
   }
 
   async summary() {

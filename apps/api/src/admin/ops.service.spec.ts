@@ -54,7 +54,7 @@ describe('Phase 0.3V — OpsService', () => {
     const arg = mockPrisma.domain_events.findMany.mock.calls[0][0] as any;
     expect(arg.where.status).toBe('pending');
     expect(result.data).toHaveLength(1);
-    expect(result.meta.count).toBe(1);
+    expect(arg.take).toBe(50);
   });
 
   it('OP3: failedOutbox — queries transfer_outbox status=failed', async () => {

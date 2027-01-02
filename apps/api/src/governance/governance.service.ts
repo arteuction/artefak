@@ -14,6 +14,8 @@ import { appendDomainEvent } from '../settlement/append-domain-event';
 /** What this person sells, or somebody else sells for them. */
 const lotsOf = (id: bigint) => ({ OR: [{ consignor_id: id }, { consignments: { is: { owner_id: id } } }] }) satisfies Prisma.art_lotsWhereInput;
 
+const CONSENT = { id: true, governance_policy_id: true, consented_at: true, withdrawn_at: true } as const;
+
 @Injectable()
 export class GovernanceService {
   constructor(private readonly prisma: PrismaService) {}
@@ -26,45 +28,40 @@ export class GovernanceService {
     });
   }
 
+  /** The row is the proof that somebody agreed (GDPR Art. 7), so it says when, from where and to which version. */
   async giveConsent(userId: number, policyId: number, ip?: string, userAgent?: string) {
-    const policy = await this.prisma.governance_policies.findFirst({ where: { id: BigInt(policyId) } });
+    const policy = await this.prisma.governance_policies.findUnique({ where: { id: BigInt(policyId) } });
     if (!policy) throw new NotFoundException(`Policy ${policyId} not found`);
-    return this.prisma.user_consents.upsert({
-      where: { user_id_governance_policy_id: { user_id: BigInt(userId), governance_policy_id: BigInt(policyId) } },
-      create: {
-        user_id: BigInt(userId),
-        governance_policy_id: BigInt(policyId),
-        consented_at: new Date(),
-        ip_address: ip ?? null,
-        user_agent: userAgent ?? null,
-      },
-      update: {
-        consented_at: new Date(),
-        withdrawn_at: null,
-        ip_address: ip ?? null,
-      },
-      select: { id: true, governance_policy_id: true, consented_at: true },
+    if (!policy.is_active) throw new UnprocessableEntityException(`Policy ${policy.type} v${policy.version} is not active.`);
+    const now = new Date();
+    const consent = { consented_at: now, withdrawn_at: null, ip_address: ip ?? null, user_agent: userAgent?.slice(0, 512) ?? null, updated_at: now };
+    const key = { user_id: BigInt(userId), governance_policy_id: policy.id };
+    const save = () => this.prisma.user_consents.upsert({
+      where: { user_id_governance_policy_id: key }, create: { ...key, ...consent, created_at: now }, update: consent, select: CONSENT,
+    });
+    return save().catch((error) => { // two clicks at once: the other one has just saved it
+      if (error?.code !== 'P2002') throw error;
+      return save();
     });
   }
 
+  /** Asking again keeps the first date. */
   async withdrawConsent(userId: number, policyId: number) {
-    const consent = await this.prisma.user_consents.findFirst({
-      where: { user_id: BigInt(userId), governance_policy_id: BigInt(policyId) },
-    });
+    const key = { user_id: BigInt(userId), governance_policy_id: BigInt(policyId) };
+    const now = new Date();
+    await this.prisma.user_consents.updateMany({ where: { ...key, withdrawn_at: null }, data: { withdrawn_at: now, updated_at: now } });
+    const consent = await this.prisma.user_consents.findUnique({ where: { user_id_governance_policy_id: key }, select: CONSENT });
     if (!consent) throw new NotFoundException(`Consent for policy ${policyId} not found`);
-    return this.prisma.user_consents.update({
-      where: { id: consent.id },
-      data: { withdrawn_at: new Date() },
-      select: { id: true, governance_policy_id: true, withdrawn_at: true },
-    });
+    return consent;
   }
 
+  /** Also for versions that were replaced since. */
   async myConsents(userId: number) {
-    return this.prisma.user_consents.findMany({
-      where: { user_id: BigInt(userId) },
-      select: { id: true, governance_policy_id: true, consented_at: true, withdrawn_at: true },
-      orderBy: [{ consented_at: 'desc' }],
+    const consents = await this.prisma.user_consents.findMany({
+      where: { user_id: BigInt(userId) }, orderBy: [{ consented_at: 'desc' }, { id: 'desc' }],
+      select: { ...CONSENT, governance_policies: { select: { id: true, type: true, version: true, effective_from: true, content_url: true } } },
     });
+    return consents.map(({ governance_policies: policy, ...consent }) => ({ ...consent, policy }));
   }
 
   /**

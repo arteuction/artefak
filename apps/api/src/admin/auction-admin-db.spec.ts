@@ -73,7 +73,7 @@ describeWithDb('Running an auction on MariaDB', () => {
     expect(data.slug).toMatch(new RegExp(`^${P}-зимен-търг-[0-9a-f]{8}$`));
     for (const [wrong, message] of [
       [{ title: ' ' }, 'title is required'], [{ starts_at: 'tomorrow' }, 'starts_at must be a date'], [{ ends_at: undefined }, 'ends_at must be a date'],
-      [{ ends_at: '2090-01-01' }, 'ends_at must be a date'], [{ ends_at: '2027-02-30T18:00' }, 'ends_at must be a date'], [times(2 * DAY, DAY), 'ends_at must be after starts_at.'], [{ currency: 'euro' }, 'currency must have three letters.'],
+      [{ ends_at: '2090-01-01' }, 'ends_at must be a date'], [{ ends_at: '2027-02-30T18:00' }, 'ends_at must be a date'], [times(2 * DAY, DAY), 'ends_at must be after starts_at.'], [{ currency: 'USD' }, 'currency must be EUR.'],
       [{ ruleset_id: 999_999_999 }, 'ruleset_id 999999999 does not exist.'], [{ venue_id: 999_999_999 }, 'venue_id 999999999 does not exist.'],
     ] as [object, string][]) await expect(auction(wrong)).rejects.toThrow(message);
   });
@@ -93,6 +93,7 @@ describeWithDb('Running an auction on MariaDB', () => {
     for (const state of ['draft', 'approved', 'sold', 'archived'])
       await expect(add(id, await lot({ status: state }))).rejects.toThrow(`A lot with status '${state}' cannot be sold in an auction.`);
     await expect(add(id, await lot({ sale_mode: 'sell_now' }))).rejects.toThrow('This lot is not for an auction (sell_now).');
+    await expect(add(id, await lot({ split_profile_key: 'other_profile' }))).rejects.toThrow("Unknown split profile 'other_profile'");
     await expect(add(id, await lot({ currency: 'USD' }))).rejects.toThrow('The prices of this lot are in USD, the auction is in EUR.');
     await expect(add(id, 999_999_999)).rejects.toThrow('The lot 999999999 does not exist.');
 
@@ -110,8 +111,13 @@ describeWithDb('Running an auction on MariaDB', () => {
     await expect(auctions.publish(id)).rejects.toThrow('at least one pending item');
     const [lotId, spare] = [await lot(), await lot()];
     const item = (await add(id, lotId)).data.id; const extra = (await add(id, spare)).data.id;
-    await expect(auctions.update(id, { currency: 'USD' })).rejects.toThrow('The currency cannot change once the auction has lots.');
+    await expect(auctions.update(id, { currency: 'USD' })).rejects.toThrow('currency must be EUR.');
     await expect(auctions.open(id)).rejects.toThrow('Auction must be in [published] to open. Current status: [draft].');
+    for (const wrong of [{ currency: 'USD' }, { split_profile_key: 'other_profile' }]) { // joined before the rule
+      await db.art_lots.update({ where: { id: BigInt(lotId) }, data: wrong });
+      await expect(auctions.publish(id)).rejects.toThrow('could not be settled, remove them first: 1 (');
+      await db.art_lots.update({ where: { id: BigInt(lotId) }, data: { currency: 'EUR', split_profile_key: 'social_pilot_45_45_10' } });
+    }
     await auctions.publish(id);
     await auctions.removeItem(id, Number(extra));
     await expect(auctions.removeItem(id, Number(item))).rejects.toThrow('A published auction needs at least one lot.');

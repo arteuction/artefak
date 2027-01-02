@@ -87,6 +87,12 @@ describeWithDb('Library on MariaDB', () => {
     await expect(library.publishBook(`${P}-missing`, user.admin.id)).rejects.toThrow(NotFoundException);
     const forgotten = await newBook({ status: 'draft', price_cents: 0, is_free: false });
     await expect(library.publishBook(forgotten.slug, user.admin.id)).rejects.toThrow('Set a price');
+
+    // A book from before the rule is for sale only after staff have set the currency to EUR.
+    await db.book.update({ where: { id: book.id }, data: { currency: 'BGN' } });
+    await expect(library.publishBook(book.slug, user.admin.id)).rejects.toThrow('currency must be EUR.');
+    expect((await content.updateBook(book.slug, { currency: 'EUR', price_cents: 800 })).data).toMatchObject({ currency: 'EUR', price_cents: 800 });
+    await library.publishBook(book.slug, user.admin.id);
   });
 
   it('a free book is given once, and not again after it was revoked', async () => {
@@ -217,6 +223,7 @@ describeWithDb('Library on MariaDB', () => {
 
   it('staff create and change books', async () => {
     await expect(content.createBook({ owner_id: user.owner.id, title: 'x', price_cents: 1.5 })).rejects.toThrow(UnprocessableEntityException);
+    await expect(content.createBook({ owner_id: user.owner.id, title: 'x', currency: 'USD' })).rejects.toThrow('currency must be EUR.');
     const { data } = await content.createBook({ owner_id: user.owner.id, title: `${P} Изкуство`, price_cents: 900, publication_year: 2020 });
     expect(data).toMatchObject({ status: 'draft', currency: 'EUR', price_cents: 900, publication_year: 2020 });
     expect((await content.updateBook(String(data.id), { is_featured: true, status: 'published' })).data).toMatchObject({ is_featured: true, status: 'draft' });

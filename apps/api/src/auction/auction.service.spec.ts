@@ -10,15 +10,8 @@
  * AU7  getAuctionItem — found
  * AU8  getAuctionItem — item not found: throws NotFoundException
  * AU9  listBidsForItem — returns bids
- * AU10 getBidHistory — returns history
  * AU13 health — db error: returns status degraded
- * AU16 createCheckoutSession — item not found: throws NotFoundException
- * AU17 createCheckoutSession — item not 'won': throws ForbiddenException
- * AU18 createCheckoutSession — winner initiates: returns checkout_url
  * AU19 listBidsForItem — item not found: throws NotFoundException
- * AU20 getBidHistory — item not found: throws NotFoundException
- * AU23 createCheckoutSession — wrong user (not winner): throws ForbiddenException
- * AU24 createCheckoutSession — winning bid missing: throws NotFoundException
  */
 
 import { jest } from '@jest/globals';
@@ -26,7 +19,6 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { NotFoundException } from '@nestjs/common';
 import { AuctionService } from './auction.service';
 import { PrismaService } from '../prisma.service';
-import { StripeService } from '../stripe/stripe.service';
 
 const STUB_AUCTION = {
   id: 1, title: 'Spring Auction', slug: 'spring-auction', status: 'active',
@@ -48,8 +40,6 @@ const mockPrisma = {
   $queryRaw: fn(),
 };
 
-const mockStripe = { createCheckoutSession: jest.fn() as any };
-
 describe('Phase 0.3V — AuctionService', () => {
   let svc: AuctionService;
 
@@ -58,7 +48,6 @@ describe('Phase 0.3V — AuctionService', () => {
       providers: [
         AuctionService,
         { provide: PrismaService, useValue: mockPrisma },
-        { provide: StripeService, useValue: mockStripe },
       ],
     }).compile();
     svc = module.get(AuctionService);
@@ -129,44 +118,11 @@ describe('Phase 0.3V — AuctionService', () => {
     expect(result).toHaveLength(1);
   });
 
-  it('AU10: getBidHistory — returns history', async () => {
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce({ id: BigInt(1) });
-    mockPrisma.bid.findMany.mockResolvedValueOnce([{ id: BigInt(1) }, { id: BigInt(2) }]);
-    const result = await svc.getBidHistory(1);
-    expect(result).toHaveLength(2);
-  });
-
   it('AU13: health — db error: returns status degraded', async () => {
     mockPrisma.$queryRaw.mockRejectedValueOnce(new Error('Connection refused'));
     const result = await svc.health();
     expect(result.status).toBe('degraded');
     expect(result.db).toBe('disconnected');
-  });
-
-  it('AU16: createCheckoutSession — item not found: throws NotFoundException', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([]);
-    await expect(svc.createCheckoutSession(999, 1, { success_url: 's', cancel_url: 'c' }))
-      .rejects.toThrow(NotFoundException);
-  });
-
-  it('AU17: createCheckoutSession — item not won: throws ForbiddenException', async () => {
-    const { ForbiddenException } = await import('@nestjs/common');
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{
-      item_id: 1, item_status: 'open', winner_user_id: 1, winning_bid_id: 1, bid_amount: 10000, artwork_title: 'Test',
-    }]);
-    await expect(svc.createCheckoutSession(1, 1, { success_url: 's', cancel_url: 'c' }))
-      .rejects.toThrow(ForbiddenException);
-  });
-
-  it('AU18: createCheckoutSession — winner initiates: returns checkout_url', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{
-      item_id: 1, item_status: 'won', winner_user_id: 1, winning_bid_id: 1, bid_amount: 25000, artwork_title: 'Blue Sky',
-    }]);
-    mockStripe.createCheckoutSession.mockResolvedValueOnce({ checkout_url: 'https://checkout.stripe.com/test', session_id: 'cs_test' });
-    const result = await svc.createCheckoutSession(1, 1, { success_url: 'https://success', cancel_url: 'https://cancel' });
-    expect(result.checkout_url).toBe('https://checkout.stripe.com/test');
-    expect(result.amount_cents).toBe(25000);
-    expect(result.currency).toBe('eur');
   });
 
   it('AU19: listBidsForItem — item not found: throws NotFoundException', async () => {
@@ -175,25 +131,4 @@ describe('Phase 0.3V — AuctionService', () => {
     await expect(svc.listBidsForItem('1', 999)).rejects.toThrow(NotFoundException);
   });
 
-  it('AU20: getBidHistory — item not found: throws NotFoundException', async () => {
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce(null);
-    await expect(svc.getBidHistory(999)).rejects.toThrow(NotFoundException);
-  });
-
-  it('AU23: createCheckoutSession — wrong user (not winner): throws ForbiddenException', async () => {
-    const { ForbiddenException } = await import('@nestjs/common');
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{
-      item_id: 1, item_status: 'won', winner_user_id: 5, winning_bid_id: 1, bid_amount: 25000, artwork_title: 'Test',
-    }]);
-    await expect(svc.createCheckoutSession(1, 99, { success_url: 's', cancel_url: 'c' }))
-      .rejects.toThrow(ForbiddenException);
-  });
-
-  it('AU24: createCheckoutSession — winning bid missing: throws NotFoundException', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{
-      item_id: 1, item_status: 'won', winner_user_id: 1, winning_bid_id: null, bid_amount: null, artwork_title: 'Test',
-    }]);
-    await expect(svc.createCheckoutSession(1, 1, { success_url: 's', cancel_url: 'c' }))
-      .rejects.toThrow(NotFoundException);
-  });
 });

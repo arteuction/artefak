@@ -3,7 +3,7 @@ import {
   ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException,
 } from '@nestjs/common';
 import type { Book, Prisma } from '@prisma/client';
-import { optionalText, whole } from '../common/input';
+import { euro, optionalText, whole } from '../common/input';
 import { containing, paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
@@ -91,6 +91,7 @@ export class LibraryService {
     if (book.status === status) return { id: book.id, slug: book.slug, status };
     if (status === 'draft' && book.status !== 'published') throw new UnprocessableEntityException('Only published books can be unpublished.');
     if (status === 'published' && !book.is_free && !book.price_cents) throw new UnprocessableEntityException('Set a price, or mark the book as free.');
+    if (status === 'published' && !book.is_free) euro(book.currency);
     const now = new Date();
     return this.prisma.book.update({
       where: { id: book.id },
@@ -204,6 +205,7 @@ export class LibraryService {
   /** The open purchase of this buyer, or a new one. Simultaneous requests get the same. */
   private async pendingPurchase(book: Book, userId: number) {
     if (book.price_cents <= 0) throw new UnprocessableEntityException('This book is not currently available for purchase.');
+    euro(book.currency);
     const profile = this.splitProfile();
     return this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;

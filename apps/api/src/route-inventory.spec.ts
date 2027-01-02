@@ -143,14 +143,10 @@ const PUBLIC_ROUTES = [
   'GET /api/v1/institutions',
   // Governance (public policy list)
   'GET /api/v1/governance/policies',
-  // Active consignments (public)
-  'GET /api/v1/active-consignments',
   // Book categories (public)
   'GET /api/v1/book-categories',
   // Book reviews (public)
   'GET /api/v1/books/test/reviews',
-  // Auction items bid-history (public)
-  'GET /api/v1/auction-items/1/bid-history',
   // Search show (public)
   'GET /api/v1/search/artworks/1',
   // Artwork sdg-claim show (public)
@@ -170,6 +166,7 @@ const AUTH_ROUTES = [
   'GET /api/v1/artworks/1/images/url',
   'GET /api/v1/me',
   'GET /api/v1/me/bids',
+  'GET /api/v1/auction-items/1/bid-history',
   'GET /api/v1/me/watchlist',
   'GET /api/v1/me/collections',
   'GET /api/v1/me/consignments',

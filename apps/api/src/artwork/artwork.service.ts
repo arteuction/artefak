@@ -152,7 +152,7 @@ export class ArtworkService {
     const artwork = await this.getVisibleArtwork(idOrSlug, user);
     return this.prisma.artwork_evidence.findMany({
       where: { artwork_id: artwork.id, ...(isStaff(user) ? {} : { verification_status: 'verified', visibility: 'public' }) },
-      select: { id: true, type: true, issuer: true, issued_at: true, verification_status: true, visibility: true, created_at: true },
+      select: { id: true, type: true, issuer: true, issued_at: true, verification_status: true, visibility: true, created_at: true, ...(isStaff(user) && { document_path: true, notes: true }) },
       orderBy: [{ issued_at: 'desc' }, { id: 'desc' }],
     });
   }

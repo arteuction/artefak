@@ -156,7 +156,7 @@ describeWithDb('Admin pages on MariaDB', () => {
 
     const own = new ConsignmentService(db);
     expect((await own.listConsignments(Number(ana), 'artist')).data.map(({ status }) => status).sort()).toEqual(['active', 'draft']);
-    expect((await own.listConsignments(Number(ana), 'artist', 1, 20, 'active')).data.map(({ status }) => status)).toEqual(['active']);
+    expect((await own.listConsignments(Number(ana), 'artist', { status: 'active' })).data.map(({ status }) => status)).toEqual(['active']);
   });
 
   it('lists disputes with the people, and filters them', async () => {
