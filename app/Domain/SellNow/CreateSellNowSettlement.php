@@ -4,21 +4,23 @@ declare(strict_types=1);
 
 namespace App\Domain\SellNow;
 
+use App\Domain\Settlement\CreateSettlement;
 use App\Domain\Settlement\Money;
+use App\Domain\Settlement\RecipientLine;
 use App\Domain\Settlement\SettlementCalculator;
 use App\Domain\Settlement\SplitProfile;
 use App\Models\SellNowOffer;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Creates a settlement + ledger_entries row for a paid sell-now offer.
+ * Creates the settlement for a paid sell-now offer.
  *
- * Idempotent: if a settlement with this payment_intent_id already exists,
- * returns the existing settlement ID.
+ * Delegates to CreateSettlement, so a sell-now sale gets the same rows as an
+ * auction sale: one settlement_line and one ledger credit per recipient
+ * (artist, fund, ops). The credits add up to gross, and ProcessRefund has
+ * lines to allocate a refund to.
  *
- * Ledger invariant: every paid offer produces exactly one settlement row
- * and at least one ledger_entry credit row — never more, never fewer.
+ * Idempotent on stripe_payment_intent_id.
  *
  * Uses the 'social_pilot_45_45_10' split profile (artist 45 / fund 45 / ops 10).
  */
@@ -26,6 +28,7 @@ final class CreateSellNowSettlement
 {
     public function __construct(
         private readonly SettlementCalculator $calculator,
+        private readonly CreateSettlement     $createSettlement,
     ) {}
 
     public function execute(SellNowOffer $offer, string $stripeEventId): int
@@ -34,72 +37,48 @@ final class CreateSellNowSettlement
             return 0; // no PI yet — nothing to settle
         }
 
-        try {
-            return $this->attempt($offer, $stripeEventId);
-        } catch (UniqueConstraintViolationException) {
-            return (int) DB::table('settlements')
-                ->where('stripe_payment_intent_id', $offer->stripe_payment_intent_id)
-                ->value('id');
-        }
-    }
+        $gross  = Money::fromCents((int) $offer->agreed_price_cents, $offer->currency);
+        $result = $this->calculator->calculate($gross, SplitProfile::fromKey('social_pilot_45_45_10'));
+        $artist = $offer->artLot?->artwork?->artist;
 
-    private function attempt(SellNowOffer $offer, string $stripeEventId): int
-    {
-        return DB::transaction(function () use ($offer, $stripeEventId): int {
-            $existing = DB::table('settlements')
-                ->where('stripe_payment_intent_id', $offer->stripe_payment_intent_id)
-                ->value('id');
+        $recipients = [
+            new RecipientLine(
+                type:          'artist',
+                amount:        $result->artist,
+                legalEntityId: $artist?->id,
+                entityName:    $artist?->name ?? 'Unknown Artist',
+                entityRole:    'artist',
+                weight:        $result->artistBps,
+            ),
+            new RecipientLine(
+                type:       'fund',
+                amount:     $result->fund,
+                entityName: 'ArtMetro Social Fund',
+                entityRole: 'fund',
+                weight:     $result->fundBps,
+            ),
+            new RecipientLine(
+                type:       'ops',
+                amount:     $result->ops,
+                entityName: 'ArteUction Operations',
+                entityRole: 'ops',
+                weight:     $result->opsBps,
+            ),
+        ];
 
-            if ($existing !== null) {
-                return (int) $existing;
-            }
+        return DB::transaction(function () use ($offer, $stripeEventId, $result, $recipients): int {
+            $settlementId = $this->createSettlement->execute(
+                result:        $result,
+                paymentIntent: $offer->stripe_payment_intent_id,
+                stripeEvent:   $stripeEventId,
+                recipients:    $recipients,
+            );
 
-            $gross   = Money::fromCents((int) $offer->agreed_price_cents, $offer->currency);
-            $profile = SplitProfile::fromKey('social_pilot_45_45_10');
-            $result  = $this->calculator->calculate($gross, $profile);
-
-            $settlementId = DB::table('settlements')->insertGetId([
-                'stripe_payment_intent_id' => $offer->stripe_payment_intent_id,
-                'stripe_event_id'          => $stripeEventId,
-                'auction_id'               => null,
-                'gross_cents'              => $result->gross->cents,
-                'artist_cents'             => $result->artist->cents,
-                'fund_cents'               => $result->fund->cents,
-                'ops_cents'                => $result->ops->cents,
-                'currency'                 => $result->gross->currency,
-                'status'                   => 'completed',
-                'profile_key'              => $result->profileKey,
-                'profile_version'          => $result->profileVersion,
-                'artist_bps'               => $result->artistBps,
-                'fund_bps'                 => $result->fundBps,
-                'ops_bps'                  => $result->opsBps,
-                'created_at'               => now(),
-                'updated_at'               => now(),
-            ]);
-
-            // Artist credit ledger entry (consignor/seller)
-            DB::table('ledger_entries')->insert([
-                'settlement_id'      => $settlementId,
-                'settlement_line_id' => null,
-                'type'               => 'credit',
-                'amount_cents'       => $result->artist->cents,
-                'currency'           => $result->gross->currency,
-                'note'               => 'Sell Now — artist share',
-                'created_at'         => now(),
-                'updated_at'         => now(),
-            ]);
-
-            // Fund credit ledger entry (impact / NGO share)
-            DB::table('ledger_entries')->insert([
-                'settlement_id'      => $settlementId,
-                'settlement_line_id' => null,
-                'type'               => 'credit',
-                'amount_cents'       => $result->fund->cents,
-                'currency'           => $result->gross->currency,
-                'note'               => 'Sell Now — impact fund share',
-                'created_at'         => now(),
-                'updated_at'         => now(),
-            ]);
+            // The checkout session is already paid, so there is no later event to wait for.
+            DB::table('settlements')
+                ->where('id', $settlementId)
+                ->where('status', 'pending')
+                ->update(['status' => 'completed', 'updated_at' => now()]);
 
             return $settlementId;
         });

@@ -8,11 +8,20 @@ use App\Domain\Asset\CloseArtLot;
 use App\Models\ArtLot;
 use App\Models\SellNowOffer;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 final class PurchaseAtFixedPrice
 {
     public function execute(ArtLot $artLot, User $buyer, ?int $galleryId = null): SellNowOffer
+    {
+        // The lock lets one of several simultaneous buyers through. The others see the lot as sold.
+        return DB::transaction(fn (): SellNowOffer => $this->purchase(
+            ArtLot::lockForUpdate()->findOrFail($artLot->id), $buyer, $galleryId,
+        ));
+    }
+
+    private function purchase(ArtLot $artLot, User $buyer, ?int $galleryId): SellNowOffer
     {
         if ($artLot->status !== 'active') {
             throw new InvalidArgumentException("ArtLot is not available (status: {$artLot->status}).");

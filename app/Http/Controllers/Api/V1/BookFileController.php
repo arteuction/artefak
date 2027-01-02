@@ -76,6 +76,12 @@ final class BookFileController extends Controller
             'status' => ['required', 'in:processing,published,rejected'],
         ]);
 
+        // Only complete() checks the content and moves it here. Any other path could be the file of another book.
+        if ($data['status'] === 'published'
+            && ! str_starts_with($bookFile->path, "books/published/{$book->id}/{$bookFile->id}/")) {
+            abort(422, 'A file is published by completing its upload.');
+        }
+
         $bookFile->update($data);
 
         return response()->json(['data' => $bookFile->fresh()]);

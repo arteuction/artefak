@@ -27,6 +27,9 @@ final class Book extends Model
         'is_featured', 'avg_rating', 'review_count', 'current_file_version',
     ];
 
+    /** The book is public, these fields are not. */
+    protected $hidden = ['access_password', 'embed_code', 'review_note'];
+
     protected function casts(): array
     {
         return [

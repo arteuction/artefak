@@ -90,12 +90,15 @@ class HandleStripeWebhook implements ShouldQueue
                 ->first();
 
             if ($offer && $offer->status === 'accepted') {
-                if ($piId) {
-                    $offer->update(['stripe_payment_intent_id' => $piId]);
-                    $offer->refresh();
-                }
-                $paidOffer = $confirmSellNow->execute($offer);
-                $createSellNowSettlement->execute($paidOffer, $event['id']);
+                // One transaction: an offer must never be 'paid' without a settlement.
+                DB::transaction(function () use ($offer, $piId, $event, $confirmSellNow, $createSellNowSettlement): void {
+                    if ($piId) {
+                        $offer->update(['stripe_payment_intent_id' => $piId]);
+                        $offer->refresh();
+                    }
+                    $paidOffer = $confirmSellNow->execute($offer);
+                    $createSellNowSettlement->execute($paidOffer, $event['id']);
+                });
             }
             return;
         }
