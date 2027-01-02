@@ -60,7 +60,7 @@ _Brought up to date 2026-12-30. Update after each cutover._
 | **Search (artworks)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | `SearchService` reads the artworks through the full-text index of MariaDB, with the filters of Laravel |
 | **Venue** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
 | **Evidence (admin)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
-| **Artist Applications** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Artist Applications** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete, with the pages for the applicant and the staff. An approval also gives the role `artist` |
 | **Watchlist** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
 | **ArtMetro (artifacts, routes, QR)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Artifact page, scans, visits, routes |
 | **Admin Panel** | Laravel (Filament) | NestJS | IN PROGRESS | Somebody works with it on staging; decision whether Filament goes | Pages under `/admin` for all 8 Filament resources |

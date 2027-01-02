@@ -147,7 +147,7 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | L25 | The ArtMetro artifact page, the lots of an artwork and the lots of a gallery read bid columns that do not exist, such as `current_bid_cents` | NestJS computes them from the bids for ArtMetro, and leaves them out of the other two |
 | L26 | The QR scan page of the frontend waits for `artwork.slug`, which the API never returns, so a scan opens nothing | NestJS returns it |
 | L27 | EDM and IIIF name a Creative Commons licence for every artwork, whatever the artist declared. Image links in these documents point to a route that does not exist | Fixed in NestJS |
-| L28 | What an erasure removes | NestJS also clears the artist profile and the addresses of scans. Delivery addresses, the IP addresses of bids and consents, and an uploaded identity document stay. Needs a decision, with legal advice |
+| L28 | What an erasure removes | NestJS also clears the artist profile and the addresses of scans. Delivery addresses, the IP addresses of bids and consents, an uploaded identity document, and the reason of a decision about an artist that the audit log kept (new decisions no longer copy it there) stay. Needs a decision, with legal advice |
 | L32 | The QR code of a lot opens `/lots/{id}`, a page that neither frontend has | NestJS opens the page of the artwork |
 
 **Open, in NestJS:**
@@ -354,6 +354,17 @@ Every Filament resource has a page under `/admin` in `resources/frontend`. The t
 Without a ruleset, or with one where `reserve_enabled` is off, reserve prices do not count. Such an auction is not published or started with a lot that has a reserve price, because its seller was promised to decide about a lower bid.
 
 Stored but without effect in NestJS: `anti_sniping_seconds`, `extension_seconds`, `counter_offer_enabled`, `seller_approval_required`. The page with the rules leaves them out.
+
+### Becoming an artist
+
+Until now an application in NestJS was only stored as a draft, and an approval changed nothing else. So nobody could become an artist on the new website. Tested on MariaDB in `artist-application/artist-application-db.spec.ts`. The steps:
+
+1. A signed-in person describes themselves (`/dashboard/profile`, `POST /my/artist-profile`) and sends the application (`POST /artist-applications`). It becomes `submitted` and the profile `under_review`. One application waits at a time.
+2. An admin or operator approves or rejects it (`/admin/applications` for admins). A rejection needs a reason, which the person sees. Nobody decides about their own application.
+3. An approval makes the profile public and turns a `buyer` into an `artist`, who can add works. Other roles stay as they are. The audit log keeps both.
+4. The person gets an e-mail with the decision. After a rejection they can apply again.
+
+**In Laravel the role is given separately.** A person who was approved there may still be a `buyer`. An admin can change that in `/admin/users`.
 
 ### What a seller can do
 

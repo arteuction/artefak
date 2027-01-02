@@ -54,7 +54,10 @@ export default function Layout() {
                             </>
                         )}
                         {user?.role === 'buyer' && (
-                            <NavLink to="/offers" className={navLinkClass}>My offers</NavLink>
+                            <>
+                                <NavLink to="/offers" className={navLinkClass}>My offers</NavLink>
+                                <NavLink to="/dashboard/profile" className={navLinkClass}>Sell your art</NavLink>
+                            </>
                         )}
                         {user?.role === 'admin' && (
                             <NavLink to="/admin" className={navLinkClass}>Administration</NavLink>

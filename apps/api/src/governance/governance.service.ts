@@ -81,10 +81,11 @@ export class GovernanceService {
       const profile = await tx.artist_profiles.findUnique({ where: { user_id: id }, select: { id: true } });
       if (profile) {
         await tx.artist_profiles.update({ where: { id: profile.id }, data: {
-          display_name: 'Erased artist', slug: `erased-artist-${profile.id}`, bio: null, website: null, instagram_handle: null, review_note: null,
+          display_name: 'Erased artist', slug: `erased_artist_${profile.id}`, bio: null, website: null, instagram_handle: null, review_note: null,
           status: 'suspended', updated_at: now, // no longer public
         } });
         await tx.artist_applications.updateMany({ where: { artist_profile_id: profile.id }, data: { portfolio_url: null, motivation: null, review_note: null, updated_at: now } });
+        await tx.artist_applications.updateMany({ where: { artist_profile_id: profile.id, status: { in: ['draft', 'submitted', 'under_review'] } }, data: { status: 'rejected' } }); // nobody waits for an answer
       }
 
       if (isErased(user.email)) return;

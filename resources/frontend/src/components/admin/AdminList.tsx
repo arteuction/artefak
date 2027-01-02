@@ -152,9 +152,9 @@ export default function AdminList<T extends { id: number }, Extra = unknown>({ t
     );
 }
 
-/** Names and values of a row that was opened. Empty ones are left out. */
+/** Names and values of a row that was opened. Empty ones and `false` are left out. */
 export function Facts({ items }: { items: Record<string, ReactNode> }) {
-    const filled = Object.entries(items).filter(([, value]) => value !== null && value !== undefined && value !== '');
+    const filled = Object.entries(items).filter(([, value]) => value !== null && value !== undefined && value !== '' && value !== false);
     if (filled.length === 0) return <p className="text-sm text-[var(--color-text-muted)]">Nothing more is known.</p>;
     return (
         <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[max-content_1fr]">

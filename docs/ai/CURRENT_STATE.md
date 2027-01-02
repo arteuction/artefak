@@ -18,7 +18,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Field | Value |
 |---|---|
 | `origin/main` | `00d9505e`, the merge of PR #31. Nothing below is merged |
-| Open pull requests, in this order | #32, #33, #35 to #40, #42 to #49, #51 to #65, and the one with this file. Each is stacked on the one before |
+| Open pull requests, in this order | #32, #33, #35 to #40, #42 to #49, #51 to #66, and the one with this file. Each is stacked on the one before |
 | Open pull requests to `main` directly | #34, #41 and #50. Their security check fails until #32 is merged |
 | Workflows | `ci.yml`, `deploy.yml`, `security.yml`, `staging.yml` |
 
@@ -38,6 +38,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Realtime | Socket.io `BidGateway`; the website uses it |
 | E-mail | `nodemailer`. The same e-mails as Laravel |
 | Activity log, settlement statement (PDF) | Works |
+| Becoming an artist | A buyer describes themselves and applies, the staff decides, and an approval gives the role `artist`. Before, nobody could become an artist on the new website |
 | Pages for sellers | An artist puts a work up for sale, follows it, takes it back, and decides about a bid below the reserve price. No "buy now" button yet: buyers can only make offers |
 | Import of artworks from CSV | `node dist/commands/import-artworks.js` |
 | Answers 501 | The IIIF image service, and confirming a sell-now payment by hand |

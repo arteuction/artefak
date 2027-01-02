@@ -47,7 +47,7 @@ describe('AdminArea', () => {
         expect(await screen.findByRole('heading', { level: 1, name: 'Operations' })).toBeInTheDocument();
         expect(address()).toBe('/admin/operations');
         const links = within(screen.getByRole('navigation', { name: 'Administration' })).getAllByRole('link');
-        expect(links).toHaveLength(16);
+        expect(links).toHaveLength(17);
         for (const link of links.slice(1)) {
             fireEvent.click(link);
             expect(await screen.findByText(/Nothing found|None yet/)).toBeInTheDocument();

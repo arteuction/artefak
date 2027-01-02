@@ -25,6 +25,8 @@ export class EventMailsService {
       case 'bid.placed':                     return this.outbid(event, BigInt(payload.bid_id as number));
       case 'offer.accepted':                 return this.offerAccepted(event, BigInt(payload.offer_id as number));
       case 'consignment.changes_requested':  return this.changesRequested(event, String(payload.reason ?? ''));
+      case 'artist_application.approved':
+      case 'artist_application.rejected':    return this.applicationReviewed(event);
     }
   }
 
@@ -88,6 +90,16 @@ export class EventMailsService {
     if (!consignment) return;
     await this.once(event, consignment.users_consignments_owner_idTousers, (to) =>
       this.email.sendConsignmentChanges(to, { title: consignment.artworks.title, gallery: consignment.galleries?.name ?? null, reason }));
+  }
+
+  private async applicationReviewed(event: StoredEvent): Promise<void> {
+    const application = await this.prisma.artist_applications.findUnique({
+      where: { id: event.aggregate_id }, select: { review_note: true, artist_profiles: { select: { users_artist_profiles_user_idTousers: { select: { ...PERSON.select, role: true } } } } },
+    });
+    if (!application) return;
+    const person = application.artist_profiles.users_artist_profiles_user_idTousers;
+    const approved = event.event_type === 'artist_application.approved';
+    await this.once(event, person, (to) => this.email.sendApplicationReviewed(to, { approved, note: application.review_note, sells: ['artist', 'admin', 'operator'].includes(person.role) }));
   }
 
   /**

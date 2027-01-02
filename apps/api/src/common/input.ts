@@ -12,6 +12,14 @@ export function text(value: unknown, field: string, max: number): string {
 export const optionalText = (value: unknown, field: string, max: number): string | null =>
   missing(value) ? null : text(value, field, max);
 
+/** The address of a web page. Any other kind, such as `javascript:`, could run in the browser of whoever opens it. */
+export function optionalUrl(value: unknown, field: string, max = 500): string | null {
+  const typed = optionalText(value, field, max);
+  if (typed === null) return null;
+  const url = URL.canParse(typed) ? new URL(typed) : null;
+  return url && /^https?:$/.test(url.protocol) && url.href.length <= max ? url.href : fail(`${field} must be a web address such as https://example.com.`);
+}
+
 export function whole(value: unknown, field: string, min: number, max = Number.MAX_SAFE_INTEGER): number {
   if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max)
     return fail(`${field} must be a whole number from ${min} to ${max}.`);
