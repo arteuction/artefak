@@ -188,9 +188,17 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
     const consignment = await db.consignments.create({ data: { artwork_id: work.id, owner_id: user.id, consignor_id: user.id, commission_bps: 1000, status: 'active' } });
     const draft = await db.art_lots.create({ data: { artwork_id: work.id, consignor_id: user.id, consignment_id: consignment.id, status: 'draft' } });
 
+    const house = await db.galleries.create({ data: { name: P, slug: `${P}-left-house` } });
+    await db.gallery_staff.create({ data: { gallery_id: house.id, user_id: user.id, role: 'owner' } });
+    await db.collections.create({ data: { owner_id: user.id, title: 'Aunt Real Name', slug: `${P}-aunt`, visibility: 'public', collection_artworks: { create: { artwork_id: work.id } } } });
+    expect(await governance.exportData(Number(user.id))).toMatchObject({ gallery_roles: [{ gallery_id: house.id, role: 'owner' }], collections: [{ title: 'Aunt Real Name', collection_artworks: [{ artwork_id: work.id }] }] });
+
     await Promise.all([1, 2].map(() => governance.requestErasure(Number(user.id)))); // twice at once
     await governance.requestErasure(Number(user.id));
 
+    expect(await db.gallery_staff.findMany({ where: { user_id: user.id }, select: { status: true } })).toEqual([{ status: 'revoked' }]);
+    expect(await db.collections.count({ where: { owner_id: user.id } })).toBe(0);
+    await db.galleries.delete({ where: { id: house.id } });
     const name = `erased_user_${user.id}`;
     expect(await db.user.findUniqueOrThrow({ where: { id: user.id } })).toMatchObject({ name, email: expect.stringMatching(new RegExp(`^${name}_[0-9a-f]{12}@erased\\.invalid$`)), password: '', remember_token: null });
     expect(await db.artist_profiles.findUniqueOrThrow({ where: { id: profile.id } })).toMatchObject({ display_name: 'Erased artist', slug: `erased_artist_${profile.id}`, bio: null, website: null, instagram_handle: null, status: 'suspended' });
@@ -289,7 +297,7 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
   it('only published routes are public', async () => {
     const mine = (await artmetro.routes()).routes.filter((r) => r.slug.startsWith(P));
     expect(mine).toMatchObject([{ slug: `${P}-open`, stops_count: 1 }]);
-    expect((await artmetro.route(Number(mine[0].id))).route.stops).toMatchObject([{ notes: 'Start', venue: { name: 'Hall', locality: 'Sofia' } }]);
+    expect((await artmetro.route(Number(mine[0].id))).route.stops).toMatchObject([{ notes: 'Start', venue: { name: 'Hall', slug: `${P}-hall`, locality: 'Sofia' } }]);
     const hidden = await db.artmetro_routes.findFirstOrThrow({ where: { slug: `${P}-hidden` } });
     await expect(artmetro.route(Number(hidden.id))).rejects.toThrow(NotFoundException);
   });

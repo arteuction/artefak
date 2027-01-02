@@ -69,6 +69,24 @@ export class ArtworkController {
     return this.artworkService.submitArtwork(artwork, user.id, user.role);
   }
 
+  @Post(':artwork/archive')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Take the work off the website; the staff gives a reason' })
+  archive(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
+    return this.artworkService.archiveArtwork(artwork, user, body);
+  }
+
+  @Post(':artwork/restore')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Bring back a work that was taken off the website, as a draft' })
+  restore(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.artworkService.restoreArtwork(artwork, user);
+  }
+
   @Get(':artwork/evidence')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List evidence for artwork' })

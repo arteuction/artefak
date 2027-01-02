@@ -1,7 +1,7 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { logged, loggedCreate } from '../common/activity-log';
 import type { consignments, Prisma } from '@prisma/client';
-import { FINISHED_LOTS, assertConsignmentRuns, assertNotForSale, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, splitProfile, worksAtGallery } from '../art-lot/lot-rules';
+import { FINISHED_LOTS, assertConsignmentRuns, assertGalleryActive, assertNotForSale, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, manyCopies, refundedLots, splitProfile, worksAtGallery } from '../art-lot/lot-rules';
 import { listAgain } from '../art-lot/mark-lot-sold';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { euro, moment, optionalText, optionalWhole, text } from '../common/input';
@@ -12,6 +12,8 @@ import { appendDomainEvent } from '../settlement/append-domain-event';
 type Json = Record<string, unknown>;
 
 const CONSIGNMENT_STATUSES = ['draft', 'active', 'expired', 'terminated', 'completed'] as const;
+/** The roles in a gallery that decide about its consignments. */
+const REVIEWERS = ['owner', 'curator'];
 const PERSON = { select: { id: true, name: true } } as const;
 
 const momentOrNull = (value: unknown, field: string): Date | null => (value === undefined || value === null || value === '' ? null : moment(value, field));
@@ -23,19 +25,50 @@ const isParty = (c: { owner_id: bigint; consignor_id: bigint }, userId: number) 
 export class ConsignmentService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /** Staff see all, everybody else those in which they are the owner or the consignor. */
+  /**
+   * Staff see all, everybody else those in which they are the owner or the consignor, or whose gallery they work for.
+   * `own` and `can_*` say which steps the caller may take now. Each step checks it again.
+   */
   async listConsignments(userId: number, role: string, query: Json = {}) {
+    const me = BigInt(userId);
+    const works = { user_id: me, status: 'active' };
     const { data, meta } = await paged(this.prisma.consignments, {
-      where: { ...filterOf(query, 'status', CONSIGNMENT_STATUSES), ...(isStaffRole(role) ? {} : { OR: [{ owner_id: BigInt(userId) }, { consignor_id: BigInt(userId) }] }) },
+      where: {
+        ...filterOf(query, 'status', CONSIGNMENT_STATUSES),
+        ...(isStaffRole(role) ? {} : { OR: [{ owner_id: me }, { consignor_id: me }, { galleries: { gallery_staff: { some: works } } }] }),
+      },
       select: {
         id: true, artwork_id: true, gallery_id: true, commission_bps: true, status: true, notes: true,
-        starts_at: true, ends_at: true, created_at: true,
-        artworks: { select: { id: true, title: true, slug: true, medium: true, status: true } },
-        galleries: { select: { id: true, name: true, slug: true } },
+        starts_at: true, ends_at: true, created_at: true, owner_id: true, consignor_id: true,
+        artworks: { select: { id: true, title: true, slug: true, medium: true, status: true, is_original: true, edition_number: true } },
+        galleries: { select: { id: true, name: true, slug: true, gallery_staff: { where: { ...works, role: { in: REVIEWERS } }, select: { id: true } } } },
+        users_consignments_owner_idTousers: PERSON,
+        art_lots: { orderBy: { id: 'desc' }, take: 1, select: { id: true, status: true, ownership_transfers: { orderBy: { id: 'desc' }, take: 1, select: { to_user_id: true } } } },
       },
       orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
     }, query);
-    return { data: data.map(({ artworks: artwork, galleries: gallery, ...consignment }) => ({ ...consignment, artwork, gallery })), meta };
+    const now = new Date();
+    const refunded = await refundedLots(this.prisma, data.flatMap(({ art_lots: [lot] }) => (lot?.status === 'sold' ? [lot.id] : [])));
+    return {
+      data: data.map(({ artworks: { is_original, edition_number, ...artwork }, galleries, users_consignments_owner_idTousers: owner, art_lots: [newest], owner_id, consignor_id, ...consignment }) => {
+        const { gallery_staff = [], ...gallery } = galleries ?? {};
+        const { status, starts_at, ends_at } = consignment;
+        const own = isParty({ owner_id, consignor_id }, userId);
+        const can_review = isStaffRole(role) || gallery_staff.length > 0;
+        // Sold, unless the owner has the work again after a refund. Of an edition there are more copies to sell.
+        const sold = newest?.status === 'sold' && !manyCopies({ is_original, edition_number })
+          && !(refunded.has(newest.id) && newest.ownership_transfers.every((last: { to_user_id: bigint }) => last.to_user_id === owner_id));
+        const lot_status = newest && (sold || !(FINISHED_LOTS as readonly string[]).includes(newest.status)) ? newest.status : null;
+        const may_end = isStaffRole(role) || own;
+        return {
+          ...consignment, artwork, gallery: galleries && gallery, owner, lot_status, own, can_review,
+          can_start: status === 'draft' && galleries === null && may_end, // with a gallery it starts when the gallery approves it
+          can_sell: status === 'active' && lot_status === null && (own || can_review) && !(starts_at > now) && !(ends_at && ends_at <= now),
+          can_end: may_end && ['draft', 'active'].includes(status) && (lot_status === null || lot_status === 'draft' || lot_status === 'sold'),
+        };
+      }),
+      meta,
+    };
   }
 
   async getConsignment(consignmentId: number, userId: number, role: string) {
@@ -73,8 +106,7 @@ export class ConsignmentService {
     const consignorId = consignor === null ? ownerId : BigInt(consignor);
     if (!(await this.prisma.user.findUnique({ where: { id: consignorId }, select: { id: true } })))
       throw new UnprocessableEntityException(`User ${consignorId} does not exist.`);
-    if (gallery !== null && !(await this.prisma.galleries.findUnique({ where: { id: BigInt(gallery) }, select: { id: true } })))
-      throw new UnprocessableEntityException(`Gallery ${gallery} does not exist.`);
+    if (gallery !== null) await assertGalleryActive(this.prisma, BigInt(gallery));
 
     const now = new Date();
     return this.prisma.consignments.create({
@@ -130,6 +162,7 @@ export class ConsignmentService {
       const reviewer = await this.isReviewer(tx, c, user);
       if (!reviewer && !isParty(c, user.id)) throw new ForbiddenException('Access denied');
       await assertConsignmentRuns(tx, c.id);
+      await assertGalleryActive(tx, c.gallery_id);
       if (await tx.art_lots.count({ where: { consignment_id: c.id, status: { notIn: [...FINISHED_LOTS] } } }))
         throw new UnprocessableEntityException('The consignment already has an unfinished lot.');
       await assertNotForSale(tx, c.artwork_id);
@@ -171,6 +204,7 @@ export class ConsignmentService {
   }
 
   private async start(tx: Prisma.TransactionClient, c: consignments, event: string, payload: Record<string, unknown>) {
+    await assertGalleryActive(tx, c.gallery_id);
     if (c.status !== 'draft') throw new UnprocessableEntityException(`Cannot start a consignment with status '${c.status}'.`);
     const now = new Date();
     const updated = await tx.consignments.update({
@@ -182,7 +216,7 @@ export class ConsignmentService {
 
   /** Owner or curator of the gallery. Without a gallery only staff review. */
   private async isReviewer(tx: Prisma.TransactionClient, c: consignments, user: AuthenticatedUser): Promise<boolean> {
-    return isStaffRole(user.role) || worksAtGallery(tx, c.gallery_id, user.id, ['owner', 'curator']);
+    return isStaffRole(user.role) || worksAtGallery(tx, c.gallery_id, user.id, REVIEWERS);
   }
 
   private async assertReviewer(tx: Prisma.TransactionClient, c: consignments, user: AuthenticatedUser): Promise<void> {

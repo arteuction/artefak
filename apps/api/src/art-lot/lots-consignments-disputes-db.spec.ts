@@ -317,6 +317,17 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
         await expect(draft(bad)).rejects.toThrow(UnprocessableEntityException);
     });
 
+    it('a gallery that we switched off gets and sells nothing new', async () => {
+      const waiting = await draft(); const lot = await draftLot();
+      await lots.transition(lot, 'submit', owner);
+      await lots.transition(lot, 'verify', sales);
+      await db.galleries.update({ where: { id: BigInt(galleryId) }, data: { status: 'inactive' } });
+      try {
+        for (const work of [() => draft(), () => draftLot(), () => consignments.approve(waiting, curator), () => lots.transition(lot, 'approve', sales)]) await expect(work()).rejects.toThrow('at the moment');
+        expect((await lots.transition(lot, 'withdraw', owner)).status).toBe('archived'); // the seller gets it back
+      } finally { await db.galleries.update({ where: { id: BigInt(galleryId) }, data: { status: 'active' } }); }
+    });
+
     it('a curator approves it, sales staff and strangers cannot', async () => {
       const id = await draft();
       await expect(consignments.approve(id, other)).rejects.toThrow(ForbiddenException);
@@ -349,6 +360,64 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
       await db.art_lots.updateMany({ where: { consignment_id: BigInt(id) }, data: { status: 'draft' } });
       expect((await consignments.terminate(id, owner)).status).toBe('terminated');
       expect((await db.art_lots.findFirstOrThrow({ where: { consignment_id: BigInt(id) } })).status).toBe('archived');
+    });
+  });
+
+  describe('the list of consignments', () => {
+    const offered = async () => Number((await consignments.createConsignment(owner, { artwork_id: await newArtwork(), gallery_id: galleryId })).id);
+    const row = async (who: AuthenticatedUser, id: number, query = {}) => (await consignments.listConsignments(who.id, who.role, { per_page: 100, ...query })).data.find((c) => Number(c.id) === id);
+    const steps = async (who: AuthenticatedUser, id: number) => {
+      const found = (await row(who, id))!;
+      return (['own', 'can_review', 'can_start', 'can_sell', 'can_end'] as const).filter((key) => found[key]);
+    };
+
+    it('shows a gallery what it was offered, and everybody the steps that the server lets them take', async () => {
+      const id = await offered();
+      expect(await row(other, id)).toBeUndefined();
+      expect(await row(curator, id)).toMatchObject({ gallery: { name: 'G' }, owner: { id: BigInt(owner.id), name: 'owner' }, lot_status: null });
+      for (const key of ['gallery_staff', 'art_lots', 'users_consignments_owner_idTousers']) expect(JSON.stringify(Object.entries((await row(curator, id))!), (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toContain(key);
+      expect(await Promise.all([curator, sales, owner, admin].map((who) => steps(who, id)))).toEqual([['can_review'], [], ['own', 'can_end'], ['can_review', 'can_end']]);
+
+      await consignments.approve(id, curator);
+      expect(await Promise.all([curator, sales, owner].map((who) => steps(who, id)))).toEqual([['can_review', 'can_sell'], [], ['own', 'can_sell', 'can_end']]);
+      const lot = await consignments.createLot(id, owner, { sale_mode: 'auction', reserve_price_cents: 777 });
+      expect(await steps(owner, id)).toEqual(['own', 'can_end']); // the draft goes with it
+      await db.art_lots.update({ where: { id: lot.id }, data: { status: 'active' } });
+      expect(await steps(owner, id)).toEqual(['own']);
+      expect(await row(curator, id)).toMatchObject({ lot_status: 'active' });
+      await db.art_lots.update({ where: { id: lot.id }, data: { status: 'unsold' } });
+      await db.consignments.update({ where: { id: BigInt(id) }, data: { ends_at: new Date(Date.now() - 1000) } });
+      expect(await steps(owner, id)).toEqual(['own', 'can_end']);
+    });
+
+    it('a sold work is not offered for sale again, unless it came back', async () => {
+      const id = await offered();
+      await consignments.approve(id, curator);
+      const lot = await consignments.createLot(id, curator, { sale_mode: 'sell_now', buy_now_price_cents: 5000 });
+      await db.art_lots.update({ where: { id: lot.id }, data: { status: 'sold' } });
+      const pi = `pi_${P}_${id}`;
+      const offer = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: BigInt(other.id), offered_price_cents: 5000n, status: 'paid', stripe_payment_intent_id: pi } });
+      expect(await row(curator, id)).toMatchObject({ lot_status: 'sold', can_sell: false });
+      expect(await steps(owner, id)).toEqual(['own', 'can_end']);
+      const settlement = await db.settlements.create({ data: { stripe_payment_intent_id: pi, stripe_event_id: 'e', profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000, artist_cents: 0, fund_cents: 0, ops_cents: 0, gross_cents: 5000, status: 'refunded' } });
+      try {
+        expect(await row(curator, id)).toMatchObject({ lot_status: null, can_sell: true });
+      } finally { await db.settlements.delete({ where: { id: settlement.id } }); await db.sell_now_offers.delete({ where: { id: offer.id } }); }
+    });
+
+    it('ends for somebody who does not work there any more', async () => {
+      const id = await offered();
+      const role = { gallery_id: BigInt(galleryId), user_id: BigInt(sales.id) };
+      await db.gallery_staff.updateMany({ where: role, data: { status: 'revoked' } });
+      try { expect(await row(sales, id)).toBeUndefined(); } finally { await db.gallery_staff.updateMany({ where: role, data: { status: 'active' } }); }
+      expect(await row(sales, id)).toBeDefined();
+    });
+
+    it('without a gallery its owner starts it', async () => {
+      const { id } = await consignments.createConsignment(owner, { artwork_id: await newArtwork() });
+      expect(await row(owner, Number(id))).toMatchObject({ gallery: null, can_start: true, can_review: false });
+      await consignments.activate(Number(id), owner);
+      expect(await steps(owner, Number(id))).toEqual(['own', 'can_sell', 'can_end']);
     });
   });
 

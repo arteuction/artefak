@@ -89,6 +89,8 @@ export class GovernanceService {
 
       await endSessions(tx, id);
       await tx.password_reset_tokens.deleteMany({ where: { email: user.email } });
+      await tx.gallery_staff.updateMany({ where: { user_id: id, status: 'active' }, data: { status: 'revoked', updated_at: now } }); // the admin page shows a gallery without an owner
+      await tx.collections.deleteMany({ where: { owner_id: id } }); // nobody else can change or remove them
       await tx.api_clients.updateMany({ where: { user_id: id, deleted_at: null }, data: { is_active: false, deleted_at: now, updated_at: now } });
       await tx.user_consents.updateMany({ where: { user_id: id, withdrawn_at: null }, data: { withdrawn_at: now } });
       await tx.admin_audit_log.updateMany({ where: { actor_id: id, action: { in: SIGN_INS } }, data: { payload: null } }); // the address of each sign-in
@@ -147,7 +149,7 @@ export class GovernanceService {
   async exportData(userId: number) {
     const id = BigInt(userId);
     const lots = { artworks: { user_id: id, deleted_at: null } };
-    const [subject, artworks, offers, bids, donations, impact, watchlist, sales, wins, artist_profile, consignments, deliveries, direct_deliveries, book_purchases, books, book_reviews, consents, reports, lots_for_sale] = await Promise.all([
+    const [subject, artworks, offers, bids, donations, impact, watchlist, sales, wins, artist_profile, consignments, deliveries, direct_deliveries, book_purchases, books, book_reviews, consents, reports, lots_for_sale, galleries, collections] = await Promise.all([
       this.prisma.user.findUniqueOrThrow({ where: { id }, select: { id: true, name: true, email: true, role: true, created_at: true } }),
       this.prisma.artworks.findMany({ where: lots.artworks, select: { id: true, title: true, medium: true, year_created: true, status: true, created_at: true } }),
       this.prisma.sell_now_offers.findMany({ where: { buyer_id: id }, select: {
@@ -176,6 +178,8 @@ export class GovernanceService {
         sell_now_offers: { where: { status: { in: ['accepted', 'paid', 'delivered', 'closed'] } }, select: { status: true, agreed_price_cents: true } },
         auction_items: { where: { status: 'sold' }, select: { fulfillment_status: true, bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true } } } },
       } }),
+      this.prisma.gallery_staff.findMany({ where: { user_id: id }, select: { gallery_id: true, role: true, status: true, invited_at: true, accepted_at: true } }),
+      this.prisma.collections.findMany({ where: { owner_id: id }, select: { title: true, description: true, visibility: true, created_at: true, collection_artworks: { select: { artwork_id: true, note: true } } } }),
     ]);
     // Settlements are tied to the sale of the artwork only by its payment.
     const payments = [...sales, ...wins].map((sale) => sale.stripe_payment_intent_id!);
@@ -187,6 +191,7 @@ export class GovernanceService {
       exported_at: new Date().toISOString(), schema_version: '1.0',
       subject, artworks, sell_now_offers: offers, bids, donations, ledger_entries: ledger, impact_events: impact, watchlist,
       artist_profile, consignments, deliveries: [...deliveries, ...direct_deliveries], book_purchases, books, book_reviews, consents, reports,
+      gallery_roles: galleries, collections,
       sales: lots_for_sale.map(({ auction_items, ...lot }) => ({
         ...lot, auction_items: auction_items.map((item) => ({ fulfillment_status: item.fulfillment_status, price_cents: item.bids_auction_items_winning_bid_idTobids?.amount_cents ?? null })),
       })),

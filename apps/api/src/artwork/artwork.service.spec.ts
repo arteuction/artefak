@@ -55,7 +55,7 @@ const mockPrisma = {
   artwork_evidence: { findMany: fn(), create: fn() },
   artwork_sdg_claims: { findMany: fn(), findFirst: fn(), create: fn(), update: fn() },
   artwork_revisions: { findMany: fn(), findFirst: fn(), create: fn(), update: fn(), updateMany: fn() },
-  art_lots: { findMany: fn() },
+  art_lots: { findMany: fn(), count: fn() },
   ownership_transfers: { findMany: fn() },
   activity_log: { create: fn() }, $queryRaw: fn(),
   $transaction: fn(),
@@ -78,7 +78,7 @@ describe('Phase 0.3V — ArtworkService', () => {
     jest.resetAllMocks();
     // A write and its entry in the activity log share a transaction.
     mockPrisma.$transaction.mockImplementation(async (work: any) => work(mockPrisma));
-    mockPrisma.$queryRaw.mockResolvedValue([]);
+    mockPrisma.$queryRaw.mockResolvedValue([]); mockPrisma.art_lots.count.mockResolvedValue(0);
     mockPrisma.artworks.findUniqueOrThrow.mockResolvedValue({ is_original: true, edition_number: null, edition_total: null });
   });
 
@@ -292,9 +292,9 @@ describe('Phase 0.3V — ArtworkService', () => {
 
   it('AW33: listArtLots — returns art lots', async () => {
     mockPrisma.artworks.findFirst.mockResolvedValueOnce(STUB);
-    mockPrisma.art_lots.findMany.mockResolvedValueOnce([{ id: BigInt(1), status: 'active' }]);
+    mockPrisma.art_lots.findMany.mockResolvedValueOnce([{ id: BigInt(1), status: 'active', consignor_id: BigInt(10), consignments: null, auction_items: [] }]);
     const result = await svc.listArtLots('test-artwork');
-    expect(result.data).toHaveLength(1);
+    expect(result.data).toEqual([{ id: BigInt(1), status: 'active', auction: null, own: false }]);
     const query = mockPrisma.art_lots.findMany.mock.calls.at(-1)![0] as any;
     expect(query.where.status.in).not.toContain('draft');
     expect(query.select).not.toHaveProperty('reserve_price_cents');
@@ -317,7 +317,9 @@ describe('Phase 0.3V — ArtworkService', () => {
     for (const viewer of [{ id: 10, role: 'artist' }, { id: 1, role: 'admin' }]) {
       mockPrisma.artworks.findFirst.mockResolvedValueOnce(draft);
       mockPrisma.artwork_sdg_claims.findFirst.mockResolvedValueOnce({ id: 1 });
+      mockPrisma.art_lots.findMany.mockResolvedValueOnce([]); mockPrisma.ownership_transfers.findMany.mockResolvedValueOnce([]);
       await read(viewer); // does not throw
+      mockPrisma.art_lots.findMany.mockReset(); mockPrisma.ownership_transfers.findMany.mockReset();
       mockPrisma.artwork_sdg_claims.findFirst.mockReset();
     }
   });

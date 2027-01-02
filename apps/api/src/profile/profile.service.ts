@@ -26,6 +26,21 @@ function artistProfileInput(dto: Record<string, unknown>) {
   };
 }
 
+interface ReservedBid { status: string; payment_status: string | null; authorization_expires_at: Date | null }
+
+/** How a lot stands for somebody who has bid on it. `waiting`: the highest bid is below the reserve price, and the seller decides. */
+function bidResult(item: string, leading: boolean, won: boolean) {
+  if (item === 'open') return leading ? 'leading' : 'outbid';
+  if (item === 'reserve_not_met' && leading) return 'waiting';
+  if (item === 'sold' || item === 'reserve_not_met') return won ? 'won' : 'lost';
+  return 'not_sold';
+}
+
+/** Whether the bank still keeps the money of this bid. Bids that lost are released when the lot closes, and `payment_status` does not say so. */
+const holdsMoney = (bid: ReservedBid, item: string) =>
+  bid.payment_status === 'authorized' && bid.authorization_expires_at !== null && bid.authorization_expires_at > new Date()
+  && (item === 'open' || (item === 'reserve_not_met' && bid.status === 'accepted') || (item === 'sold' && bid.status === 'won'));
+
 @Injectable()
 export class ProfileService {
   constructor(private readonly prisma: PrismaService) {}
@@ -191,7 +206,7 @@ export class ProfileService {
             reserves: { select: { id: true, status: true, highest_bid_cents: true, counter_offer_cents: true } },
           },
         },
-        consignments: { select: { owner_id: true } }, ownership_transfers: { select: { id: true }, take: 1 },
+        consignments: { select: { owner_id: true } }, ownership_transfers: { orderBy: { id: 'desc' }, take: 1, select: { to_user_id: true } },
         _count: { select: { sell_now_offers: { where: { status: 'submitted' } } } },
       },
     }, query);
@@ -204,7 +219,7 @@ export class ProfileService {
         refunded: refunded.has(lot.id),
         sale: sales.get(lot.id) ?? null,
         // The work is still with its owner, and this person is the owner.
-        can_sell_again: refunded.has(lot.id) && newest.id === lot.id && handedOver.length === 0 && (!consignment || consignment.owner_id === BigInt(userId)),
+        can_sell_again: refunded.has(lot.id) && newest.id === lot.id && (handedOver.length === 0 || handedOver[0].to_user_id === BigInt(userId)) && (!consignment || consignment.owner_id === BigInt(userId)),
         // A highest bid below the reserve, about which the seller has not decided yet. After a counter-offer they can only decline.
         waiting_bid: item?.status === 'reserve_not_met' && (item.reserves?.status === 'not_reached' || item.reserves?.status === 'counter_offered')
           ? { reserve_id: item.reserves.id, amount_cents: item.reserves.highest_bid_cents, counter_offer_cents: item.reserves.status === 'counter_offered' ? item.reserves.counter_offer_cents : null } : null,
@@ -248,18 +263,32 @@ export class ProfileService {
     return this.getArtistProfile(userId);
   }
 
-  /** What somebody bid on and how it ended. */
+  /** The lots on which somebody has bid, one row for each, with how it stands. The auctions that end last come first. */
   async getUserBids(userId: number, page = 1, perPage = 20) {
-    const { data, meta } = await paged(this.prisma.bid, {
-      where: { user_id: BigInt(userId) }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+    const mine = { user_id: BigInt(userId), status: { in: ['accepted', 'outbid', 'won'] } } satisfies Prisma.BidWhereInput;
+    const { data, meta } = await paged(this.prisma.auctionItem, {
+      where: { bids: { some: mine } }, orderBy: [{ auction: { ends_at: 'desc' } }, { id: 'desc' }],
       select: {
-        id: true, amount_cents: true, status: true, bid_type: true, created_at: true,
-        auction_item: { select: {
-          id: true, lot_number: true, status: true, fulfillment_status: true, auction: { select: { id: true, title: true, slug: true } },
-          art_lots: { select: { artworks: { select: { id: true, title: true, slug: true } } } },
-        } },
+        id: true, lot_number: true, status: true, winner_user_id: true, winning_bid_id: true,
+        auction: { select: { id: true, title: true, slug: true, status: true, currency: true, ends_at: true } },
+        art_lots: { select: { artworks: { select: { id: true, title: true, slug: true, image_derivatives: true } } } },
+        bids: {
+          where: mine, orderBy: [{ amount_cents: 'desc' }, { id: 'desc' }],
+          select: { id: true, amount_cents: true, status: true, payment_status: true, authorization_expires_at: true, max_bids: { select: { ceiling_cents: true, status: true } } },
+        },
       },
     }, { page, per_page: perPage });
-    return { data: data.map(({ auction_item: { art_lots, ...item }, ...bid }) => ({ ...bid, auction_item: { ...item, artwork: art_lots.artworks } })), meta };
+    return {
+      data: data.map(({ auction: { currency, ...auction }, art_lots: { artworks }, bids, winner_user_id: winner, winning_bid_id, ...item }) => {
+        const leading = bids.find((bid: { status: string }) => bid.status === 'accepted');
+        const won = item.status === 'sold' && (winner === null ? bids.some((bid: { id: bigint }) => bid.id === winning_bid_id) : winner === BigInt(userId));
+        return {
+          ...item, auction, currency, artwork: { ...artworks, image_derivatives: imageCopies(artworks.image_derivatives) },
+          amount_cents: bids[0].amount_cents, maximum_cents: leading?.max_bids?.status === 'active' ? leading.max_bids.ceiling_cents : null,
+          result: bidResult(item.status, !!leading, won), reserved: bids.some((bid: ReservedBid) => holdsMoney(bid, item.status)),
+        };
+      }),
+      meta,
+    };
   }
 }

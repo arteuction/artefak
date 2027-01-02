@@ -56,13 +56,13 @@ describeWithDb('Activity log on MariaDB', () => {
     const { id } = await by(Number(user), () => artworks.createArtwork(Number(user), { title: 'Sea', medium: 'painting' }));
     const { slug } = await db.artworks.findUniqueOrThrow({ where: { id } });
     await by(Number(user), () => artworks.updateArtwork(String(id), Number(user), 'artist', { title: 'The sea', description: 'Oil' }));
-    await by(Number(user), () => artworks.updateArtwork(String(id), Number(user), 'artist', { description: 'Oil on canvas' })); // no logged field
+    await by(Number(user), () => artworks.updateArtwork(String(id), Number(user), 'artist', { resale_royalty_bps: 300 })); // no logged field
     expect(await entries(id)).toMatchObject([
       {
         log_name: 'artwork', description: 'created', event: 'created', subject_type: 'App\\Models\\Artwork', causer_type: 'App\\Models\\User', causer_id: user, properties: '[]',
-        attribute_changes: { attributes: { title: 'Sea', slug, medium: 'painting', status: 'draft', primary_image_status: null } },
+        attribute_changes: { attributes: { title: 'Sea', slug, medium: 'painting', status: 'draft', primary_image_status: null, description: null, dimensions: null, year_created: null, primary_image_key: null } },
       },
-      { description: 'updated', event: 'updated', causer_id: user, attribute_changes: { attributes: { title: 'The sea' }, old: { title: 'Sea' } } },
+      { description: 'updated', event: 'updated', causer_id: user, attribute_changes: { attributes: { title: 'The sea', description: 'Oil' }, old: { title: 'Sea', description: null } } },
     ]);
   });
 

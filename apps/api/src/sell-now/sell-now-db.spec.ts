@@ -6,7 +6,10 @@
 import { jest } from '@jest/globals';
 import { ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.types';
-import { lotPrices } from '../art-lot/lot-rules';
+import { assertNotForSale, currentOwnerId, lotPrices } from '../art-lot/lot-rules';
+import { PanelService } from '../admin/panel.service';
+import { ArtworkService } from '../artwork/artwork.service';
+import { OwnershipTransferService } from '../ownership-transfer/ownership-transfer.service';
 import { PrismaService } from '../prisma.service';
 import { ProfileService } from '../profile/profile.service';
 import { salesOfLots } from '../profile/sale-of-lot';
@@ -50,6 +53,7 @@ describeWithDb('Sell-now on MariaDB', () => {
       const lots = `SELECT l.id FROM art_lots l JOIN artworks a ON a.id = l.artwork_id WHERE a.slug LIKE '${P}-%'`;
       for (const sql of [
         `DELETE FROM domain_events WHERE aggregate_type = 'ArtLot' AND aggregate_id IN (${lots})`,
+        `DELETE FROM activity_log WHERE subject_type = 'App\\\\Models\\\\Artwork' AND subject_id IN (SELECT id FROM artworks WHERE slug LIKE '${P}-%')`,
         `DELETE FROM ownership_transfers WHERE art_lot_id IN (${lots})`,
         `DELETE FROM direct_sale_deliveries WHERE sell_now_offer_id IN (SELECT id FROM sell_now_offers WHERE art_lot_id IN (${lots}))`,
         `DELETE FROM sell_now_offers WHERE art_lot_id IN (${lots})`,
@@ -344,6 +348,100 @@ describeWithDb('Sell-now on MariaDB', () => {
     await svc.confirmDelivery(id);
     expect(await mine()).toMatchObject({ status: 'delivered', delivery: { carrier: 'Speedy', tracking_number: 'T-1', delivered_at: expect.any(Date) } });
     expect(await events(lot.id)).toEqual(['offer.submitted', 'offer.accepted', 'art_lot.sold', 'artwork.shipped', 'artwork.delivered']);
+  });
+
+  it('a work that came back after a refund belongs to the seller again, who can sell it', async () => {
+    const lot = await newLot(); const works = new ArtworkService(db); const transfers = new OwnershipTransferService(db);
+    const id = await offerOn(lot);
+    await svc.acceptOffer(id, seller);
+    const pi = `pi_return_${id}`;
+    await db.sell_now_offers.update({ where: { id: BigInt(id) }, data: { status: 'delivered', stripe_payment_intent_id: pi } });
+    await expect(svc.closeSale(id, 'x'.repeat(2001))).rejects.toThrow('notes');
+    await expect(svc.closeSale(id, { a: 1 })).rejects.toThrow('notes');
+    await svc.closeSale(id);
+    const sale = await db.ownership_transfers.findFirstOrThrow({ where: { art_lot_id: lot.id } });
+    const back = () => transfers.returnWork(Number(sale.id), admin.id, { reason: 'Damaged on the way' });
+    await expect(back()).rejects.toThrow('does not have the whole payment back');
+    expect((await works.getSalesHistory(String(lot.artwork_id))).data).toHaveLength(1);
+
+    const settlement = await db.settlements.create({ data: {
+      stripe_payment_intent_id: pi, stripe_event_id: 'e', profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000,
+      artist_cents: 0, fund_cents: 0, ops_cents: 0, gross_cents: 5000, status: 'refunded' } });
+    const mine = async () => (await new ProfileService(db).getMyLots(seller.id)).data.find((row) => row.id === lot.id);
+    try {
+      await expect(transfers.returnWork(Number(sale.id), admin.id, {})).rejects.toThrow('reason');
+      expect(await mine()).toMatchObject({ can_sell_again: false });
+      const panel = async () => (await new PanelService(db).lots({ status: 'sold', perPage: 100 })).data.find((row) => row.id === lot.id)?.to_return;
+      expect(await panel()).toBe(sale.id);
+      // The buyer has put it up for sale: that has to end first.
+      const resale = await db.art_lots.create({ data: { artwork_id: lot.artwork_id, consignor_id: BigInt(buyer.id), sale_mode: 'sell_now', status: 'active' } });
+      await expect(back()).rejects.toThrow('already for sale');
+      await db.art_lots.delete({ where: { id: resale.id } });
+      const results = await Promise.allSettled([back(), back()]);
+      expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      expect(await mine()).toMatchObject({ can_sell_again: true, sale: { price_cents: 5000n } });
+      expect(await panel()).toBeNull();
+    } finally { await db.settlements.delete({ where: { id: settlement.id } }); }
+    expect((await db.ownership_transfers.findFirstOrThrow({ where: { art_lot_id: lot.id, channel: 'private' } })).notes).toBeNull(); // the seller can read it
+    expect(await currentOwnerId(db, Number(lot.artwork_id))).toBe(BigInt(seller.id));
+    expect((await lotRow(lot.id)).artworks.status).toBe('listed');
+    expect((await works.getSalesHistory(String(lot.artwork_id))).data).toEqual([]); // it was not sold after all
+    expect(await events(lot.id)).toContain('ownership.returned');
+    await expect(db.$transaction((tx) => assertNotForSale(tx, lot.artwork_id))).resolves.toBeUndefined();
+  });
+
+  it('the seller cannot change the page of a work that people bid on or have bought, and the staff can', async () => {
+    const lot = await newLot(); const works = new ArtworkService(db); const key = String(lot.artwork_id);
+    const change = (who: AuthenticatedUser, dto: object) => works.updateArtwork(key, who.id, who.role, dto as any);
+    for (const dto of [{ description: 'A copy' }, { title: 'Other' }, { year_created: 1950 }, { dimensions: '1 cm' }, { medium: 'photography' }]) await expect(change(seller, dto)).rejects.toThrow('cannot change');
+    await change(seller, { title: 'Work', resale_royalty_bps: 300 }); // nothing of the page
+    await change(admin, { description: 'Corrected' });
+    const log = await db.activity_log.findFirstOrThrow({ where: { subject_type: 'App\\Models\\Artwork', subject_id: lot.artwork_id }, orderBy: { id: 'desc' } });
+    expect(JSON.parse(log.attribute_changes!)).toEqual({ attributes: { description: 'Corrected' }, old: { description: null } });
+    await db.art_lots.update({ where: { id: lot.id }, data: { status: 'unsold' } });
+    await change(seller, { description: 'Better' });
+
+    // Sold, and the money given back before the buyer had the work.
+    const pi = `pi_page_${lot.id}`;
+    await db.art_lots.update({ where: { id: lot.id }, data: { status: 'sold' } });
+    await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: BigInt(buyer.id), offered_price_cents: 1n, status: 'paid', stripe_payment_intent_id: pi } });
+    await expect(change(seller, { description: 'Worse' })).rejects.toThrow('cannot change');
+    const settlement = await db.settlements.create({ data: {
+      stripe_payment_intent_id: pi, stripe_event_id: 'e', profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000,
+      artist_cents: 0, fund_cents: 0, ops_cents: 0, gross_cents: 1, status: 'refunded' } });
+    try { await change(seller, { description: 'Right' }); } finally { await db.settlements.delete({ where: { id: settlement.id } }); }
+  });
+
+  it('a work leaves the website when nothing about it is open, and comes back as a draft', async () => {
+    const lot = await newLot(); const works = new ArtworkService(db); const key = String(lot.artwork_id);
+    await expect(works.archiveArtwork(key, seller)).rejects.toThrow('for sale');
+    await expect(works.archiveArtwork(key, buyer)).rejects.toThrow(ForbiddenException);
+    await db.art_lots.update({ where: { id: lot.id }, data: { status: 'unsold' } });
+    const consignment = await db.consignments.create({ data: { artwork_id: lot.artwork_id, owner_id: BigInt(seller.id), consignor_id: BigInt(seller.id), commission_bps: 0, status: 'draft' } });
+    try { await expect(works.archiveArtwork(key, seller)).rejects.toThrow('with a gallery'); } finally { await db.consignments.delete({ where: { id: consignment.id } }); }
+
+    expect(await works.archiveArtwork(key, seller)).toMatchObject({ status: 'archived' });
+    await expect(works.archiveArtwork(key, seller)).rejects.toThrow('not on the website');
+    await expect(works.getVisibleArtwork(key, null)).rejects.toThrow(ForbiddenException);
+    expect(await works.restoreArtwork(key, seller)).toMatchObject({ status: 'draft' });
+    await expect(db.$transaction((tx) => assertNotForSale(tx, lot.artwork_id))).rejects.toThrow('Publish the work first');
+    await works.submitArtwork(key, seller.id, seller.role);
+
+    // What the staff took away stays away until the staff brings it back.
+    await expect(works.archiveArtwork(key, admin)).rejects.toThrow('reason');
+    await works.archiveArtwork(key, admin, { reason: 'A complaint' });
+    await expect(works.restoreArtwork(key, seller)).rejects.toThrow('Our staff');
+    await expect(db.$transaction((tx) => assertNotForSale(tx, lot.artwork_id))).rejects.toThrow('taken off the website');
+    expect(await works.restoreArtwork(key, admin)).toMatchObject({ status: 'draft' });
+
+    // A work that somebody bought: its page is proof of where it comes from.
+    await db.artworks.update({ where: { id: lot.artwork_id }, data: { status: 'sold' } });
+    await db.art_lots.update({ where: { id: lot.id }, data: { status: 'sold' } });
+    await expect(works.archiveArtwork(key, seller)).rejects.toThrow('does not have it yet');
+    await db.ownership_transfers.create({ data: { art_lot_id: lot.id, from_user_id: BigInt(seller.id), to_user_id: BigInt(buyer.id), transfer_price_cents: 1n, channel: 'sell_now', transferred_at: new Date() } });
+    await expect(works.archiveArtwork(key, seller)).rejects.toThrow('belongs to somebody else');
+    await works.archiveArtwork(key, admin, { reason: 'A court order' });
+    expect(await works.restoreArtwork(key, admin)).toMatchObject({ status: 'sold' });
   });
 
   it('nothing is sent after the payment was given back', async () => {

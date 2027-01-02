@@ -100,14 +100,67 @@ describeWithDb('Complete answers on MariaDB', () => {
       await expect(auctions.getBidHistory((await item('open', 'draft')).id, n('buyer'))).rejects.toThrow(NotFoundException);
     });
 
-    it('my bids say what became of the lot', async () => {
-      const sold = await item('sold', 'live', { fulfillment_status: 'paid' });
-      const { data, meta } = await new ProfileService(db).getUserBids(n('buyer'), 1, 2);
-      expect(meta).toMatchObject({ per_page: 2, current_page: 1 });
-      expect(data[0]).toMatchObject({
-        status: 'won', bid_type: 'proxy',
-        auction_item: { id: BigInt(sold.id), status: 'sold', fulfillment_status: 'paid', auction: { slug: `${P}-live` }, artwork: { title: 'Work', slug: expect.stringContaining(P) } },
-      });
+    it('my bids are one row for each lot, with how it stands and whether the money is reserved', async () => {
+      const mine = async (lot: number, who = 'buyer') => (await new ProfileService(db).getUserBids(n(who), 1, 100)).data.filter((row) => row.id === BigInt(lot));
+      const reserve = (lot: number) => db.bid.updateMany({ where: { auction_item_id: lot }, data: { payment_status: 'authorized', authorization_expires_at: new Date(Date.now() + DAY) } });
+      const open = await item('open');
+      expect(await mine(open.id)).toEqual([{
+        id: BigInt(open.id), lot_number: expect.any(Number), status: 'open', currency: 'EUR', amount_cents: 300n, maximum_cents: null, result: 'leading', reserved: false,
+        auction: { id: id.live, title: 'live', slug: `${P}-live`, status: 'live', ends_at: expect.any(Date) }, artwork: expect.objectContaining({ title: 'Work', slug: expect.stringContaining(P) }),
+      }]);
+      await reserve(open.id);
+      expect(await mine(open.id)).toMatchObject([{ reserved: true }]);
+      expect(await mine(open.id, 'rival')).toMatchObject([{ amount_cents: 200n, result: 'outbid', reserved: true }]); // until the lot closes
+      expect(await mine(open.id, 'artist')).toEqual([]);
+
+      const sold = await item('sold');
+      await reserve(sold.id);
+      expect(await mine(sold.id)).toMatchObject([{ result: 'won', reserved: true }]);
+      expect(await mine(sold.id, 'rival')).toMatchObject([{ result: 'lost', reserved: false }]);
+      await db.bid.updateMany({ where: { auction_item_id: sold.id }, data: { authorization_expires_at: new Date(Date.now() - DAY) } });
+      expect(await mine(sold.id)).toMatchObject([{ reserved: false }]);
+
+      const waiting = await item('reserve_not_met');
+      await reserve(waiting.id);
+      expect(await mine(waiting.id)).toMatchObject([{ result: 'waiting', reserved: true }]);
+      expect(await mine(waiting.id, 'rival')).toMatchObject([{ result: 'lost', reserved: false }]);
+      await db.bid.updateMany({ where: { auction_item_id: waiting.id }, data: { status: 'retracted' } });
+      expect(await mine(waiting.id)).toEqual([]);
+
+      const two = await new ProfileService(db).getUserBids(n('buyer'), 1, 1);
+      expect(two).toMatchObject({ data: [{}], meta: { per_page: 1, current_page: 1 } });
+      expect(two.meta.total).toBeGreaterThan(1);
+    });
+
+    it('the lots of an artwork name the announced or running auction, and whether they are the own ones', async () => {
+      const artworks = new ArtworkService(db);
+      const lots = async (lot: bigint, who: string | null, role = 'buyer') => {
+        const { artwork_id } = await db.art_lots.findUniqueOrThrow({ where: { id: lot } });
+        return (await artworks.listArtLots(String(artwork_id), who ? { id: n(who), role } : null)).data;
+      };
+      const open = await item('open');
+      const shown = await lots(open.lot, null);
+      expect(shown).toMatchObject([{ id: open.lot, own: false, buy_now_expires_at: null, auction: { id: id.live, title: 'live', status: 'live', item_status: 'open', starts_at: expect.any(Date), ends_at: expect.any(Date) } }]);
+      for (const secret of ['reserve_price_cents', 'consignor_id', 'consignments', 'auction_items']) expect(shown[0]).not.toHaveProperty(secret);
+      expect(await lots(open.lot, 'artist', 'artist')).toMatchObject([{ own: true }]);
+      expect(await lots(open.lot, 'buyer')).toMatchObject([{ own: false }]);
+
+      await db.auctionItem.create({ data: { auction_id: id.draft!, art_lot_id: open.lot, lot_number: ++works, status: 'pending' } });
+      expect(await lots(open.lot, null)).toMatchObject([{ auction: { id: id.live } }]); // the newer one is a secret
+      const secret = await item('open', 'draft');
+      for (const who of [null, 'artist']) expect(await lots(secret.lot, who)).toMatchObject([{ auction: null }]);
+    });
+
+    it('the watchlist can be asked about one thing', async () => {
+      const profile = new ProfileService(db);
+      const [one, two] = [Number(await work()), Number(await work())];
+      for (const artwork of [one, two]) await profile.addToWatchlist(n('rival'), { subject_type: 'artwork', subject_id: artwork });
+      expect((await profile.getWatchlist(n('rival'), { subject_type: 'artwork', subject_id: String(one) })).data).toMatchObject([{ subject_id: BigInt(one) }]);
+      expect((await profile.getWatchlist(n('rival'), { subject_type: 'art_lot', subject_id: String(one) })).data).toEqual([]);
+      expect((await profile.getWatchlist(n('rival'))).meta.total).toBe(2);
+      await refused(profile.getWatchlist(n('rival'), { subject_type: 'user' }), 'subject_type');
+      await refused(profile.getWatchlist(n('rival'), { subject_id: 'x' }), 'subject_id');
+      await db.watchlist.deleteMany({ where: { user_id: id.rival! } });
     });
 
     it('a win counts also when only the winning bid says who won', async () => {

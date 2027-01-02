@@ -36,7 +36,8 @@ describeWithDb('Galleries, payouts and the watchlist on MariaDB', () => {
       for (const sql of [
         `DELETE FROM refund_lines WHERE settlement_line_id IN (SELECT id FROM settlement_lines WHERE settlement_id IN ${sales})`, `DELETE FROM settlement_lines WHERE settlement_id IN ${sales}`,
         `DELETE FROM settlements WHERE stripe_payment_intent_id LIKE 'pi_${P}_%'`, `DELETE FROM watchlist WHERE user_id IN ${users}`,
-        `DELETE FROM auction_items WHERE art_lot_id IN ${lots}`, `DELETE FROM auctions WHERE slug LIKE '${P}-%'`, `DELETE FROM art_lots WHERE artwork_id IN ${works}`,
+        `DELETE FROM bids WHERE auction_item_id IN (SELECT id FROM auction_items WHERE art_lot_id IN ${lots})`, `DELETE FROM sell_now_offers WHERE art_lot_id IN ${lots}`,
+        `DELETE FROM book_purchases WHERE idempotency_key LIKE '${P}-%'`, `DELETE FROM books WHERE slug LIKE '${P}-%'`, `DELETE FROM auction_items WHERE art_lot_id IN ${lots}`, `DELETE FROM auctions WHERE slug LIKE '${P}-%'`, `DELETE FROM art_lots WHERE artwork_id IN ${works}`,
         `DELETE FROM activity_log WHERE subject_type = 'App\\\\Models\\\\Gallery' AND subject_id IN ${houses}`, `DELETE FROM gallery_staff WHERE gallery_id IN ${houses}`,
         `DELETE FROM galleries WHERE slug LIKE '${P}-%' OR name LIKE '${P}%'`, `DELETE FROM exhibitions WHERE slug LIKE '${P}-%'`, `DELETE FROM venues WHERE slug LIKE '${P}-%'`,
         `DELETE FROM artworks WHERE slug LIKE '${P}-%'`, `DELETE FROM users WHERE email LIKE '${P}-%'`,
@@ -107,9 +108,30 @@ describeWithDb('Galleries, payouts and the watchlist on MariaDB', () => {
       expect(await galleries.listStaff(house())).toEqual(page.staff);
       const text = JSON.stringify([page, await galleries.getGallery(house()), await galleries.listGalleryLots(house())], (_key, value) => (typeof value === 'bigint' ? String(value) : value));
       for (const secret of ['acct_private', '777', '@test.invalid']) expect(text).not.toContain(secret);
+      await db.artworks.update({ where: { id: id.sea }, data: { status: 'archived' } });
+      expect((await galleries.getGalleryProfile(house())).active_lots).toEqual([]); // nobody else sees such a work
+      expect(await galleries.listGalleryLots(house())).toEqual([]);
+      await db.artworks.update({ where: { id: id.sea }, data: { status: 'listed' } });
       const alone = await galleries.createGallery({ name: `${P} Alone` });
       expect(await galleries.getGalleryProfile(String(alone.id))).toMatchObject({ gallery: { venue: null }, exhibitions: [], active_lots: [], staff: [] });
       await expect(galleries.getGalleryProfile(`${P}-none`)).rejects.toThrow(NotFoundException);
+    });
+
+    it('a name is public only when that person agreed, and everybody can leave', async () => {
+      const names = async () => (await galleries.getGalleryProfile(house())).staff.map(({ user }) => user.name);
+      await galleries.addStaff(house(), n('owner'), 'buyer', { user_id: n('artist'), role: 'sales' });
+      expect(await names()).not.toContain('Name of artist');
+      expect((await galleries.listStaff(house())).at(-1)).toMatchObject({ user: { id: id.artist, name: null } });
+      expect((await galleries.myGalleries(n('artist'))).data).toMatchObject([{ role: 'sales', accepted_at: null, gallery: { id: id.house } }]);
+      await expect(galleries.acceptRole(house(), n('buyer'))).rejects.toThrow(NotFoundException);
+      await galleries.acceptRole(house(), n('artist'));
+      expect(await names()).toContain('Name of artist');
+
+      await expect(galleries.removeStaff(house(), n('manager'), n('artist'), 'buyer')).rejects.toThrow(ForbiddenException);
+      await galleries.removeStaff(house(), n('artist'), n('artist'), 'buyer');
+      expect((await galleries.myGalleries(n('artist'))).data).toEqual([]);
+      await expect(galleries.removeStaff(house(), n('owner'), n('owner'), 'buyer')).rejects.toThrow('last owner');
+      await db.gallery_staff.deleteMany({ where: { gallery_id: id.house, user_id: id.artist } });
     });
 
     it('people get roles from an owner or staff, and an earlier role comes back in its own row', async () => {
@@ -173,11 +195,26 @@ describeWithDb('Galleries, payouts and the watchlist on MariaDB', () => {
         { currency: 'USD', allocated_cents: 20, pending_cents: 20, transferred_cents: 0, reversed_cents: 0, gross_cents: 50, settlement_count: 1 },
       ]);
       expect(mine.data[0]).toEqual({
-        id: expect.any(BigInt), settlement_id: expect.any(BigInt), recipient_type: 'artist', amount_cents: 20, currency: 'USD', status: 'pending', stripe_transfer_id: null, refunded_cents: 0,
+        id: expect.any(BigInt), settlement_id: expect.any(BigInt), recipient_type: 'artist', amount_cents: 20, currency: 'USD', status: 'pending', stripe_transfer_id: null, refunded_cents: 0, subject: null,
         settlement: { gross_cents: 50, profile_key: 'p', artist_bps: 4500, status: 'pending', created_at: expect.any(Date) },
       });
       expect((await payouts.artistPayouts(n('buyer'))).data).toMatchObject([{ recipient_type: 'co_author', amount_cents: 5 }]);
       expect(await payouts.artistPayouts(n('second'))).toMatchObject({ summary: [], data: [], meta: { total: 0 } });
+    });
+
+    it('an artist reads which work or book was sold, and not who bought it', async () => {
+      const line = { recipient_type: 'artist', user_id: id.admin, amount_cents: 45 };
+      await db.bid.create({ data: { auction_item_id: id.item, user_id: id.buyer, amount_cents: 100n, status: 'won', stripe_payment_intent_id: `pi_${P}_won` } });
+      await db.sell_now_offers.create({ data: { art_lot_id: id.lot, buyer_id: id.buyer, offered_price_cents: 100n, status: 'paid', stripe_payment_intent_id: `pi_${P}_direct` } });
+      const book = await db.book.create({ data: { title: 'Rivers', slug: `${P}-rivers`, status: 'published', owner_id: id.admin } as any });
+      const purchase = await db.book_purchases.create({ data: {
+        buyer_id: id.buyer, book_id: book.id, price_cents: 100, gross_cents: 100, split_base_cents: 100, profile_key: 'p', profile_version: 1, author_bps: 1, fund_bps: 1, ops_bps: 1, idempotency_key: `${P}-rivers`,
+      } });
+      await sale('won', 100, [line]); await sale('direct', 100, [line]); await sale('read', 100, [{ ...line, recipient_type: 'author' }], { book_purchase_id: purchase.id });
+      const { data } = await payouts.artistPayouts(n('admin'));
+      const sea = { type: 'artwork', title: 'sea', slug: `${P}-sea` };
+      expect(data.map(({ subject }) => subject)).toEqual([{ type: 'book', title: 'Rivers', slug: `${P}-rivers` }, sea, sea]);
+      for (const key of ['stripe_payment_intent_id', 'buyer_id']) expect(data.flatMap((row) => [...Object.keys(row), ...Object.keys(row.settlement)])).not.toContain(key);
     });
 
     it('after a partial refund a recipient still has the rest, before and after it was paid out', async () => {
@@ -237,7 +274,10 @@ describeWithDb('Galleries, payouts and the watchlist on MariaDB', () => {
 
     await db.artworks.update({ where: { id: id.sea }, data: { deleted_at: new Date() } });
     expect((await profile.getWatchlist(n('buyer'), { per_page: 100 })).data.find((row) => row.subject_type === 'artwork' && row.subject_id === id.sea)).toMatchObject({ subject: null });
-    await db.artworks.update({ where: { id: id.sea }, data: { deleted_at: null } });
+    await db.artworks.update({ where: { id: id.sea }, data: { deleted_at: null, status: 'archived' } });
+    const gone = (await profile.getWatchlist(n('buyer'), { per_page: 100 })).data.filter((row) => [id.sea, id.item, id.lot].includes(row.subject_id));
+    await db.artworks.update({ where: { id: id.sea }, data: { status: 'listed' } });
+    expect(gone.map((row) => row.subject)).toEqual([null, null, null]); // the work, its place in an auction and its lot
     await expect(watch('artwork', n('deleted'))).rejects.toThrow(NotFoundException);
     await refused(watch('artwork', '5'), 'subject_id'); await refused(profile.addToWatchlist(n('buyer'), {}), 'subject_type');
   });

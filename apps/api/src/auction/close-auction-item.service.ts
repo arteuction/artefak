@@ -16,7 +16,8 @@ export interface WinningBid { id: bigint; user_id: bigint; amount_cents: bigint 
 
 export type CloseOutcome = 'sold' | 'passed' | 'reserve_not_met';
 
-const PAYMENT_WINDOW_MS = 48 * 60 * 60 * 1000;
+/** How long a winner has to pay, or to confirm the card again. */
+export const PAYMENT_WINDOW_MS = 48 * 60 * 60 * 1000;
 const CLOSABLE_LOT_STATUSES = ['active', 'scheduled', 'catalogued'];
 
 /**

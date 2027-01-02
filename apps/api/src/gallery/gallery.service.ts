@@ -13,11 +13,13 @@ const TYPES = ['private', 'public', 'institutional', 'online'] as const;
 const STAFF_ROLES = ['owner', 'finance', 'curator', 'sales'] as const;
 /** Everybody can read the rest of the row. The payment account is only for the code that pays. */
 const PUBLIC = { stripe_account_id: true } as const;
-/** The route needs no login, so it gives names and no addresses. */
+/** The route needs no login, so it gives names and no addresses. An owner can add anybody by number, so the name is missing until that person has agreed. */
 const MEMBER = {
   id: true, user_id: true, role: true, status: true, invited_at: true, accepted_at: true, users_gallery_staff_user_idTousers: { select: { id: true, name: true } },
+  users_gallery_staff_invited_byTousers: { select: { role: true } },
 } satisfies Prisma.gallery_staffSelect;
-const memberView = <T extends { users_gallery_staff_user_idTousers: { id: bigint; name: string } }>({ users_gallery_staff_user_idTousers: user, ...member }: T) => ({ ...member, user });
+const memberView = ({ users_gallery_staff_user_idTousers: user, users_gallery_staff_invited_byTousers: inviter, ...member }: Prisma.gallery_staffGetPayload<{ select: typeof MEMBER }>) =>
+  ({ ...member, user: { ...user, name: member.accepted_at || !inviter || isStaffRole(inviter.role) ? user.name : null } });
 
 /** The fields that were sent, except the status, which only staff may change. */
 function galleryFields(dto: Json = {}) {
@@ -63,7 +65,7 @@ export class GalleryService {
     const [venue, active_lots, exhibitions, staff] = await Promise.all([
       gallery.venue_id && this.prisma.venues.findUnique({ where: { id: gallery.venue_id }, select: { id: true, name: true, slug: true, address: true } }),
       this.prisma.art_lots.findMany({
-        where: { gallery_id: gallery.id, status: { in: ['active', 'scheduled', 'catalogued'] } }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }], take: 20,
+        where: { gallery_id: gallery.id, status: { in: ['active', 'scheduled', 'catalogued'] }, artworks: { deleted_at: null, status: { notIn: ['draft', 'archived'] } } }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }], take: 20,
         select: {
           id: true, gallery_id: true, status: true, sale_mode: true, buy_now_price_cents: true, currency: true, created_at: true,
           artworks: { select: { id: true, title: true, slug: true } },
@@ -74,7 +76,7 @@ export class GalleryService {
       }) : [],
       this.staffOf(gallery.id),
     ]);
-    return { gallery: { ...gallery, venue }, active_lots: active_lots.map(({ artworks: artwork, ...lot }) => ({ ...lot, artwork })), exhibitions, staff };
+    return { gallery: { ...gallery, venue }, active_lots: active_lots.map(({ artworks: artwork, ...lot }) => ({ ...lot, artwork })), exhibitions, staff: staff.filter(({ user }) => user.name !== null) };
   }
 
   async createGallery(dto: Json = {}) {
@@ -145,10 +147,29 @@ export class GalleryService {
     });
   }
 
-  /** Revokes every role of the user in the gallery. The rows stay as history. */
+  /** The galleries at which somebody has a role, also before they have agreed to it. */
+  async myGalleries(userId: number) {
+    const roles = await this.prisma.gallery_staff.findMany({
+      where: { user_id: BigInt(userId), status: 'active' }, orderBy: { id: 'asc' },
+      select: { id: true, role: true, invited_at: true, accepted_at: true, galleries: { select: { id: true, name: true, slug: true, status: true } } },
+    });
+    return { data: roles.map(({ galleries: gallery, ...role }) => ({ ...role, gallery })) };
+  }
+
+  /** The person agrees to all their roles in the gallery. From then on its page shows their name. */
+  async acceptRole(key: string, userId: number) {
+    const gallery = await this.getGallery(key);
+    const mine = { gallery_id: gallery.id, user_id: BigInt(userId), status: 'active' };
+    if (!await this.prisma.gallery_staff.count({ where: mine })) throw new NotFoundException('You have no role in this gallery.');
+    const now = new Date();
+    await this.prisma.gallery_staff.updateMany({ where: { ...mine, accepted_at: null }, data: { accepted_at: now, updated_at: now } });
+    return { accepted: true };
+  }
+
+  /** Revokes every role of the user in the gallery, by an owner, the staff or the person. The rows stay as history. */
   async removeStaff(key: string, staffUserId: number, userId: number, role: string) {
     const gallery = await this.getGallery(key);
-    await this.assertGalleryRole(gallery.id, userId, role, ['owner']);
+    if (staffUserId !== userId) await this.assertGalleryRole(gallery.id, userId, role, ['owner']);
     return this.withStaff(gallery.id, async (tx) => {
       const active = { gallery_id: gallery.id, user_id: BigInt(staffUserId), status: 'active' };
       const roles = await tx.gallery_staff.findMany({ where: active, select: { role: true } });
@@ -162,7 +183,7 @@ export class GalleryService {
   async listGalleryLots(key: string) {
     const gallery = await this.getGallery(key);
     return this.prisma.art_lots.findMany({
-      where: { gallery_id: gallery.id, status: { in: [...PUBLIC_LOT_STATUSES] } },
+      where: { gallery_id: gallery.id, status: { in: [...PUBLIC_LOT_STATUSES] }, artworks: { deleted_at: null, status: { notIn: ['draft', 'archived'] } } },
       select: {
         id: true, sale_mode: true, status: true,
         starting_bid_cents: true, buy_now_price_cents: true,

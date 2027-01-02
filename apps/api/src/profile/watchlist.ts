@@ -3,7 +3,7 @@ import { NotFoundException, UnprocessableEntityException } from '@nestjs/common'
 import { PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
 import { imageCopies } from '../artwork/artwork-view';
 import { whole } from '../common/input';
-import { paged } from '../common/paged';
+import { idOf, paged } from '../common/paged';
 
 type Db = Pick<PrismaClient, 'watchlist' | 'artworks' | 'auctionItem' | 'art_lots'>;
 
@@ -12,11 +12,13 @@ const CLASSES = { artwork: 'App\\Models\\Artwork', auction_item: 'App\\Models\\A
 type Watched = keyof typeof CLASSES;
 const NAMES = Object.fromEntries(Object.entries(CLASSES).map(([name, model]) => [model, name])) as Record<string, Watched>;
 
+/** A work that visitors can see. */
+const SHOWN = { deleted_at: null, status: { notIn: ['draft', 'archived'] } } satisfies Prisma.artworksWhereInput;
 /** What everybody may see of each kind. */
 const PUBLIC = {
-  artwork: { deleted_at: null, status: { notIn: ['draft', 'archived'] } },
-  auction_item: { auction: { status: { not: 'draft' } } },
-  art_lot: { status: { in: [...PUBLIC_LOT_STATUSES] } },
+  artwork: SHOWN,
+  auction_item: { auction: { status: { not: 'draft' } }, art_lots: { artworks: SHOWN } },
+  art_lot: { status: { in: [...PUBLIC_LOT_STATUSES] }, artworks: SHOWN },
 } satisfies { artwork: Prisma.artworksWhereInput; auction_item: Prisma.AuctionItemWhereInput; art_lot: Prisma.art_lotsWhereInput };
 
 export function watchedClass(subjectType: unknown): string {
@@ -28,10 +30,11 @@ export function watchedClass(subjectType: unknown): string {
 const WORK = { select: { id: true, title: true, slug: true, image_derivatives: true } } as const;
 const work = <T extends { image_derivatives: string | null }>({ image_derivatives, ...artwork }: T) => ({ ...artwork, image_derivatives: imageCopies(image_derivatives) });
 
-/** What somebody watches, with its title. `subject` is null when it was deleted or is not public (any more). */
+/** What somebody watches, with its title. `subject` is null when it was deleted or is not public (any more). `subject_type` and `subject_id` ask about one thing. */
 export async function watchlistPage(db: Db, userId: number, query: Record<string, unknown>) {
+  const only = { ...(query.subject_type !== undefined ? { subject_type: watchedClass(query.subject_type) } : {}), ...idOf(query, 'subject_id') };
   const { data, meta } = await paged<{ id: bigint; subject_type: string; subject_id: bigint; created_at: Date | null }>(db.watchlist, {
-    where: { user_id: BigInt(userId) }, select: { id: true, subject_type: true, subject_id: true, created_at: true }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+    where: { user_id: BigInt(userId), ...only }, select: { id: true, subject_type: true, subject_id: true, created_at: true }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
   }, query);
   const ids = (name: Watched) => ({ in: data.filter((row) => row.subject_type === CLASSES[name]).map((row) => row.subject_id) });
   const [artworks, items, lots] = await Promise.all([

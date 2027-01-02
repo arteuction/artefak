@@ -79,6 +79,15 @@ export class GalleryController {
     return this.galleryService.addStaff(gallery, user.id, user.role, dto);
   }
 
+  @Post(':gallery/staff/accept')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Agree to the own role in the gallery' })
+  acceptRole(@Param('gallery') gallery: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.galleryService.acceptRole(gallery, user.id);
+  }
+
   @Patch(':gallery/staff/:staffMember')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
@@ -103,5 +112,19 @@ export class GalleryController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     return this.galleryService.removeStaff(gallery, staffUserId, user.id, user.role);
+  }
+}
+
+@ApiTags('galleries')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard)
+@Controller('me/galleries')
+export class MyGalleriesController {
+  constructor(private readonly galleryService: GalleryService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'The galleries at which the signed-in person has a role' })
+  list(@CurrentUser() user: AuthenticatedUser) {
+    return this.galleryService.myGalleries(user.id);
   }
 }

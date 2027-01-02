@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, UnprocessableEntityException } from '@ne
 import type { artwork_evidence, Prisma } from '@prisma/client';
 import { recordAudit } from './audit';
 import { ARTWORK_EVIDENCE_TYPES } from '../artwork/artwork-view';
+import { manyCopies, refundedLots } from '../art-lot/lot-rules';
 import { oneOf } from '../common/input';
 import { containing, filterOf, idOf, paged, searchText } from '../common/paged';
 import { disputedWorks } from '../dispute/disputed-works';
@@ -104,13 +105,23 @@ export class PanelService {
     const page = await paged(this.prisma.art_lots, {
       where, orderBy: newest,
       include: {
-        artworks: { select: { id: true, title: true, slug: true, users: person } }, galleries: person, users: person,
+        artworks: { select: { id: true, title: true, slug: true, users: person, is_original: true, edition_number: true } }, galleries: person, users: person,
         auction_items: { where: { status: { in: ['pending', 'open'] } }, take: 1, select: { auction: { select: { id: true, title: true } } } },
       },
     }, query);
     const unpaid = new Set((await this.prisma.art_lots.findMany({ where: { id: { in: page.data.map(({ id }) => id) }, ...unpaidSales(new Date()) }, select: { id: true } })).map(({ id }) => id));
-    return { ...page, data: page.data.map(({ artworks: { users: artist, ...artwork }, galleries: gallery, users: seller, auction_items: [item], ...lot }) => ({
+    const refunded = await refundedLots(this.prisma, page.data.filter(({ status }) => status === 'sold').map(({ id }) => id));
+    // The newest transfer of each of these works, when it was the sale of one of these lots.
+    const sold = await this.prisma.ownership_transfers.findMany({
+      where: { art_lots: { artwork_id: { in: page.data.filter((lot) => refunded.has(lot.id) && !manyCopies(lot.artworks)).map((lot) => lot.artwork_id) } } },
+      orderBy: [{ transferred_at: 'asc' }, { id: 'asc' }], select: { id: true, channel: true, art_lot_id: true, art_lots: { select: { artwork_id: true } } },
+    });
+    const newestOf = new Map(sold.map((transfer) => [transfer.art_lots.artwork_id, transfer]));
+    const toReturn = new Map([...newestOf.values()].filter(({ channel }) => channel !== 'private').map((transfer) => [transfer.art_lot_id, transfer.id]));
+    return { ...page, data: page.data.map(({ artworks: { users: artist, is_original: _original, edition_number: _number, ...artwork }, galleries: gallery, users: seller, auction_items: [item], ...lot }) => ({
       ...lot, artwork: { ...artwork, artist }, gallery, seller, auction: item?.auction ?? null, unpaid: unpaid.has(lot.id),
+      // The buyer has the work and the money. `OwnershipTransferService.returnWork` takes this number.
+      to_return: (refunded.has(lot.id) && toReturn.get(lot.id)) || null,
     })) };
   }
 

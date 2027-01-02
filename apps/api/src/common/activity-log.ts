@@ -4,9 +4,9 @@ import { Prisma } from '@prisma/client';
 import { Observable } from 'rxjs';
 import type { PrismaService } from '../prisma.service';
 
-/** The models that have an activity log, and the fields it keeps. The same as `getActivitylogOptions` in Laravel. */
+/** The models that have an activity log, and the fields it keeps. The same as in Laravel, and of an artwork everything that its page shows. */
 const LOGGED = {
-  artworks:  { type: 'Artwork', log: 'artwork', table: 'artworks', fields: ['title', 'slug', 'medium', 'status', 'primary_image_status'] },
+  artworks:  { type: 'Artwork', log: 'artwork', table: 'artworks', fields: ['title', 'slug', 'medium', 'status', 'primary_image_status', 'description', 'dimensions', 'year_created', 'primary_image_key'] },
   art_lots:  { type: 'ArtLot',  log: 'art_lot', table: 'art_lots', fields: ['status', 'sale_mode', 'split_profile_key', 'reserve_price_cents', 'buy_now_price_cents'] },
   auction:   { type: 'Auction', log: 'auction', table: 'auctions', fields: ['title', 'status', 'starts_at', 'ends_at'] },
   galleries: { type: 'Gallery', log: 'gallery', table: 'galleries', fields: ['name', 'slug', 'type', 'status'] },

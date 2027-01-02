@@ -73,7 +73,7 @@ export class ArtmetroService {
     const artifact = await this.byId(artifactId);
     if (user.role !== 'admin' && user.role !== 'operator') {
       const member = await this.prisma.gallery_staff.findFirst({
-        where: { user_id: BigInt(user.id), status: 'active', galleries: { venue_id: artifact.exhibitions.venue_id } }, select: { id: true },
+        where: { user_id: BigInt(user.id), status: 'active', galleries: { venue_id: artifact.exhibitions.venue_id, status: 'active' } }, select: { id: true },
       });
       if (!member) throw new ForbiddenException('Gallery staff or admin required.');
     }
@@ -87,18 +87,18 @@ export class ArtmetroService {
   }
 
   async routes() {
-    const routes = await this.prisma.artmetro_routes.findMany({ where: { is_published: true }, orderBy: { title: 'asc' }, include: { _count: { select: { artmetro_route_stops: true } } } });
+    const routes = await this.prisma.artmetro_routes.findMany({ where: { is_published: true }, orderBy: [{ title: 'asc' }, { id: 'asc' }], include: { _count: { select: { artmetro_route_stops: true } } } });
     return { routes: routes.map(({ _count, ...route }) => ({ ...outline(route), stops_count: _count.artmetro_route_stops })) };
   }
 
   async route(id: number) {
     const route = await this.prisma.artmetro_routes.findFirst({
       where: { id: BigInt(id), is_published: true },
-      include: { artmetro_route_stops: { orderBy: { sort_order: 'asc' }, include: { venues: { include: { geo_localities: { select: { name: true } } } } } } },
+      include: { artmetro_route_stops: { orderBy: [{ sort_order: 'asc' }, { id: 'asc' }], include: { venues: { include: { geo_localities: { select: { name: true } } } } } } },
     });
     if (!route) throw new NotFoundException('Route not found.');
     return { route: { ...outline(route), description: route.description, stops: route.artmetro_route_stops.map(({ sort_order, notes, venues: venue }) => ({
-      sort_order, notes, venue: { id: venue.id, name: venue.name, type: venue.type, locality: venue.geo_localities.name },
+      sort_order, notes, venue: { id: venue.id, name: venue.name, slug: venue.slug, type: venue.type, locality: venue.geo_localities.name },
     })) } };
   }
 

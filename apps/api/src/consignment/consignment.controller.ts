@@ -14,7 +14,7 @@ export class ConsignmentController {
   constructor(private readonly consignmentService: ConsignmentService) {}
 
   @Get()
-  @ApiOperation({ summary: 'List consignments (own, or all for admin/operator); filter: status' })
+  @ApiOperation({ summary: 'List consignments (own, those of a gallery for its staff, or all for admin/operator) and the steps that the caller may take; filter: status' })
   list(@CurrentUser() user: AuthenticatedUser, @Query() query: Record<string, unknown>) {
     return this.consignmentService.listConsignments(user.id, user.role, query);
   }

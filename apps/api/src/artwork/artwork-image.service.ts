@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { logged } from '../common/activity-log';
 import { randomUUID } from 'node:crypto';
+import { assertPageFree, isStaffRole } from '../art-lot/lot-rules';
 import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
 import { imageCopies } from './artwork-view';
@@ -35,6 +36,7 @@ export class ArtworkImageService {
     if (typeof type !== 'string' || !TYPES.includes(type)) throw new BadRequestException(`content_type must be one of: ${TYPES.join(', ')}`);
     if (!Number.isSafeInteger(size) || (size as number) < 1 || (size as number) > MAX_BYTES)
       throw new BadRequestException(`size_bytes must be the size of the file, at most ${MAX_BYTES} bytes (50 MB)`);
+    if (!isStaffRole(user.role)) await this.prisma.$transaction((tx) => assertPageFree(tx, artwork.id, 'picture'));
     const key = `quarantine/${artwork.id}/${randomUUID()}`;
     return { upload_url: await this.s3.presignUpload(key, type, size as number, LINK_SECONDS), key, expires_in: LINK_SECONDS };
   }
@@ -62,10 +64,13 @@ export class ArtworkImageService {
       const original = `artworks/${id}/images/${upload}.${extension}`;
       await this.s3.write(original, file, type);
       const copies = await this.storeCopies(original, picture.copies);
-      await logged(this.prisma, 'artworks', id, (tx) => tx.artworks.update({
-        where: { id },
-        data: { primary_image_key: original, primary_image_status: 'confirmed', image_derivatives: JSON.stringify(copies), updated_at: new Date() },
-      }));
+      await this.prisma.$transaction(async (db) => {
+        if (!isStaffRole(user.role)) await assertPageFree(db, id, 'picture'); // once more: it can be for sale since then
+        await logged(db, 'artworks', id, (tx) => tx.artworks.update({
+          where: { id },
+          data: { primary_image_key: original, primary_image_status: 'confirmed', image_derivatives: JSON.stringify(copies), updated_at: new Date() },
+        }));
+      }, { isolationLevel: 'ReadCommitted' });
       await this.s3.remove(key).catch(() => undefined); // the storage deletes what stays in quarantine/
       return confirmed(copies);
     });

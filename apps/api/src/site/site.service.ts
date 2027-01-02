@@ -13,7 +13,7 @@ const AUCTIONS = { status: { in: ['published', 'live', 'closed'] } } satisfies P
 
 /** One file covers this many numbers of rows. A search engine reads at most 50,000 addresses from one file. */
 const PER_FILE = 10_000;
-const KINDS = ['artworks', 'artists', 'books', 'venues', 'auctions'] as const;
+const KINDS = ['artworks', 'artists', 'books', 'venues', 'galleries', 'routes', 'auctions'] as const;
 type Kind = typeof KINDS[number];
 type Row = { id: bigint; slug: string; updated_at: Date | null };
 /** What a link shows in a message or a post. */
@@ -32,7 +32,7 @@ export class SiteService {
   /** SEARCH_INDEXING=false keeps an installation for trying out away from the results of search engines. */
   robots(env: NodeJS.ProcessEnv = process.env): string {
     if (env.SEARCH_INDEXING === 'false') return 'User-agent: *\nDisallow: /\n';
-    const closed = ['/admin', '/dashboard', '/account', '/gallery/', '/offers', '/wins', '/reset-password', '/confirm-email', '/verify-email'];
+    const closed = ['/admin', '/dashboard', '/account', '/gallery/', '/offers', '/bids', '/watchlist', '/wins', '/library/mine$', '/reset-password', '/confirm-email', '/verify-email'];
     return `User-agent: *\n${closed.map((path) => `Disallow: ${path}\n`).join('')}\nSitemap: ${appUrl()}/sitemap.xml\n`;
   }
 
@@ -46,7 +46,7 @@ export class SiteService {
   }
 
   async file(name: string): Promise<string> {
-    if (name === 'pages.xml') return this.addresses(['/', '/artworks', '/auctions', '/library', '/library/books', '/metro'].map((path) => ({ path, at: null })));
+    if (name === 'pages.xml') return this.addresses(['/', '/artworks', '/artists', '/auctions', '/library', '/library/books', '/metro', '/galleries'].map((path) => ({ path, at: null })));
     const [, kind, part] = /^([a-z]+)-([1-9]\d{0,8})\.xml$/.exec(name) ?? [];
     if (!KINDS.includes(kind as Kind)) throw new NotFoundException();
     const from = (BigInt(part!) - 1n) * BigInt(PER_FILE);
@@ -55,7 +55,7 @@ export class SiteService {
   }
 
   private path(kind: Kind, { id, slug }: Pick<Row, 'id' | 'slug'>): string {
-    return { artworks: `/artworks/${slug}`, artists: `/artists/${slug}`, books: `/library/${slug}`, venues: `/metro/${slug}`, auctions: `/auctions/${id}` }[kind];
+    return { artworks: `/artworks/${slug}`, artists: `/artists/${slug}`, books: `/library/${slug}`, venues: `/metro/${slug}`, galleries: `/galleries/${slug}`, routes: `/metro/routes/${id}`, auctions: `/auctions/${id}` }[kind];
   }
 
   private rows(kind: Kind, id: object, rest: { orderBy: { id: 'asc' | 'desc' }; take?: number }): Promise<Row[]> {
@@ -65,6 +65,8 @@ export class SiteService {
       case 'artists':  return this.prisma.artist_profiles.findMany({ where: { ...ARTISTS, ...id }, select, ...rest });
       case 'books':    return this.prisma.book.findMany({ where: { ...BOOKS, ...id }, select, ...rest });
       case 'venues':   return this.prisma.venues.findMany({ where: { is_active: true, ...id }, select, ...rest });
+      case 'galleries': return this.prisma.galleries.findMany({ where: { status: 'active', ...id }, select, ...rest });
+      case 'routes':   return this.prisma.artmetro_routes.findMany({ where: { is_published: true, ...id }, select, ...rest });
       case 'auctions': return this.prisma.auction.findMany({ where: { ...AUCTIONS, ...id }, select, ...rest });
     }
   }

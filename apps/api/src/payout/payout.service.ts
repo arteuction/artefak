@@ -33,7 +33,9 @@ export class PayoutService {
   async artistPayouts(userId: number, query: Json = {}) {
     const me = BigInt(userId);
     // A line without a user has the number of the user in legal_entity_id. The other recipients are the fund and the operations.
-    return this.payouts({ recipient_type: { in: ['artist', 'author', 'co_author'] }, OR: [{ user_id: me }, { user_id: null, legal_entity_id: me }] }, query);
+    const payouts = await this.payouts({ recipient_type: { in: ['artist', 'author', 'co_author'] }, OR: [{ user_id: me }, { user_id: null, legal_entity_id: me }] }, query);
+    const subjects = await this.subjects(payouts.data.map(({ settlement_id }) => settlement_id));
+    return { ...payouts, data: payouts.data.map((line) => ({ ...line, subject: subjects.get(line.settlement_id) ?? null })) };
   }
 
   /** The shares of a gallery, for its active owner or finance staff only. A line has no number of a gallery yet, so the role and the name find it. */
@@ -45,6 +47,26 @@ export class PayoutService {
     });
     if (!member) throw new ForbiddenException('Must hold owner or finance role at this gallery.');
     return { gallery, ...await this.payouts({ entity_role: 'gallery', entity_name: gallery.name }, query) };
+  }
+
+  /** Which work or book each of the settlements was for. */
+  private async subjects(settlementIds: bigint[]) {
+    const sales = await this.prisma.settlements.findMany({ where: { id: { in: settlementIds } }, select: { id: true, stripe_payment_intent_id: true, book_purchase_id: true } });
+    const where = { stripe_payment_intent_id: { in: sales.map((sale) => sale.stripe_payment_intent_id) } };
+    const named = { select: { title: true, slug: true } } as const;
+    const lot = { select: { artworks: named } } as const;
+    const [bids, offers, purchases] = await Promise.all([
+      this.prisma.bid.findMany({ where, select: { stripe_payment_intent_id: true, auction_item: { select: { art_lots: lot } } } }),
+      this.prisma.sell_now_offers.findMany({ where, select: { stripe_payment_intent_id: true, art_lots: lot } }),
+      this.prisma.book_purchases.findMany({ where: { id: { in: sales.flatMap((sale) => sale.book_purchase_id ?? []) } }, select: { id: true, books: named } }),
+    ]);
+    const works = new Map([...bids.map((bid) => [bid.stripe_payment_intent_id, bid.auction_item.art_lots?.artworks] as const), ...offers.map((offer) => [offer.stripe_payment_intent_id, offer.art_lots.artworks] as const)]);
+    const books = new Map(purchases.map((purchase) => [purchase.id, purchase.books]));
+    return new Map(sales.map(({ id, stripe_payment_intent_id, book_purchase_id }) => {
+      const book = book_purchase_id !== null && books.get(book_purchase_id);
+      const work = works.get(stripe_payment_intent_id);
+      return [id, book ? { type: 'book', ...book } : work ? { type: 'artwork', ...work } : null] as const;
+    }));
   }
 
   private async payouts(where: Lines, query: Json) {

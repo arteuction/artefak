@@ -177,6 +177,12 @@ describeWithDb('What the website reads, on MariaDB', () => {
 
     const text = JSON.stringify([await auctions.showAuction(`${P}-live`), await auctions.getAuctionItem(`${P}-live`, n('item'))], (_, v) => (typeof v === 'bigint' ? Number(v) : v));
     for (const secret of ['777777', 'reserve', `${P}-pi`, 'winner', 'user_id']) expect(text).not.toContain(secret);
+
+    // A work that was taken off the website leaves the result of the auction, and nothing else.
+    const { art_lots: { artwork_id } } = await db.auctionItem.findUniqueOrThrow({ where: { id: id.item }, select: { art_lots: { select: { artwork_id: true } } } });
+    await db.artworks.update({ where: { id: artwork_id }, data: { status: 'archived' } });
+    try { expect(await room()).toMatchObject({ current_bid_cents: 6000n, artwork: { title: expect.stringContaining('not on the website'), slug: null, image_derivatives: null } }); }
+    finally { await db.artworks.update({ where: { id: artwork_id }, data: { status: 'listed' } }); }
   });
 
   it('without a starting price the first bid is one cent, because zero is refused', async () => {
@@ -202,6 +208,7 @@ describeWithDb('What the website reads, on MariaDB', () => {
     expect((await venues.listVenues({ per_page: 100 })).data.find((v) => v.id === id.venue)).toMatchObject(shown);
     const page = await venues.showVenue(`${P}-hall`);
     expect(page).toMatchObject(shown);
+    expect(page.exhibitions).toEqual([{ id: expect.anything(), title: 'now', slug: `${P}-now`, description: null, starts_at: expect.any(Date), ends_at: expect.any(Date) }]);
     expect(page.artworks).toEqual([{
       id: expect.anything(), location_label: null, iiif_manifest_url: expect.stringMatching(new RegExp(`/api/v1/artworks/${P}-sea/iiif/manifest$`)),
       artwork: { id: id.sea, title: 'The sea at dawn', slug: `${P}-sea`, medium: 'painting', artist: { id: id.artist, name: 'Name of artist' } },
@@ -211,7 +218,8 @@ describeWithDb('What the website reads, on MariaDB', () => {
   it('the signed-in pages find the name of the user, the consignments and the offers', async () => {
     expect(await profile.getUser(n('buyer'))).toMatchObject({ id: id.buyer, name: 'Name of buyer', role: 'buyer' });
     expect((await new ConsignmentService(db).listConsignments(n('artist'), 'artist')).data).toEqual([expect.objectContaining({
-      artwork_id: id.sea, commission_bps: 1500, status: 'draft', notes: 'Fragile', artwork: expect.objectContaining({ slug: `${P}-sea`, medium: 'painting' }), gallery: expect.objectContaining({ name: 'Gallery' }),
+      artwork_id: id.sea, commission_bps: 1500, status: 'draft', notes: 'Fragile', artwork: expect.objectContaining({ slug: `${P}-sea`, medium: 'painting' }), gallery: expect.objectContaining({ name: 'Gallery' }), owner: { id: id.artist, name: 'Name of artist' },
+      starts_at: null, ends_at: null, lot_status: null, own: true, can_review: false, can_start: false, can_sell: false, can_end: true,
     })]);
     await db.sell_now_offers.create({ data: { art_lot_id: id.lot, buyer_id: id.buyer, offered_price_cents: 100n, status: 'submitted', created_at: new Date() } });
     const lots = new ArtLotService(db);

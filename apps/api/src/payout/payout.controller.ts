@@ -13,7 +13,7 @@ export class PayoutController {
   constructor(private readonly payoutService: PayoutService) {}
 
   @Get('artist')
-  @ApiOperation({ summary: 'What the caller earned with works and books: sums for each currency, and the lines' })
+  @ApiOperation({ summary: 'What the caller earned with works and books: sums for each currency, and the lines with the work or book' })
   artistPayouts(@CurrentUser() user: AuthenticatedUser, @Query() query: Record<string, unknown>) {
     return this.payoutService.artistPayouts(user.id, query);
   }

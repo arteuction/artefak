@@ -63,16 +63,20 @@ export class VenueService {
     return venue;
   }
 
-  /** The page of a venue, with the artworks that are on view there now. */
+  /** The page of a venue, with the exhibitions that are open there now and their artworks. */
   async showVenue(idOrSlug: string) {
     const { id } = await this.getVenue(idOrSlug);
     const now = new Date();
     const today = new Date(now); // an exhibition is open on its last day, and most end dates have no time
     today.setUTCHours(0, 0, 0, 0);
-    const [venue, labels] = await Promise.all([
+    const open = { venue_id: id, is_active: true, starts_at: { lte: now }, ends_at: { gte: today } };
+    const [venue, exhibitions, labels] = await Promise.all([
       this.prisma.venues.findUniqueOrThrow({ where: { id }, select: PAGE_FIELDS }),
+      this.prisma.exhibitions.findMany({
+        where: open, orderBy: [{ starts_at: 'asc' }, { id: 'asc' }], select: { id: true, title: true, slug: true, description: true, starts_at: true, ends_at: true },
+      }),
       this.prisma.artmetro_artifacts.findMany({
-        where: { is_active: true, deleted_at: null, exhibitions: { venue_id: id, is_active: true, starts_at: { lte: now }, ends_at: { gte: today } } },
+        where: { is_active: true, deleted_at: null, exhibitions: open },
         orderBy: [{ exhibition_id: 'asc' }, { sort_order: 'asc' }, { id: 'asc' }], take: 200,
         select: { id: true, sellable_type: true, sellable_id: true, art_lots: { select: { artwork_id: true } } },
       }),
@@ -85,7 +89,7 @@ export class VenueService {
       select: { id: true, title: true, slug: true, medium: true, status: true, primary_image_status: true, users: { select: { id: true, name: true } } },
     });
     return {
-      ...venuePage(venue),
+      ...venuePage(venue), exhibitions,
       artworks: labels.flatMap((label) => {
         const artwork = artworks.find((candidate) => candidate.id === artworkOf(label));
         if (!artwork) return [];

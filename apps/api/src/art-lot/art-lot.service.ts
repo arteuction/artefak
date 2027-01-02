@@ -7,7 +7,7 @@ import { filterOf, idOf, paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { provenanceGraph } from './provenance-graph';
 import { appendDomainEvent } from '../settlement/append-domain-event';
-import { PUBLIC_LOT_STATUSES, SALE_MODES, assertConsignmentRuns, assertNotForSale, assertProfileFits, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, sellsLot, splitProfile, worksAtGallery } from './lot-rules';
+import { PUBLIC_LOT_STATUSES, SALE_MODES, assertConsignmentRuns, assertGalleryActive, assertNotForSale, assertProfileFits, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, sellsLot, splitProfile, worksAtGallery } from './lot-rules';
 import { listAgain, rejectOpenOffers } from './mark-lot-sold';
 import { UNDECIDED } from '../auction/undecided-bids';
 
@@ -88,14 +88,15 @@ export class ArtLotService {
     const { id } = await this.getVisibleArtLot(lotId, user);
     const [lot, events] = await Promise.all([
       this.prisma.art_lots.findUniqueOrThrow({
-        where: { id }, select: { id: true, status: true, created_at: true, artworks: { select: { id: true, user_id: true, title: true, created_at: true } } },
+        where: { id }, select: { id: true, status: true, created_at: true, artworks: { select: { id: true, user_id: true, title: true, created_at: true, status: true } } },
       }),
       this.prisma.domain_events.findMany({
         // Offers that led to nothing are not the history of a work, and there can be any number of them.
         where: { aggregate_type: 'ArtLot', aggregate_id: id, event_type: { notIn: ['offer.submitted', 'offer.countered'] } }, orderBy: { id: 'asc' }, take: 500, select: { id: true, event_type: true, payload: true, created_at: true },
       }),
     ]);
-    return provenanceGraph(lot, events);
+    const hidden = lot.artworks.status === 'archived' && !(user && isStaffRole(user.role));
+    return provenanceGraph({ ...lot, artworks: { ...lot.artworks, title: hidden ? undefined : lot.artworks.title } }, events);
   }
 
   /** The current owner of the artwork, or staff on their behalf, puts it up as a draft. */
@@ -108,8 +109,7 @@ export class ArtLotService {
     const gallery = optionalWhole(dto.gallery_id, 'gallery_id', 1);
     const ownerId = await currentOwnerId(this.prisma, dto.artwork_id);
     if (!isStaffRole(user.role) && Number(ownerId) !== user.id) throw new ForbiddenException('Only the owner of the artwork may sell it.');
-    if (gallery !== null && !(await this.prisma.galleries.findUnique({ where: { id: BigInt(gallery) }, select: { id: true } })))
-      throw new UnprocessableEntityException(`Gallery ${gallery} does not exist.`);
+    if (gallery !== null) await assertGalleryActive(this.prisma, BigInt(gallery));
     const artworkId = BigInt(dto.artwork_id as number);
 
     const now = new Date();
@@ -146,6 +146,7 @@ export class ArtLotService {
       } else if (transition === 'withdraw') {
         if (!isStaffRole(user.role) && !(await sellsLot(tx, lot, user.id))) throw new ForbiddenException('Only the seller can withdraw a lot.');
       } else if (!isStaffRole(user.role) && !(await worksAtGallery(tx, lot.gallery_id, user.id))) throw new ForbiddenException('Gallery staff or admin required.');
+      if (['approve', 'catalogue', 'schedule', 'activate'].includes(transition) && !isStaffRole(user.role)) await assertGalleryActive(tx, lot.gallery_id);
       if (lot.status === step.to) return lot;
       if (!step.from.includes(lot.status))
         throw new UnprocessableEntityException(`Cannot ${transition} a lot with status '${lot.status}'.`);

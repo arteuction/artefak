@@ -3,7 +3,7 @@ import { recordAudit } from '../admin/audit';
 import { logged, loggedCreate } from '../common/activity-log';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
-import { assertSameEdition, PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
+import { assertNothingOpen, assertPageFree, assertSameEdition, belongsToBuyers, PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
 import type { PublicArtwork } from './museum-formats';
 import { ARTWORK_EVIDENCE_TYPES, ARTWORK_FIELDS, artworkInput, artworkSlug, artworkView, MEDIUMS, WITH_ARTIST } from './artwork-view';
 import { moment, oneOf, optionalDay, optionalText, optionalWhole, text, whole } from '../common/input';
@@ -122,6 +122,7 @@ export class ArtworkService {
     const fields = artworkInput(dto, artwork);
     return this.saved(() => this.prisma.$transaction(async (db) => {
       await assertSameEdition(db, artwork.id, fields);
+      if (!isStaff({ id: userId, role })) await assertPageFree(db, artwork.id, fields);
       return logged(db, 'artworks', artwork.id, (tx) => tx.artworks.update({
         where: { id: artwork.id }, data: { ...fields, updated_at: new Date() }, select: ARTWORK_FIELDS,
       }));
@@ -145,6 +146,40 @@ export class ArtworkService {
       data: { status: 'listed', updated_at: new Date() },
       select: { id: true, status: true, updated_at: true },
     }));
+  }
+
+  /** Takes a work off the website. Its artist can do that before anybody has got it, and the staff always, with a reason. */
+  async archiveArtwork(idOrSlug: string, user: Viewer, dto: Record<string, unknown> = {}) {
+    const { id } = await this.getEditableArtwork(idOrSlug, user.id, user.role);
+    const reason = isStaff(user) ? text(dto?.reason, 'reason', 1000) : optionalText(dto?.reason, 'reason', 1000);
+    return this.prisma.$transaction(async (tx) => {
+      await assertNothingOpen(tx, id);
+      const { status } = await tx.artworks.findUniqueOrThrow({ where: { id }, select: { status: true } });
+      if (HIDDEN_STATUSES.includes(status)) throw new UnprocessableEntityException('The work is not on the website.');
+      if (!isStaff(user) && await tx.ownership_transfers.count({ where: { art_lots: { artwork_id: id } } }))
+        throw new UnprocessableEntityException('The work belongs to somebody else, and its page shows where it comes from. Please write to us.');
+      await recordAudit(tx, user.id, 'Artwork', id, 'artwork.archived', { reason, from: status });
+      return this.changeStatus(tx, id, 'archived');
+    }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  /** Back as a draft, or as sold when somebody has it. What the staff took away only the staff brings back. */
+  async restoreArtwork(idOrSlug: string, user: Viewer) {
+    const { id } = await this.getEditableArtwork(idOrSlug, user.id, user.role);
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM artworks WHERE id = ${id} FOR UPDATE`;
+      const { status } = await tx.artworks.findUniqueOrThrow({ where: { id }, select: { status: true } });
+      if (status !== 'archived') throw new UnprocessableEntityException('The work was not taken off the website.');
+      const last = await tx.admin_audit_log.findFirst({ where: { subject_type: 'App\\Models\\Artwork', subject_id: id, action: 'artwork.archived' }, orderBy: { id: 'desc' }, select: { actor_id: true } });
+      if (!isStaff(user) && last?.actor_id !== BigInt(user.id)) throw new ForbiddenException('Our staff took this work off the website. Please write to us.');
+      const sold = await belongsToBuyers(tx, id);
+      await recordAudit(tx, user.id, 'Artwork', id, 'artwork.restored');
+      return this.changeStatus(tx, id, sold ? 'sold' : 'draft');
+    }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  private changeStatus(db: Prisma.TransactionClient, id: bigint, status: 'archived' | 'draft' | 'sold') {
+    return logged(db, 'artworks', id, (tx) => tx.artworks.update({ where: { id }, data: { status, updated_at: new Date() }, select: { id: true, status: true, updated_at: true } }));
   }
 
   /** Guests and users see only verified public evidence; staff see all. */
@@ -344,11 +379,13 @@ export class ArtworkService {
       where: { art_lots: { artwork_id: artwork.id } },
       select: {
         id: true, transfer_price_cents: true, currency: true, channel: true,
-        transferred_at: true, created_at: true,
+        transferred_at: true, created_at: true, art_lot_id: true, auction_item_id: true, sell_now_offer_id: true,
       },
       orderBy: [{ transferred_at: 'desc' }, { id: 'desc' }],
     });
-    return { data };
+    // A work that came back after a refund was not sold. See OwnershipTransferService.returnWork.
+    const returned = new Set(data.filter((row) => row.channel === 'private' && (row.auction_item_id ?? row.sell_now_offer_id) !== null).map((row) => row.art_lot_id));
+    return { data: data.filter((row) => !returned.has(row.art_lot_id)).map(({ art_lot_id: _lot, auction_item_id: _item, sell_now_offer_id: _offer, ...row }) => row) };
   }
 
   async listArtLots(artworkIdOrSlug: string, user: Viewer | null = null) {
@@ -359,10 +396,21 @@ export class ArtworkService {
       where: { artwork_id: artwork.id, ...(canEdit(artwork, user) ? {} : { status: { in: [...PUBLIC_LOT_STATUSES] } }) },
       select: {
         id: true, sale_mode: true, status: true, starting_bid_cents: true, buy_now_price_cents: true, currency: true,
-        estimate_low_cents: true, estimate_high_cents: true, published_at: true, closed_at: true,
+        estimate_low_cents: true, estimate_high_cents: true, published_at: true, closed_at: true, buy_now_expires_at: true,
+        consignor_id: true, consignments: { select: { owner_id: true } },
+        auction_items: {
+          where: { auction: { status: { in: ['published', 'live'] } } }, orderBy: { id: 'desc' }, take: 1,
+          select: { status: true, auction: { select: { id: true, title: true, starts_at: true, ends_at: true, status: true } } },
+        },
       },
       orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
     });
-    return { data };
+    return {
+      data: data.map(({ consignor_id, consignments: consignment, auction_items: [item], ...lot }) => ({
+        ...lot, auction: item ? { ...item.auction, item_status: item.status } : null,
+        // The reader sells it, or somebody sells it for them. Who the seller is stays out of the answer.
+        own: user !== null && [consignor_id, consignment?.owner_id].includes(BigInt(user.id)),
+      })),
+    };
   }
 }

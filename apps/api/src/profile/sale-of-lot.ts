@@ -25,7 +25,7 @@ export async function salesOfLots(db: PrismaService, lotIds: bigint[]): Promise<
         where: { status: 'sold' }, orderBy: { id: 'desc' },
         select: { id: true, fulfillment_status: true, bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, stripe_payment_intent_id: true } } },
       },
-      ownership_transfers: { orderBy: { id: 'desc' }, take: 1, select: { auction_item_id: true, sell_now_offer_id: true, transfer_price_cents: true } },
+      ownership_transfers: { where: { channel: { not: 'private' } }, orderBy: { id: 'desc' }, take: 1, select: { auction_item_id: true, sell_now_offer_id: true, transfer_price_cents: true } },
     },
   });
   const chosen = lots.map((lot) => {

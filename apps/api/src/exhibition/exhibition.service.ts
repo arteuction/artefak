@@ -76,7 +76,7 @@ export class ExhibitionService {
   private async assertVenueManager(user: AuthenticatedUser, venueId: bigint): Promise<void> {
     if (user.role === 'admin' || user.role === 'operator') return;
     const member = await this.prisma.gallery_staff.findFirst({
-      where: { user_id: BigInt(user.id), status: 'active', galleries: { venue_id: venueId } },
+      where: { user_id: BigInt(user.id), status: 'active', galleries: { venue_id: venueId, status: 'active' } },
       select: { id: true },
     });
     if (!member) throw new ForbiddenException('Gallery staff or admin required.');

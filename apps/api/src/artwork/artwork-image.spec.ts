@@ -54,8 +54,9 @@ describe('ArtworkImageService', () => {
     await new Promise((closed) => storage.close(closed));
   });
 
+  let forSale = 0;
   beforeEach(() => {
-    stored.clear();
+    stored.clear(); forSale = 0;
     fail = stall = null;
     row = { id: 7n, user_id: 10n, primary_image_key: null, primary_image_status: null, image_derivatives: null };
     const prisma = {
@@ -64,8 +65,10 @@ describe('ArtworkImageService', () => {
         update: async ({ data }: any) => Object.assign(row, data),
         updateMany: async ({ where, data }: any) => { if (where.primary_image_key === row.primary_image_key) Object.assign(row, data); },
       },
+      art_lots: { count: async () => forSale },
       activity_log: { create: async () => undefined }, $queryRaw: async () => [{ ...row }],
-    };
+      $transaction: async (work: any): Promise<unknown> => work(prisma),
+    } as any;
     const artworks = { getEditableArtwork: async (_: string, id: number) => { if (id !== 10) throw new ForbiddenException(); return row; } };
     images = new ArtworkImageService(prisma as any, new S3Service(), artworks as any);
   });

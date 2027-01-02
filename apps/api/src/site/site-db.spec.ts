@@ -18,7 +18,7 @@ describeWithDb('Search engines and link previews, on MariaDB', () => {
   async function cleanup() {
     for (const sql of [
       `DELETE FROM artworks WHERE slug LIKE '${P}-%'`, `DELETE FROM artist_profiles WHERE slug LIKE '${P}-%'`, `DELETE FROM books WHERE slug LIKE '${P}-%'`,
-      `DELETE FROM auctions WHERE slug LIKE '${P}-%'`, `DELETE FROM users WHERE email LIKE '${P}-%'`,
+      `DELETE FROM galleries WHERE slug LIKE '${P}-%'`, `DELETE FROM artmetro_routes WHERE slug LIKE '${P}-%'`, `DELETE FROM auctions WHERE slug LIKE '${P}-%'`, `DELETE FROM users WHERE email LIKE '${P}-%'`,
     ]) await db.$executeRawUnsafe(sql);
   }
 
@@ -43,6 +43,9 @@ describeWithDb('Search engines and link previews, on MariaDB', () => {
     for (const status of ['published', 'draft'] as const) {
       made[`auction-${status}`] = (await db.auction.create({ data: { title: status, slug: `${P}-${status}`, status, starts_at: new Date(), ends_at: new Date() } })).id;
       made[`book-${status}`] = (await db.book.create({ data: { owner_id: ana, title: status, slug: `${P}-${status}`, status, price_cents: 0 } as any })).id;
+      const open = status === 'published';
+      made[`gallery-${status}`] = (await db.galleries.create({ data: { name: status, slug: `${P}-${status}`, status: open ? 'active' : 'inactive' } })).id;
+      made[`route-${status}`] = (await db.artmetro_routes.create({ data: { title: status, slug: `${P}-${status}`, is_published: open } })).id;
     }
   });
   afterAll(async () => {
@@ -68,6 +71,11 @@ describeWithDb('Search engines and link previews, on MariaDB', () => {
     expect(auctions).not.toContain(`/auctions/${made['auction-draft']}<`);
     expect(await fileOf('books', made['book-published']!)).toContain(`/library/${P}-published<`);
     expect(await fileOf('books', made['book-draft']!)).not.toContain(`/library/${P}-draft<`);
+    expect(await fileOf('galleries', made['gallery-published']!)).toContain(`/galleries/${P}-published<`);
+    expect(await fileOf('galleries', made['gallery-draft']!)).not.toContain(`/galleries/${P}-draft<`);
+    expect(await fileOf('routes', made['route-published']!)).toContain(`/metro/routes/${made['route-published']}<`);
+    expect(await fileOf('routes', made['route-draft']!)).not.toContain(`/metro/routes/${made['route-draft']}<`);
+    for (const path of ['artists', 'galleries']) expect(await site.file('pages.xml')).toContain(`<loc>https://art.test/${path}</loc>`);
     for (const wrong of ['users-1.xml', 'artworks-0.xml', 'artworks-1', 'constructor-1.xml', 'artworks-9999999999.xml']) await expect(site.file(wrong)).rejects.toThrow(NotFoundException);
   });
 

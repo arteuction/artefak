@@ -1,6 +1,6 @@
 /** Port of Laravel BuildProvenanceGraph: the history of a lot as W3C PROV-O. */
 type Json = Record<string, any>;
-interface Lot { id: bigint; status: string; created_at: Date | null; artworks: { id: bigint; user_id: bigint; title: string; created_at: Date | null } }
+interface Lot { id: bigint; status: string; created_at: Date | null; artworks: { id: bigint; user_id: bigint; title?: string; created_at: Date | null } }
 interface Event { id: bigint; event_type: string; payload: string; created_at: Date | null }
 
 export function provenanceGraph(lot: Lot, events: Event[]) {

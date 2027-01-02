@@ -102,7 +102,7 @@ export class AuctionService {
         auction: { select: { auction_rulesets: { select: { default_bid_increment_cents: true } } } },
         art_lots: { select: {
           id: true, artwork_id: true, starting_bid_cents: true, estimate_low_cents: true, estimate_high_cents: true,
-          artworks: { select: { id: true, title: true, slug: true, medium: true, image_derivatives: true } },
+          artworks: { select: { id: true, title: true, slug: true, medium: true, image_derivatives: true, status: true } },
         } },
       },
     });
@@ -110,12 +110,14 @@ export class AuctionService {
       by: ['auction_item_id', 'status'], where: { auction_item_id: { in: items.map((item) => item.id) }, status: { in: ['accepted', 'outbid', 'won'] } },
       _max: { amount_cents: true }, _count: true,
     });
-    return items.map(({ art_lots: lot, auction, bid_increment_cents, ...item }) => {
+    return items.map(({ art_lots: { artworks: { status, ...artwork }, ...lot }, auction, bid_increment_cents, ...item }) => {
       const own = bids.filter((bid) => bid.auction_item_id === item.id);
       const best = own.find((bid) => bid.status !== 'outbid')?._max.amount_cents ?? null;
       return {
         ...item, art_lot_id: lot.id, artwork_id: lot.artwork_id, currency,
-        artwork: { ...lot.artworks, image_derivatives: imageCopies(lot.artworks.image_derivatives) },
+        // The result of the auction stays, also for a work that was taken off the website.
+        artwork: status === 'archived' ? { id: artwork.id, title: 'A work that is not on the website any more', slug: null, medium: null, image_derivatives: null }
+          : { ...artwork, image_derivatives: imageCopies(artwork.image_derivatives) },
         estimate_low_cents: lot.estimate_low_cents, estimate_high_cents: lot.estimate_high_cents,
         starting_bid_cents: lot.starting_bid_cents, current_bid_cents: best, bid_count: own.reduce((sum, bid) => sum + bid._count, 0),
         next_bid_cents: nextBidCents(best, {

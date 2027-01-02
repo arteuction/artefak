@@ -8,7 +8,8 @@ type Edition = { is_original: boolean; edition_number: number | null };
 const EDITION = { is_original: true, edition_number: true, edition_total: true } as const;
 
 /** An edition without a number stands for all its copies. Anything else is one thing. */
-const manyCopies = (work: Edition) => !work.is_original && work.edition_number === null;
+/** Copies without numbers: nobody knows who owns which. */
+export const manyCopies = (work: Pick<Edition, 'is_original' | 'edition_number'>) => !work.is_original && work.edition_number === null;
 
 export const SALE_MODES = ['auction', 'sell_now', 'gallery', 'private', 'hybrid'] as const;
 /** Lots that everybody may see. Before `catalogued` a lot is between the seller, the gallery and the staff. */
@@ -133,9 +134,11 @@ async function sales(tx: Prisma.TransactionClient, artworkId: bigint): Promise<{
  * it. The staff can end a sale that nobody paid (`UnpaidSaleService`). An edition without a number can have as
  * many lots as copies. The artwork is locked, because two requests could otherwise both find nothing.
  */
-export async function assertNotForSale(tx: Prisma.TransactionClient, artworkId: bigint): Promise<void> {
+export async function assertNotForSale(tx: Prisma.TransactionClient, artworkId: bigint, { hiddenToo = false } = {}): Promise<void> {
   await tx.$queryRaw`SELECT id FROM artworks WHERE id = ${artworkId} FOR UPDATE`;
-  const work = await tx.artworks.findUniqueOrThrow({ where: { id: artworkId }, select: EDITION });
+  const work = await tx.artworks.findUniqueOrThrow({ where: { id: artworkId }, select: { status: true, ...EDITION } });
+  if (work.status === 'archived' && !hiddenToo) throw new UnprocessableEntityException('This work was taken off the website, so it cannot be sold. Put it back first, or write to us.');
+  if (work.status === 'draft' && !hiddenToo) throw new UnprocessableEntityException('Publish the work first. Visitors cannot see it yet.');
   const open = await tx.art_lots.count({ where: { artwork_id: artworkId, status: { notIn: [...FINISHED_LOTS] } } });
   if (manyCopies(work)) {
     if (work.edition_total !== null && open + (await sales(tx, artworkId)).length >= work.edition_total)
@@ -160,10 +163,47 @@ export async function assertSameEdition(tx: Prisma.TransactionClient, artworkId:
     throw new UnprocessableEntityException('Whether it is an original, and the numbers of the edition, cannot change once the work is for sale or was sold.');
 }
 
+const SHOWN = { title: true, medium: true, dimensions: true, year_created: true, description: true } as const;
+
+/**
+ * People bid on and pay for what the page says. So the seller cannot change it while the work is for sale, or after
+ * somebody has got it. The staff can, and the log keeps the old text. `change` is the new text, or 'picture'.
+ */
+export async function assertPageFree(tx: Prisma.TransactionClient, artworkId: bigint, change: Partial<Record<keyof typeof SHOWN, unknown>> | 'picture'): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM artworks WHERE id = ${artworkId} FOR UPDATE`;
+  const work = await tx.artworks.findUniqueOrThrow({ where: { id: artworkId }, select: SHOWN });
+  if (change !== 'picture' && !(Object.keys(SHOWN) as (keyof typeof SHOWN)[]).some((field) => change[field] !== undefined && change[field] !== work[field])) return;
+  // A sale that was given back before the buyer had the work does not count.
+  if (await tx.art_lots.count({ where: { artwork_id: artworkId, OR: [{ status: { notIn: ['draft', ...FINISHED_LOTS] } }, { ownership_transfers: { some: {} } }] } }) || (await sales(tx, artworkId)).length > 0)
+    throw new UnprocessableEntityException('The text and the picture cannot change while the work is for sale, or after it was sold. Take it back under My sales first, or write to us.');
+}
+
+/** A work leaves the website only when nothing about it is open. The artwork is locked. */
+export async function assertNothingOpen(tx: Prisma.TransactionClient, artworkId: bigint): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM artworks WHERE id = ${artworkId} FOR UPDATE`;
+  if (await tx.art_lots.count({ where: { artwork_id: artworkId, status: { notIn: [...FINISHED_LOTS] } } })) throw new UnprocessableEntityException('The work is for sale. Take it back first.');
+  if (await tx.consignments.count({ where: { artwork_id: artworkId, status: { in: ['draft', 'active'] } } })) throw new UnprocessableEntityException('The work is with a gallery. End the consignment first.');
+  if ((await sales(tx, artworkId)).some(({ handedOver }) => !handedOver)) throw new UnprocessableEntityException('The work was sold, and the buyer does not have it yet.');
+}
+
+/** A gallery that our staff has switched off gets nothing new to sell. */
+export async function assertGalleryActive(db: Pick<Prisma.TransactionClient, 'galleries'>, galleryId: bigint | null): Promise<void> {
+  if (galleryId === null) return;
+  const gallery = await db.galleries.findUnique({ where: { id: galleryId }, select: { status: true } });
+  if (!gallery) throw new UnprocessableEntityException(`Gallery ${galleryId} does not exist.`);
+  if (gallery.status !== 'active') throw new UnprocessableEntityException('This gallery does not work with us at the moment.');
+}
+
 /** Whether nothing of the artwork is left to sell, now that one of its lots was sold. */
 export async function soldOut(tx: Prisma.TransactionClient, artworkId: bigint): Promise<boolean> {
   const work = await tx.artworks.findUniqueOrThrow({ where: { id: artworkId }, select: EDITION });
   return !manyCopies(work) || (work.edition_total !== null && (await sales(tx, artworkId)).length >= work.edition_total);
+}
+
+/** Whether a work that is off the website is in the hands of its buyers, and not of the artist. */
+export async function belongsToBuyers(tx: Prisma.TransactionClient, artworkId: bigint): Promise<boolean> {
+  const work = await tx.artworks.findUniqueOrThrow({ where: { id: artworkId }, select: { user_id: true, ...EDITION } });
+  return manyCopies(work) ? soldOut(tx, artworkId) : await currentOwnerId(tx, Number(artworkId)) !== work.user_id;
 }
 
 /** Active staff of the gallery, with one of `roles` when given. */

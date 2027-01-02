@@ -6,7 +6,7 @@ import type { AuthenticatedUser } from '../auth/auth.types';
 import { recordAudit } from '../admin/audit';
 import { appUrl } from '../common/public-urls';
 import { MOST_CENTS, assertConsignmentRuns, assertDirectSale, sellsLot } from '../art-lot/lot-rules';
-import { euro, text } from '../common/input';
+import { euro, optionalText, text } from '../common/input';
 import { shippingAddress, type ShippingAddressDto } from '../common/shipping-address';
 import { markLotSold } from '../art-lot/mark-lot-sold';
 import { declineUndecided, releaseOutbid } from '../auction/undecided-bids';
@@ -45,6 +45,7 @@ export class SellNowService {
     }
     if (dto.offered_price_cents > MOST_CENTS) throw new UnprocessableEntityException('This amount is too high for one payment.');
 
+    const notes = optionalText(dto.notes, 'notes', 2000);
     return this.withLockedLot(BigInt(artLotId), async (tx, lot, now) => {
       if (lot.status !== 'active') throw new UnprocessableEntityException(`The lot is not available for offers (status: ${lot.status}).`);
       if (await sellsLot(tx, lot, buyerId)) throw new UnprocessableEntityException('You cannot make an offer for your own lot.');
@@ -61,7 +62,7 @@ export class SellNowService {
       const offer = await tx.sell_now_offers.create({
         data: {
           art_lot_id: lot.id, buyer_id: BigInt(buyerId), offered_price_cents: BigInt(dto.offered_price_cents),
-          currency: lot.currency, status: 'submitted', notes: dto.notes ?? null, created_at: now, updated_at: now,
+          currency: lot.currency, status: 'submitted', notes, created_at: now, updated_at: now,
         },
       });
       await this.lotEvent(tx, offer, 'offer.submitted', { offered_price_cents: dto.offered_price_cents, currency: offer.currency });
@@ -239,7 +240,8 @@ export class SellNowService {
   }
 
   /** delivered → closed, and records the new owner. */
-  async closeSale(offerId: number, notes?: string) {
+  async closeSale(offerId: number, text?: unknown) {
+    const notes = optionalText(text, 'notes', 2000);
     return this.withLockedOffer(offerId, async (tx, lot, offer, now) => {
       if (offer.status !== 'delivered')
         throw new UnprocessableEntityException(`The offer must be delivered before closing (status: ${offer.status}).`);
