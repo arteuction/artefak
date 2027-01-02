@@ -615,3 +615,5 @@ The routes for shipping, delivery and closing existed, but no page used them. Ad
 The server still refuses a step when the payment was given back or is disputed.
 
 Admins also have pages for the library: books with their description, price, categories, authors and files, the readers and how they got a book, and the reviews that wait. People are chosen by their e-mail address. The lists are `GET /admin/books`, `/admin/book-entitlements`, `/admin/book-reviews` and `/admin/book-categories`. A book can have categories now (`category_ids`), which no route could set before. A file goes from the browser to the storage, and the server publishes it only when its SHA-256 is the announced one. The price of a published book cannot be removed unless the book becomes free.
+
+E-mails that go out now as well: to the winner and the seller when a lot is sold in an auction, to the seller when the highest bid stays below the reserve price or an offer comes in, to the buyer when the seller names another price, and to the winner when the work is on its way. Each person gets each of them once. The reserve price is in none of them.
