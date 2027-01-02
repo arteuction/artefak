@@ -2,7 +2,7 @@ import { Injectable, NotFoundException, ForbiddenException, BadRequestException,
 import { logged, loggedCreate } from '../common/activity-log';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
-import { PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
+import { assertSameEdition, PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
 import type { PublicArtwork } from './museum-formats';
 import { ARTWORK_EVIDENCE_TYPES, ARTWORK_FIELDS, artworkInput, artworkSlug, artworkView, MEDIUMS, WITH_ARTIST } from './artwork-view';
 import { oneOf, optionalDay, optionalText } from '../common/input';
@@ -107,9 +107,13 @@ export class ArtworkService {
 
   async updateArtwork(idOrSlug: string, userId: number, role: string, dto: Record<string, unknown>) {
     const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
-    return this.saved(() => logged(this.prisma, 'artworks', artwork.id, (tx) => tx.artworks.update({
-      where: { id: artwork.id }, data: { ...artworkInput(dto, artwork), updated_at: new Date() }, select: ARTWORK_FIELDS,
-    })));
+    const fields = artworkInput(dto, artwork);
+    return this.saved(() => this.prisma.$transaction(async (db) => {
+      await assertSameEdition(db, artwork.id, fields);
+      return logged(db, 'artworks', artwork.id, (tx) => tx.artworks.update({
+        where: { id: artwork.id }, data: { ...fields, updated_at: new Date() }, select: ARTWORK_FIELDS,
+      }));
+    }, { isolationLevel: 'ReadCommitted' }));
   }
 
   private async saved<T extends Parameters<typeof artworkView>[0]>(write: () => Promise<T>) {

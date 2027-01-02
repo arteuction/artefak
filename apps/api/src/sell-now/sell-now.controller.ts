@@ -10,13 +10,14 @@ import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { SellNowService, CreateSellNowOfferDto } from './sell-now.service';
+import { UnpaidSaleService } from './unpaid-sale.service';
 
 @ApiTags('sell-now')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
 @Controller()
 export class SellNowController {
-  constructor(private readonly sellNowService: SellNowService) {}
+  constructor(private readonly sellNowService: SellNowService, private readonly unpaidSales: UnpaidSaleService) {}
 
   /** POST /api/v1/art-lots/:id/sell-now-offers — submit a buy-now offer */
   @Post('art-lots/:id/sell-now-offers')
@@ -98,6 +99,15 @@ export class SellNowController {
   @ApiOperation({ summary: 'Buy an art lot at its fixed price' })
   purchaseNow(@Param('id', ParseIntPipe) artLotId: number, @CurrentUser() user: AuthenticatedUser) {
     return this.sellNowService.purchaseAtFixedPrice(artLotId, user.id);
+  }
+
+  @Post('art-lots/:id/end-unpaid-sale')
+  @HttpCode(200)
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'operator')
+  @ApiOperation({ summary: 'End a sale that nobody paid, so that the work can be sold again' })
+  endUnpaidSale(@Param('id', ParseIntPipe) artLotId: number, @CurrentUser() user: AuthenticatedUser) {
+    return this.unpaidSales.end(artLotId, user.id);
   }
 
   // Stripe's webhook marks an offer as paid and settles it. Without a payment there is nothing to settle.

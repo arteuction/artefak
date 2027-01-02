@@ -57,7 +57,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     scheduler = new SchedulerService(db, stripe as any, closer, { alert: fn() } as any);
     admin     = new AdminService(db);
     refunds   = new RefundService(db);
-    reserves  = new ReserveService(db, closer);
+    reserves  = new ReserveService(db, closer, stripe as any);
 
     const user = async (key: string) => (await db.user.create({
       data: { name: `Lot ${key}`, email: `${P}_${key}@test.invalid`, password: 'x' } as any,
@@ -195,6 +195,39 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     expect(await itemRow(item.id)).toMatchObject({ status: 'sold', winner_user_id: bob, fulfillment_status: 'awaiting_payment' });
     expect((await db.art_lots.findUniqueOrThrow({ where: { id: lot.id } })).status).toBe('sold');
     expect(await db.domain_events.count({ where: { idempotency_key: `reserve.waived:${reserveId}` } })).toBe(1);
+  });
+
+  it('the seller keeps the work: the bid ends once, and its reserved money is free', async () => {
+    const { item, lot, reserveId } = await belowReserve();
+    await db.bid.updateMany({ where: { auction_item_id: item.id }, data: { stripe_payment_intent_id: `pi_${P}_kept`, payment_status: 'authorized' } });
+    await expect(reserves.decline(reserveId, { ...seller(), id: Number(bob) })).rejects.toMatchObject({ status: 403 });
+    await reserves.decline(reserveId, seller());
+    expect(await db.reserves.findUnique({ where: { id: reserveId } })).toMatchObject({ status: 'declined', decided_by: alice });
+    expect(stripe.cancelPaymentIntent.mock.calls).toEqual([[`pi_${P}_kept`]]);
+    expect(await itemRow(item.id)).toMatchObject({ status: 'reserve_not_met', winner_user_id: null });
+    expect((await db.art_lots.findUniqueOrThrow({ where: { id: lot.id } })).status).toBe('active');
+    expect(await db.bid.count({ where: { auction_item_id: item.id, status: 'accepted' } })).toBe(0);
+
+    // Two decisions at the same moment: one counts.
+    const next = (await belowReserve()).reserveId;
+    const results = await Promise.allSettled([reserves.decline(next, seller()), reserves.waive(next, seller()), reserves.decline(next, seller())]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  });
+
+  it('a counter-offer can be taken back too', async () => {
+    const { reserveId } = await belowReserve();
+    await reserves.counterOffer(reserveId, seller(), { counter_offer_cents: 2500 });
+    expect(await reserves.decline(reserveId, seller())).toMatchObject({ status: 'declined', decided_by: alice });
+    await expect(reserves.decline(reserveId, seller())).rejects.toThrow('already resolved');
+    expect(await db.domain_events.count({ where: { idempotency_key: `reserve.declined:${reserveId}` } })).toBe(1);
+  });
+
+  it('nobody bids on their own lot', async () => {
+    const { item, lot } = await openLot();
+    await db.art_lots.update({ where: { id: lot.id }, data: { consignor_id: alice } });
+    await expect(bid(item.id, alice, 5000)).rejects.toThrow('You cannot bid on your own lot.');
+    await bid(item.id, bob, 1000);
+    expect(await db.bid.count({ where: { auction_item_id: item.id } })).toBe(1);
   });
 
   it('a counter-offer must be between the highest bid and the reserve, and is final', async () => {

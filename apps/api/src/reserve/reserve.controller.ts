@@ -25,6 +25,13 @@ export class ReserveController {
     return this.reserveService.waive(reserve, user, body?.notes);
   }
 
+  @Post(':reserve/decline')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Decline the highest bid (keep the lot)' })
+  decline(@Param('reserve', ParseIntPipe) reserve: number, @CurrentUser() user: AuthenticatedUser) {
+    return this.reserveService.decline(reserve, user);
+  }
+
   @Post(':reserve/counter-offer')
   @HttpCode(200)
   @ApiOperation({ summary: 'Make counter-offer after reserve not met' })

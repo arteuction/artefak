@@ -144,7 +144,7 @@ describe('an auction', () => {
         expect(screen.queryByText(/reserve price, but/)).not.toBeInTheDocument();
         auction = { ...AUCTION, ruleset_id: null as any, ruleset: null as any };
         fireEvent.click(await screen.findByRole('button', { name: 'Add: Forest' }));
-        expect(await screen.findByText(/Lot 1 has a reserve price, but the rules of this auction ignore them/)).toBeInTheDocument();
+        expect(await screen.findByText(/Lot 1 has a reserve price, but the rules of this auction ignore them\. .* or remove the lot\. Until then the auction cannot be published\./)).toBeInTheDocument();
     });
 
     it('adds and removes lots, and asks before it declines a bid', async () => {

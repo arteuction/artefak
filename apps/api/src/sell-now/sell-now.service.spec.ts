@@ -34,11 +34,11 @@ const STUB_OFFER = {
 
 const fn = () => jest.fn() as any;
 const mockPrisma = {
-  sell_now_offers: { findMany: fn(), findFirst: fn(), create: fn(), update: fn(), count: fn() },
+  sell_now_offers: { findMany: fn(), findFirst: fn(), create: fn(), updateMany: fn(), count: fn() },
   $transaction: fn(),
 };
 
-const mockStripe = { enabled: false, createCheckoutSession: jest.fn() as any, retrieveSession: jest.fn() as any };
+const mockStripe = { enabled: false, createCheckoutSession: jest.fn() as any, retrieveSession: jest.fn() as any, paymentFailed: jest.fn() as any };
 
 describe('Phase 0.3V — SellNowService', () => {
   let svc: SellNowService;
@@ -89,6 +89,7 @@ describe('Phase 0.3V — SellNowService', () => {
       art_lots: { artworks: { title: 'Test Artwork' }, currency: 'BGN' },
     };
     mockPrisma.sell_now_offers.findFirst.mockResolvedValueOnce(acceptedOffer);
+    mockPrisma.sell_now_offers.updateMany.mockResolvedValueOnce({ count: 1 });
     mockStripe.createCheckoutSession.mockResolvedValueOnce({
       checkout_url: 'https://stripe.com/checkout/test123',
       session_id: 'cs_test123',
@@ -103,7 +104,7 @@ describe('Phase 0.3V — SellNowService', () => {
       })
     );
     // Without the stored session id the webhook cannot find the offer.
-    expect(mockPrisma.sell_now_offers.update).toHaveBeenCalledWith(
+    expect(mockPrisma.sell_now_offers.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ stripe_checkout_session_id: 'cs_test123' }) })
     );
   });
@@ -116,6 +117,20 @@ describe('Phase 0.3V — SellNowService', () => {
 
     expect(await svc.checkoutSession(1, 10)).toEqual({ url: 'https://stripe.com/open' });
     expect(mockStripe.createCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it('SN18: checkoutSession — a completed checkout is not paid again, unless its payment failed afterwards', async () => {
+    const pay = () => {
+      mockPrisma.sell_now_offers.findFirst.mockResolvedValueOnce({ ...STUB_OFFER, status: 'accepted', stripe_checkout_session_id: 'cs_done', art_lots: { artworks: null } });
+      mockStripe.retrieveSession.mockResolvedValueOnce({ id: 'cs_done', status: 'complete' });
+      return svc.checkoutSession(1, 10);
+    };
+    mockStripe.paymentFailed.mockResolvedValueOnce(false);
+    await expect(pay()).rejects.toThrow('already being paid');
+    mockStripe.paymentFailed.mockResolvedValueOnce(true);
+    mockStripe.createCheckoutSession.mockResolvedValueOnce({ checkout_url: 'https://stripe.com/new', session_id: 'cs_new' });
+    mockPrisma.sell_now_offers.updateMany.mockResolvedValueOnce({ count: 1 });
+    expect(await pay()).toEqual({ url: 'https://stripe.com/new' });
   });
 
   it('SN17: checkoutSession — without Stripe the answer is 503, not an empty address', async () => {

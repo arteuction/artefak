@@ -100,7 +100,7 @@ export class AuctionAdminService {
       if (next.ends_at <= next.starts_at) refuse('ends_at must be after starts_at.');
       if (next.currency && next.currency !== auction.currency && await tx.auctionItem.count({ where: { auction_id: auction.id } }))
         refuse('The currency cannot change once the auction has lots.');
-      if (next.status === 'published') await this.assertReady(tx, auction.id, next.ends_at);
+      if (next.status === 'published') await this.assertReady(tx, { id: auction.id, ends_at: next.ends_at, ruleset_id: next.ruleset_id === undefined ? auction.ruleset_id : next.ruleset_id });
       return save(tx, auction.id, next);
     }) };
   }
@@ -108,7 +108,7 @@ export class AuctionAdminService {
   /** draft → published. Visitors see it, but cannot bid yet. */
   async publish(auctionId: number) {
     return { data: await this.withAuction(auctionId, ['draft'], 'publish', async (tx, auction) => {
-      await this.assertReady(tx, auction.id, auction.ends_at);
+      await this.assertReady(tx, auction);
       return save(tx, auction.id, { status: 'published' });
     }) };
   }
@@ -116,7 +116,7 @@ export class AuctionAdminService {
   /** published → live. Every waiting lot takes bids from now on. */
   async open(auctionId: number) {
     return { data: await this.withAuction(auctionId, ['published'], 'open', async (tx, auction) => {
-      await this.assertReady(tx, auction.id, auction.ends_at);
+      await this.assertReady(tx, auction);
       await tx.auctionItem.updateMany({ where: { auction_id: auction.id, status: 'pending' }, data: { status: 'open' } });
       return save(tx, auction.id, { status: 'live' });
     }) };
@@ -202,12 +202,16 @@ export class AuctionAdminService {
   }
 
   /** Somebody may have bought a lot, or the end may have passed, since it was prepared. */
-  private async assertReady(tx: Tx, auctionId: bigint, end: Date): Promise<void> {
-    if (end <= new Date()) refuse('The end of this auction has passed already. Change it first.');
-    const items = await tx.auctionItem.findMany({ where: { auction_id: auctionId, status: 'pending' }, select: { lot_number: true, art_lots: { select: { status: true } } } });
+  private async assertReady(tx: Tx, auction: Pick<Auction, 'id' | 'ends_at' | 'ruleset_id'>): Promise<void> {
+    if (auction.ends_at <= new Date()) refuse('The end of this auction has passed already. Change it first.');
+    const items = await tx.auctionItem.findMany({ where: { auction_id: auction.id, status: 'pending' }, orderBy: { lot_number: 'asc' }, select: { lot_number: true, art_lots: { select: { status: true, reserve_price_cents: true } } } });
     if (items.length === 0) refuse('Auction must have at least one pending item before publishing.');
     const gone = items.filter(({ art_lots }) => !(FOR_SALE as readonly string[]).includes(art_lots.status));
     if (gone.length > 0) refuse(`These lots can no longer be sold, remove them first: ${gone.map(({ lot_number, art_lots }) => `${lot_number} (${art_lots.status})`).join(', ')}.`);
+    // The sellers were promised that they decide about a bid below their reserve price.
+    const reserved = items.filter(({ art_lots }) => art_lots.reserve_price_cents);
+    if (reserved.length > 0 && !(auction.ruleset_id && (await tx.auction_rulesets.findUnique({ where: { id: auction.ruleset_id } }))?.reserve_enabled))
+      refuse(`These lots have a reserve price, but the rules of this auction ignore it: ${reserved.map(({ lot_number }) => lot_number).join(', ')}. Choose other rules or remove the lots.`);
   }
 
   /** Runs `work` with the auction locked, if it has one of `statuses`. The lots are locked first, as for a bid. */

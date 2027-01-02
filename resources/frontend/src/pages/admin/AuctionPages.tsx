@@ -234,7 +234,7 @@ export function AuctionPage() {
             </p>
             {ignored.length > 0 && waiting && (
                 <p role="alert" className="mb-6 max-w-2xl rounded-[var(--radius-sm)] bg-amber-50 px-4 py-3 text-sm text-amber-800">
-                    {ignored.length === 1 ? `Lot ${ignored[0].lot_number} has a reserve price` : `Lots ${ignored.map((item) => item.lot_number).join(', ')} have reserve prices`}, but the rules of this auction ignore them. The highest bid wins, however low it is.
+                    {ignored.length === 1 ? `Lot ${ignored[0].lot_number} has a reserve price` : `Lots ${ignored.map((item) => item.lot_number).join(', ')} have reserve prices`}, but the rules of this auction ignore them. Choose rules under which reserve prices count, or remove {ignored.length === 1 ? 'the lot' : 'the lots'}. Until then the auction cannot be {auction.status === 'draft' ? 'published' : 'started'}.
                 </p>
             )}
             {isError && <p role="alert" className="mb-4 text-sm text-red-600">The auction could not be read again, so this may be out of date.</p>}

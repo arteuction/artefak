@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import Pages from '@/components/Pages';
 import { api } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import type { Artwork, PaginatedResponse } from '@/lib/api';
@@ -23,11 +25,13 @@ const STATUS_LABEL: Record<string, string> = {
 
 export default function DashboardPage() {
     const { user } = useAuth();
+    const [page, setPage] = useState(1);
 
     const { data, isLoading } = useQuery({
-        queryKey: ['my-artworks'],
+        queryKey: ['my-artworks', page],
+        placeholderData: keepPreviousData,
         queryFn: async () => {
-            const res = await api.get<PaginatedResponse<Artwork>>('/my/artworks');
+            const res = await api.get<PaginatedResponse<Artwork>>('/my/artworks', { params: { page } });
             return res.data;
         },
         enabled: user?.role === 'artist',
@@ -53,7 +57,8 @@ export default function DashboardPage() {
         return <p className="text-[var(--color-text-muted)]">Dashboard is available for artists only.</p>;
     }
 
-    const counts = data
+    // Of one page they would look like the numbers of all works.
+    const counts = data?.meta.last_page === 1
         ? Object.entries(
               data.data.reduce<Record<string, number>>((acc, a) => {
                   acc[a.status] = (acc[a.status] ?? 0) + 1;
@@ -134,6 +139,15 @@ export default function DashboardPage() {
                                         Edit
                                     </Link>
                                 )}
+                                {artwork.status === 'listed' && (
+                                    <Link
+                                        to={`/dashboard/artworks/${artwork.slug}/sell`}
+                                        aria-label={`Sell: ${artwork.title}`}
+                                        className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
+                                    >
+                                        Sell
+                                    </Link>
+                                )}
                                 <Link
                                     to={`/artworks/${artwork.slug}`}
                                     className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors"
@@ -145,6 +159,8 @@ export default function DashboardPage() {
                     ))}
                 </div>
             )}
+
+            {data && <Pages page={page} last={data.meta.last_page} onChange={setPage} />}
         </div>
     );
 }

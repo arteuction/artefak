@@ -60,7 +60,7 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
     mockPrisma.$transaction.mockImplementationOnce(async (fn: any) => {
       mockTx.$queryRawUnsafe.mockResolvedValueOnce([{
         id: 1, status: 'closed', auction_status: 'live', bid_increment_cents: null,
-        auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null,
+        auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null, consignor_id: BigInt(99), consignment_id: null,
       }]);
       return fn(mockTx);
     });
@@ -72,7 +72,7 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
     mockPrisma.$transaction.mockImplementationOnce(async (fn: any) => {
       mockTx.$queryRawUnsafe.mockResolvedValueOnce([{
         id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: null,
-        auction_ended: 1, starting_bid_cents: BigInt(1000), ruleset_increment: null,
+        auction_ended: 1, starting_bid_cents: BigInt(1000), ruleset_increment: null, consignor_id: BigInt(99), consignment_id: null,
       }]);
       return fn(mockTx);
     });
@@ -85,7 +85,7 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
       mockTx.$queryRawUnsafe
         .mockResolvedValueOnce([{
           id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: BigInt(500),
-          auction_ended: 0, currency: 'EUR', starting_bid_cents: BigInt(1000), ruleset_increment: null,
+          auction_ended: 0, currency: 'EUR', starting_bid_cents: BigInt(1000), ruleset_increment: null, consignor_id: BigInt(99), consignment_id: null,
         }]);
       mockTx.$queryRaw.mockResolvedValueOnce([{ id: 1n, user_id: 7n, amount_cents: 2000n, ceiling_cents: null }]); // min = 2500
       return fn(mockTx);
@@ -100,7 +100,7 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
       mockTx.$queryRawUnsafe
         .mockResolvedValueOnce([{
           id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: BigInt(500),
-          auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null,
+          auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null, consignor_id: BigInt(99), consignment_id: null,
         }]);
       mockTx.$queryRaw.mockResolvedValueOnce([]); // no prior bids
       mockTx.bid.create.mockResolvedValueOnce(STUB_BID);
@@ -117,7 +117,7 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
       mockTx.$queryRawUnsafe
         .mockResolvedValueOnce([{
           id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: BigInt(500),
-          auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null,
+          auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null, consignor_id: BigInt(99), consignment_id: null,
         }]);
       mockTx.$queryRaw.mockResolvedValueOnce([{ id: 1n, user_id: 7n, amount_cents: 2000n, ceiling_cents: null }]); // min = 2500
       mockTx.bid.updateMany.mockResolvedValueOnce({ count: 1 });

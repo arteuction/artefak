@@ -34,6 +34,9 @@ export class MyController {
     return this.profileService.getMyArtworks(user.id, page, perPage);
   }
 
+  @Get('my/lots') @ApiOperation({ summary: 'List what I sell' })
+  lots(@CurrentUser() user: AuthenticatedUser, @Query() query: Record<string, unknown>) { return this.profileService.getMyLots(user.id, query); }
+
   @Get('my/bids') @ApiOperation({ summary: "List my bids" })
   bids(@CurrentUser() user: AuthenticatedUser, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1, @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20) {
     return this.profileService.getUserBids(user.id, page, perPage);

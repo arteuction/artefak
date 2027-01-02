@@ -77,7 +77,7 @@ describe('Phase 0.6A — StripeService', () => {
     const mockTransfer = { id: 'tr_mock', amount: 5000 };
 
     const mockStripeClient = {
-      checkout: { sessions: { create: jest.fn(async () => mockSession) as any } },
+      checkout: { sessions: { create: jest.fn(async () => mockSession) as any, expire: jest.fn() as any, retrieve: jest.fn() as any } },
       balanceTransactions: { list: jest.fn() as any },
       paymentIntents: { create: jest.fn() as any, retrieve: jest.fn() as any, cancel: jest.fn() as any, search: jest.fn() as any },
       transfers: {
@@ -201,6 +201,21 @@ describe('Phase 0.6A — StripeService', () => {
       expect(mockStripeClient.transfers.createReversal).toHaveBeenCalledWith(
         'tr_artist', { amount: 4500, metadata: { order_id: '30' } }, { idempotencyKey: 'rev_re_1_line_101' },
       );
+    });
+
+    it('ST14: expireCheckoutSession throws unless nobody can pay there any more', async () => {
+      mockStripeClient.checkout.sessions.expire.mockRejectedValue(new Error('not open'));
+      const ends = (session: object, payment = 'processing') => {
+        mockStripeClient.checkout.sessions.retrieve.mockResolvedValueOnce(session);
+        mockStripeClient.paymentIntents.retrieve.mockReset().mockResolvedValueOnce({ status: payment });
+        return svc.expireCheckoutSession('cs_1');
+      };
+      const debit = { status: 'complete', payment_status: 'unpaid', payment_intent: 'pi_1' };
+      await ends({ status: 'expired' });
+      await ends(debit, 'requires_payment_method');
+      await expect(ends(debit)).rejects.toThrow('not open');
+      await expect(ends(debit, 'succeeded')).rejects.toThrow('not open');
+      await expect(ends({ ...debit, payment_status: 'paid' }, 'requires_payment_method')).rejects.toThrow('not open');
     });
 
     it('ST10: findTransferByGroup throws when it cannot say that there is no transfer', async () => {

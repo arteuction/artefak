@@ -16,15 +16,19 @@ export const UNDECIDED = { status: 'reserve_not_met', reserves: { is: { status: 
  */
 export async function declineUndecided(tx: Prisma.TransactionClient, lotId: bigint, actorId: number | null, now: Date): Promise<bigint[]> {
   const items = await tx.auctionItem.findMany({ where: { art_lot_id: lotId, ...UNDECIDED }, select: { id: true, reserves: { select: { id: true } } } });
-  for (const { id, reserves } of items) {
-    await tx.reserves.update({ where: { id: reserves!.id }, data: { status: 'declined', decided_by: actorId, decided_at: now, updated_at: now } });
-    await tx.bid.updateMany({ where: { auction_item_id: id, status: 'accepted' }, data: { status: 'outbid', updated_at: now } });
-    await appendDomainEvent(tx, {
-      aggregateType: 'Reserve', aggregateId: reserves!.id, eventType: 'reserve.declined',
-      payload: { auction_item_id: Number(id), decided_by: actorId }, idempotencyKey: `reserve.declined:${reserves!.id}`,
-    });
-  }
+  for (const { id, reserves } of items) await declineReserve(tx, id, reserves!.id, actorId, now);
   return items.map(({ id }) => id);
+}
+
+/** The highest bid of one auction item does not win. The caller holds the lock of the item. */
+export async function declineReserve(tx: Prisma.TransactionClient, itemId: bigint, reserveId: bigint, actorId: number | null, now: Date) {
+  const reserve = await tx.reserves.update({ where: { id: reserveId }, data: { status: 'declined', decided_by: actorId, decided_at: now, updated_at: now } });
+  await tx.bid.updateMany({ where: { auction_item_id: itemId, status: 'accepted' }, data: { status: 'outbid', updated_at: now } });
+  await appendDomainEvent(tx, {
+    aggregateType: 'Reserve', aggregateId: reserveId, eventType: 'reserve.declined',
+    payload: { auction_item_id: Number(itemId), decided_by: actorId }, idempotencyKey: `reserve.declined:${reserveId}`,
+  });
+  return reserve;
 }
 
 /** Frees the money that is reserved on the cards of everybody who did not win. Never inside a transaction. */

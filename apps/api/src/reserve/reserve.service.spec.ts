@@ -8,7 +8,7 @@ import { ReserveService } from './reserve.service';
 
 const fn = () => jest.fn() as any;
 const prisma = { reserves: { findUnique: fn(), findUniqueOrThrow: fn() }, $transaction: fn() };
-const svc = new ReserveService(prisma as any, {} as any);
+const svc = new ReserveService(prisma as any, {} as any, {} as any);
 const user = (id: number, role = 'buyer') => ({ id, role, email: '', emailVerifiedAt: null }) as AuthenticatedUser;
 
 describe('ReserveService', () => {
@@ -37,6 +37,7 @@ describe('ReserveService', () => {
 
   it('strangers cannot decide', async () => {
     await expect(svc.waive(1, user(8))).rejects.toMatchObject({ status: 403 });
+    await expect(svc.decline(1, user(8))).rejects.toMatchObject({ status: 403 });
     await expect(svc.counterOffer(1, user(8), { counter_offer_cents: 5 })).rejects.toMatchObject({ status: 403 });
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });

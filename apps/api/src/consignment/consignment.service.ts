@@ -1,7 +1,8 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { logged, loggedCreate } from '../common/activity-log';
 import type { consignments, Prisma } from '@prisma/client';
-import { assertSaleMode, currentOwnerId, isStaffRole, lotPrices, worksAtGallery, type LotPrices } from '../art-lot/lot-rules';
+import { FINISHED_LOTS, assertNotForSale, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, worksAtGallery, type LotPrices } from '../art-lot/lot-rules';
+import { listAgain } from '../art-lot/mark-lot-sold';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { filterOf } from '../common/paged';
 import { PrismaService } from '../prisma.service';
@@ -17,7 +18,6 @@ export interface ConsignmentLotInput extends LotPrices { sale_mode?: string; spl
 const CONSIGNMENT_STATUSES = ['draft', 'active', 'expired', 'terminated', 'completed'] as const;
 
 /** A lot with one of these statuses no longer holds the artwork. */
-const FINISHED_LOTS = ['sold', 'unsold', 'archived'] as const;
 
 function dateOrNull(value: string | undefined, field: string): Date | null {
   if (value === undefined || value === null) return null;
@@ -153,6 +153,8 @@ export class ConsignmentService {
       if (c.status !== 'active') throw new UnprocessableEntityException(`The consignment must be active (status: ${c.status}).`);
       if (await tx.art_lots.count({ where: { consignment_id: c.id, status: { notIn: [...FINISHED_LOTS] } } }))
         throw new UnprocessableEntityException('The consignment already has an unfinished lot.');
+      await assertNotForSale(tx, c.artwork_id);
+      if (await currentOwnerId(tx, Number(c.artwork_id)) !== c.owner_id) throw new UnprocessableEntityException('The artwork has a new owner since this consignment began.');
 
       const revision = await tx.artwork_revisions.findFirst({ where: { artwork_id: c.artwork_id, status: 'active' }, select: { id: true } });
       const now = new Date();
@@ -164,6 +166,7 @@ export class ConsignmentService {
           created_at: now, updated_at: now,
         },
       }));
+      await listAgain(tx, c.artwork_id, now);
       await appendDomainEvent(tx, {
         aggregateType: 'ArtLot', aggregateId: lot.id, eventType: 'art_lot.created_from_consignment',
         payload: { consignment_id: Number(c.id), sale_mode: dto.sale_mode, created_by: user.id, gallery_id: c.gallery_id && Number(c.gallery_id) },

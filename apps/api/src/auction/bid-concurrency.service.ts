@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma.service';
 import type { Prisma } from '@prisma/client';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 import { BidGateway } from '../realtime/bid.gateway';
+import { sellsLot } from '../art-lot/lot-rules';
 import { automaticBidding, nextBidCents } from './next-bid';
 
 export class BidRejected extends Error {
@@ -213,11 +214,11 @@ export class BidConcurrencyService {
     // The database compares the time, so a different clock on this server does not matter.
     const rows = await db.$queryRawUnsafe<Array<{
       status: string; auction_status: string; auction_id: bigint; auction_ended: number; currency: string;
-      bid_increment_cents: bigint | null; ruleset_increment: bigint | null; starting_bid_cents: bigint | null;
+      bid_increment_cents: bigint | null; ruleset_increment: bigint | null; starting_bid_cents: bigint | null; consignor_id: bigint | null; consignment_id: bigint | null;
       reserve_price_cents: bigint | null; reserve_enabled: unknown; proxy_bid_enabled: unknown; max_bid_policy: string | null; tie_policy: string | null;
     }>>(
       `SELECT ai.status, ai.bid_increment_cents, a.id AS auction_id, a.status AS auction_status, a.currency,
-              (UTC_TIMESTAMP() >= a.ends_at) AS auction_ended, al.starting_bid_cents, al.reserve_price_cents,
+              (UTC_TIMESTAMP() >= a.ends_at) AS auction_ended, al.starting_bid_cents, al.reserve_price_cents, al.consignor_id, al.consignment_id,
               ar.default_bid_increment_cents AS ruleset_increment, ar.reserve_enabled, ar.proxy_bid_enabled, ar.max_bid_policy, ar.tie_policy
        FROM auction_items ai
        JOIN auctions a ON a.id = ai.auction_id
@@ -232,6 +233,7 @@ export class BidConcurrencyService {
     if (item.auction_status !== 'live') throw new BidRejected('The auction is not live');
     if (item.status !== 'open') throw new BidRejected(`Lot ${auctionItemId} is not open for bidding (status: ${item.status})`);
     if (item.auction_ended) throw new BidRejected(`Lot ${auctionItemId} auction has ended`);
+    if (await sellsLot(db, item, bid.bidderId)) throw new BidRejected('You cannot bid on your own lot.');
     const mode = automaticBidding(item);
     if (automatic && mode === 'disabled') throw new BidRejected('This auction has no automatic bids. Please bid the amount itself.');
     if (!automatic && mode === 'required') throw new BidRejected('In this auction you give a maximum, and we bid for you.');

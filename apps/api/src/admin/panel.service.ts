@@ -5,6 +5,7 @@ import { ARTWORK_EVIDENCE_TYPES } from '../artwork/artwork-view';
 import { oneOf } from '../common/input';
 import { containing, filterOf, paged, searchText } from '../common/paged';
 import { PrismaService } from '../prisma.service';
+import { unpaidSales } from '../sell-now/unpaid-sale.service';
 
 type Query = Record<string, unknown>;
 const newest = [{ created_at: 'desc' }, { id: 'desc' }];
@@ -95,8 +96,9 @@ export class PanelService {
         auction_items: { where: { status: { in: ['pending', 'open'] } }, take: 1, select: { auction: { select: { id: true, title: true } } } },
       },
     }, query);
+    const unpaid = new Set((await this.prisma.art_lots.findMany({ where: { id: { in: page.data.map(({ id }) => id) }, ...unpaidSales(new Date()) }, select: { id: true } })).map(({ id }) => id));
     return { ...page, data: page.data.map(({ artworks: { users: artist, ...artwork }, galleries: gallery, users: seller, auction_items: [item], ...lot }) => ({
-      ...lot, artwork: { ...artwork, artist }, gallery, seller, auction: item?.auction ?? null,
+      ...lot, artwork: { ...artwork, artist }, gallery, seller, auction: item?.auction ?? null, unpaid: unpaid.has(lot.id),
     })) };
   }
 

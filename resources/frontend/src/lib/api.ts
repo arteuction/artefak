@@ -192,6 +192,28 @@ export type AutomaticBidding = 'disabled' | 'enabled' | 'required';
 /** A lot on which the signed-in user has bid. `maximum_cents` is set while we bid for them. */
 export type MyLot = { auction_item_id: number; leading: boolean; amount_cents: number; maximum_cents: number | null };
 
+/** One thing that the signed-in user sells. */
+export type LotForSale = {
+    id: number;
+    sale_mode: string;
+    status: string;
+    currency: string;
+    starting_bid_cents: number | null;
+    /** Only the seller and the staff may see it. */
+    reserve_price_cents: number | null;
+    buy_now_price_cents: number | null;
+    created_at: string | null;
+    artwork: Pick<Artwork, 'id' | 'title' | 'slug' | 'image_derivatives'>;
+    open_offers: number;
+    auction: { id: number; title: string; status: string; starts_at: string; ends_at: string; item_status: string } | null;
+    /** The highest bid stayed below the reserve price, and the seller has not decided yet. After a counter-offer they can only decline. */
+    waiting_bid: { reserve_id: number; amount_cents: number; counter_offer_cents: number | null } | null;
+    /** Of a sold lot: the whole payment was given back. */
+    refunded: boolean;
+    /** After such a refund: the work is still with this person, and has no later lot. */
+    can_sell_again: boolean;
+};
+
 /** A lot of an auction that the signed-in user has won. */
 export type WonLot = {
     id: number;

@@ -149,6 +149,11 @@ describe('Layout — logged in as artist', () => {
         expect(screen.getByRole('link', { name: 'My works' })).toBeInTheDocument();
     });
 
+    it('shows My sales link for artist role', () => {
+        renderLayout(makeUser('artist'));
+        expect(screen.getByRole('link', { name: 'My sales' })).toHaveAttribute('href', '/dashboard/sales');
+    });
+
     it('does not show My offers link for artist role', () => {
         renderLayout(makeUser('artist'));
         expect(screen.queryByRole('link', { name: 'My offers' })).toBeNull();

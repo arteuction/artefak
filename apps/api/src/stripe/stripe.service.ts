@@ -78,6 +78,24 @@ export class StripeService {
     return this.stripe.checkout.sessions.retrieve(sessionId);
   }
 
+  /** Closes a page on which somebody could still pay. Throws when it is not certain that nobody did. */
+  async expireCheckoutSession(sessionId: string): Promise<void> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot close a checkout');
+    try {
+      await this.stripe.checkout.sessions.expire(sessionId);
+    } catch (err) {
+      const session = await this.stripe.checkout.sessions.retrieve(sessionId);
+      if (session.status !== 'expired' && !(await this.paymentFailed(session))) throw err;
+    }
+  }
+
+  /** A slow payment, like a bank debit, can fail days after its checkout was completed. Nobody can pay there again. */
+  async paymentFailed(session: Stripe.Checkout.Session): Promise<boolean> {
+    if (!this.stripe || session.status !== 'complete' || session.payment_status !== 'unpaid' || !session.payment_intent) return false;
+    const id = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent.id;
+    return ['requires_payment_method', 'canceled'].includes((await this.stripe.paymentIntents.retrieve(id)).status);
+  }
+
   constructEvent(payload: string | Buffer, signature: string, secret: string): Stripe.Event {
     if (!this.stripe) throw new Error('Stripe not configured');
     return this.stripe.webhooks.constructEvent(payload, signature, secret);

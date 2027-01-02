@@ -45,6 +45,7 @@ const mockService = {
     return STUB_RESERVE;
   },
   waive: async (id: number, user: AuthenticatedUser, notes?: string) => ({ id, status: 'waived', decided_by: user.id, notes }),
+  decline: async (id: number, user: AuthenticatedUser) => ({ id, status: 'declined', decided_by: user.id }),
   counterOffer: async (id: number, user: AuthenticatedUser, dto: any) => ({ id, status: 'counter_offered', decided_by: user.id, ...dto }),
 };
 
@@ -102,5 +103,12 @@ describe('Phase 0.3P — Reserve controller', () => {
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
     expect(body.status).toBe('counter_offered');
+  });
+
+  it('RV6: POST /reserves/:id/decline returns 200 with status declined, and needs a token', async () => {
+    const request = { method: 'POST', url: '/api/v1/reserves/1/decline' } as const;
+    const res = await app.inject({ ...request, headers: { authorization: `Bearer ${makeToken()}` } });
+    expect([res.statusCode, JSON.parse(res.payload)]).toEqual([200, { id: 1, status: 'declined', decided_by: 1 }]);
+    expect((await app.inject(request)).statusCode).toBe(401);
   });
 });

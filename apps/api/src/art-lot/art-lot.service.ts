@@ -5,7 +5,9 @@ import type { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma.service';
 import { provenanceGraph } from './provenance-graph';
 import { appendDomainEvent } from '../settlement/append-domain-event';
-import { PUBLIC_LOT_STATUSES, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, worksAtGallery, type LotPrices } from './lot-rules';
+import { PUBLIC_LOT_STATUSES, assertNotForSale, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, sellsLot, worksAtGallery, type LotPrices } from './lot-rules';
+import { listAgain, rejectOpenOffers } from './mark-lot-sold';
+import { UNDECIDED } from '../auction/undecided-bids';
 
 export interface LotInput extends LotPrices {
   artwork_id: number; sale_mode?: string; currency?: string; gallery_id?: number | null;
@@ -14,7 +16,7 @@ export interface LotInput extends LotPrices {
 /** What visitors see in the list, as in Laravel. */
 const LISTED = ['active', 'catalogued', 'scheduled'];
 
-/** Port of Laravel TransitionArtLot. */
+/** Port of Laravel TransitionArtLot. New here is `withdraw`: the seller takes the lot back. */
 const TRANSITIONS: Record<string, { from: string[]; to: string; event: string }> = {
   submit:    { from: ['draft'],        to: 'submitted',    event: 'art_lot.submitted' },
   verify:    { from: ['submitted'],    to: 'verification', event: 'art_lot.verification_started' },
@@ -22,6 +24,7 @@ const TRANSITIONS: Record<string, { from: string[]; to: string; event: string }>
   catalogue: { from: ['approved'],     to: 'catalogued',   event: 'art_lot.catalogued' },
   schedule:  { from: ['catalogued'],   to: 'scheduled',    event: 'art_lot.scheduled' },
   activate:  { from: ['scheduled', 'catalogued', 'approved'], to: 'active', event: 'art_lot.activated' },
+  withdraw:  { from: ['draft', 'submitted', 'verification', 'approved', 'catalogued', 'scheduled', 'active'], to: 'archived', event: 'art_lot.withdrawn' },
 };
 
 @Injectable()
@@ -123,12 +126,16 @@ export class ArtLotService {
       throw new UnprocessableEntityException(`Gallery ${dto.gallery_id} does not exist.`);
 
     const now = new Date();
-    return loggedCreate(this.prisma, 'art_lots', (tx) => tx.art_lots.create({
-      data: {
-        artwork_id: BigInt(dto.artwork_id), consignor_id: ownerId, gallery_id: dto.gallery_id == null ? null : BigInt(dto.gallery_id),
-        sale_mode: dto.sale_mode as any, currency: dto.currency ?? 'EUR', status: 'draft', ...prices, created_at: now, updated_at: now,
-      },
-    }));
+    return this.prisma.$transaction(async (tx) => {
+      await assertNotForSale(tx, BigInt(dto.artwork_id));
+      if (await currentOwnerId(tx, dto.artwork_id) !== ownerId) throw new UnprocessableEntityException('The artwork has just been handed over to a new owner.');
+      return loggedCreate(tx, 'art_lots', () => tx.art_lots.create({
+        data: {
+          artwork_id: BigInt(dto.artwork_id), consignor_id: ownerId, gallery_id: dto.gallery_id == null ? null : BigInt(dto.gallery_id),
+          sale_mode: dto.sale_mode as any, currency: dto.currency ?? 'EUR', status: 'draft', ...prices, created_at: now, updated_at: now,
+        },
+      }));
+    }, { isolationLevel: 'ReadCommitted' });
   }
 
   async updateArtLot(id: string, user: AuthenticatedUser, dto: LotPrices & { sale_mode?: string }) {
@@ -142,18 +149,21 @@ export class ArtLotService {
     });
   }
 
-  /** The seller submits a lot. Staff of its gallery, admins and operators take the next steps. */
+  /** The seller submits a lot, and may take it back. Staff of its gallery, admins and operators take the other steps. */
   async transition(id: string, transition: string, user: AuthenticatedUser) {
     const step = Object.hasOwn(TRANSITIONS, transition) ? TRANSITIONS[transition] : undefined;
     if (!step) throw new UnprocessableEntityException(`Unknown transition '${transition}'.`);
     return this.withLockedLot(id, async (tx, lot) => {
-      const allowed = transition === 'submit'
-        ? Number(lot.consignor_id) === user.id
-        : isStaffRole(user.role) || await worksAtGallery(tx, lot.gallery_id, user.id);
-      if (!allowed) throw new ForbiddenException(transition === 'submit' ? 'Only the seller can submit a lot.' : 'Gallery staff or admin required.');
+      if (transition === 'submit') {
+        if (Number(lot.consignor_id) !== user.id) throw new ForbiddenException('Only the seller can submit a lot.');
+      } else if (transition === 'withdraw') {
+        if (!isStaffRole(user.role) && !(await sellsLot(tx, lot, user.id))) throw new ForbiddenException('Only the seller can withdraw a lot.');
+      } else if (!isStaffRole(user.role) && !(await worksAtGallery(tx, lot.gallery_id, user.id))) throw new ForbiddenException('Gallery staff or admin required.');
       if (lot.status === step.to) return lot;
       if (!step.from.includes(lot.status))
         throw new UnprocessableEntityException(`Cannot ${transition} a lot with status '${lot.status}'.`);
+      if (transition === 'withdraw') await this.leaveSale(tx, lot.id);
+      if (transition === 'catalogue' || transition === 'activate') await listAgain(tx, lot.artwork_id, new Date());
 
       const updated = await logged(tx, 'art_lots', lot.id, () => tx.art_lots.update({ where: { id: lot.id }, data: { status: step.to as any, updated_at: new Date() } }));
       await appendDomainEvent(tx, {
@@ -164,10 +174,23 @@ export class ArtLotService {
     });
   }
 
-  /** READ COMMITTED: a request that waited for the lock must see what the previous one changed. */
+  /** A lot that somebody may still win cannot be taken back. Offers end with it. */
+  private async leaveSale(tx: Prisma.TransactionClient, lotId: bigint): Promise<void> {
+    if (await tx.auctionItem.count({ where: { art_lot_id: lotId, status: { in: ['pending', 'open'] } } }))
+      throw new UnprocessableEntityException('The lot is in an auction. Please ask us to take it out before the bidding starts.');
+    if (await tx.auctionItem.count({ where: { art_lot_id: lotId, ...UNDECIDED } }))
+      throw new UnprocessableEntityException('Please decide about the highest bid first.');
+    await rejectOpenOffers(tx, lotId, new Date());
+  }
+
+  /**
+   * The same order of locks as when a lot is sold: its auction items, then the lot. READ COMMITTED: a request
+   * that waited for the lock must see what the previous one changed.
+   */
   private withLockedLot<T>(id: string, work: (tx: Prisma.TransactionClient, lot: art_lots) => Promise<T>): Promise<T> {
     const lotId = /^\d+$/.test(id) ? BigInt(id) : 0n;
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM auction_items WHERE art_lot_id = ${lotId} ORDER BY id FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM art_lots WHERE id = ${lotId} FOR UPDATE`;
       const lot = await tx.art_lots.findUnique({ where: { id: lotId } });
       if (!lot) throw new NotFoundException(`ArtLot "${id}" not found`);

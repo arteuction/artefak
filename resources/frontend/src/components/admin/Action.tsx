@@ -13,10 +13,12 @@ interface Props {
     /** The label of a text that has to be written first. */
     note?: string;
     disabled?: boolean;
+    /** The lists that are read again afterwards: the start of their query key. */
+    reads?: string;
 }
 
 /**
- * A button that changes something. Afterwards every list of the admin pages is read again. After a refusal
+ * A button that changes something. Afterwards the lists are read again. After a refusal
  * it is not: the row could be gone from the new list, and with it the reason and the text that was written.
  */
 export default function Action(props: Props) {
@@ -24,7 +26,7 @@ export default function Action(props: Props) {
     return <OneAction key={`${props.label}: ${props.about}`} {...props} />;
 }
 
-function OneAction({ label, about, run, question, note, disabled }: Props) {
+function OneAction({ label, about, run, question, note, disabled, reads = 'admin' }: Props) {
     const queryClient = useQueryClient();
     const id = useId();
     const [asking, setAsking] = useState(false);
@@ -32,7 +34,7 @@ function OneAction({ label, about, run, question, note, disabled }: Props) {
     const button = useRef<HTMLDivElement>(null);
     const form = useRef<HTMLFormElement>(null);
     const canceled = useRef(false);
-    const readAgain = () => queryClient.invalidateQueries({ queryKey: ['admin'] });
+    const readAgain = () => queryClient.invalidateQueries({ queryKey: [reads] });
     const act = useMutation({
         networkMode: 'always',
         mutationFn: () => run(text.trim()),

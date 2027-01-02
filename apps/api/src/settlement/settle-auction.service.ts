@@ -29,7 +29,7 @@ export class SettleAuctionService {
   async execute(auctionId: bigint, stripeEventId: string): Promise<number[]> {
     const auction = await this.prisma.auction.findUniqueOrThrow({ where: { id: auctionId }, select: { currency: true } });
     const items = await this.prisma.auctionItem.findMany({
-      where: { auction_id: auctionId, status: 'sold', winning_bid_id: { not: null } },
+      where: { auction_id: auctionId, status: 'sold', winning_bid_id: { not: null }, fulfillment_status: { not: 'payment_failed' } }, // the staff has ended those
       select: {
         id: true,
         bids_auction_items_winning_bid_idTobids: {

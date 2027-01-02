@@ -74,7 +74,7 @@ function CounterOfferRow({ offer, onAction }: { offer: SellNowOffer; onAction: (
                 </Button>
             </div>
             {(acceptMutation.isError || rejectMutation.isError) && (
-                <p className="text-xs text-red-600 mt-2">Action failed. Please try again.</p>
+                <p role="alert" className="text-xs text-red-600 mt-2">{errorMessage(acceptMutation.error ?? rejectMutation.error, 'Action failed. Please try again.')}</p>
             )}
         </div>
     );
