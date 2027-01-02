@@ -77,7 +77,7 @@ export class SettleAuctionService {
         settlementIds.push(await this.prisma.$transaction(async (tx) => {
           const id = await this.writer.execute(
             result, piId, stripeEventId, saleRecipients(result, item.art_lots.artworks?.users),
-            Number(auctionId), undefined, { tx },
+            Number(auctionId), undefined, { status: 'completed', tx }, // the money is here
           );
           const now = new Date();
           await tx.bid.update({ where: { id: bid.id }, data: { payment_status: 'captured', updated_at: now } });

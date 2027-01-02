@@ -17,6 +17,7 @@ import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 import { EventMailsService } from './event-mails.service';
 import { NightlyReconciliationService } from './nightly-reconciliation.service';
 import { OperationalAlertsService } from './operational-alerts.service';
+import { SchedulerService } from './scheduler.service';
 
 const describeWithDb = process.env.DATABASE_URL ? describe : describe.skip;
 const P = 'schedb'; // prefix of every row this suite creates
@@ -472,6 +473,31 @@ describeWithDb('Scheduled work on MariaDB', () => {
     expect(await winners()).toBe(before + 1);
     await db.bid.update({ where: { id }, data: { payment_status: 'authorized' } });
     expect(await winners()).toBe(before);
+  });
+
+  it('the winner gets an e-mail when the card reservation ends, and time to confirm again', async () => {
+    const item = await openLot();
+    await bid(item, bob, 1000);
+    const { id } = await db.bid.findFirstOrThrow({ where: { auction_item_id: item.id } });
+    await events.dispatch();
+    await db.bid.update({ where: { id }, data: { status: 'won', payment_status: 'authorized', authorization_expires_at: new Date(Date.now() - 60_000) } });
+    await db.auctionItem.update({ where: { id: item.id }, data: { status: 'sold', winning_bid_id: id, fulfillment_status: 'awaiting_payment', payment_deadline: new Date(Date.now() - 60_000) } });
+    sendMail.mockReset();
+    await new SchedulerService(db, { enabled: false } as any, {} as any, { alert: () => undefined } as any).expireBidAuthorizations();
+    expect((await db.auctionItem.findUniqueOrThrow({ where: { id: item.id } })).payment_deadline!.getTime()).toBeGreaterThan(Date.now() + 47 * 3_600_000);
+    await events.dispatch();
+    expect(mails()).toEqual([{ to: expect.stringContaining('bob'), text: expect.stringContaining('confirm the payment again') }]);
+  });
+
+  it('operators see an event from Stripe that nobody could work through', async () => {
+    const stuck = async () => (await counts()).webhook_stuck ?? 0;
+    const before = await stuck();
+    const event = await db.webhook_events.create({ data: { stripe_event_id: `evt_${P}_stuck`, type: 'charge.refunded', payload: '{}', status: 'received', created_at: new Date(), updated_at: new Date() } });
+    try {
+      expect(await stuck()).toBe(before);
+      await db.webhook_events.update({ where: { id: event.id }, data: { created_at: new Date(Date.now() - 2 * 3_600_000) } });
+      expect(await stuck()).toBe(before + 1);
+    } finally { await db.webhook_events.delete({ where: { id: event.id } }); }
   });
 
   it('every night yesterday is compared with Stripe once, to the cent', async () => {

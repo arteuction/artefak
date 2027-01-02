@@ -80,7 +80,7 @@ export class FinalizeBookPurchaseService {
       await this.writer.execute(
         result, p.paymentIntentId, p.stripeEventId, await this.recipients(tx, purchase.book_id, result),
         undefined, Number(purchase.id),
-        { tx, ledgerKeyPrefix: 'book_settlement', ledgerNote: 'Book sale split' },
+        { status: 'completed', tx, ledgerKeyPrefix: 'book_settlement', ledgerNote: 'Book sale split' },
       );
       return true;
     });

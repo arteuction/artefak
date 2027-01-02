@@ -40,8 +40,8 @@ export class LibraryController {
   async index(
     @Query('featured') featured?: string,
     @Query('is_free') isFree?: string,
-    @Query('language') language?: string,
-    @Query('q') q?: string,
+    @Query('language') language?: unknown,
+    @Query('q') q?: unknown,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
     @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
   ) {

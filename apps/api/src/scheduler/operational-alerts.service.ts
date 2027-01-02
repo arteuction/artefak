@@ -75,7 +75,7 @@ export async function openProblems(prisma: PrismaService): Promise<Problem[]> {
   const old = new Date(now - 10 * MINUTE);
   const abandoned = new Date(now - 5 * MINUTE);
 
-  const [transfers, reversals, stuck, failed, transferLeases, reversalLeases, unknownRefunds, policies, complaints, reports, winners, [{ days }], [{ disputed }]] = await Promise.all([
+  const [transfers, reversals, stuck, failed, transferLeases, reversalLeases, unknownRefunds, events, policies, complaints, reports, winners, [{ days }], [{ disputed }]] = await Promise.all([
     prisma.transfer_outbox.count({ where: { status: 'failed' } }),
     prisma.transfer_reversal_orders.count({ where: { status: 'failed' } }),
     prisma.domain_events.count({ where: { status: { in: ['pending', 'processing'] }, created_at: { lt: old } } }),
@@ -88,6 +88,8 @@ export async function openProblems(prisma: PrismaService): Promise<Problem[]> {
     ] } }),
     prisma.transfer_reversal_orders.count({ where: { status: 'processing', processing_started_at: { lt: new Date(now - 10 * MINUTE) } } }),
     prisma.webhook_events.count({ where: { status: 'failed', updated_at: { gt: new Date(now - 7 * 24 * 60 * MINUTE) } } }), // nobody can close one
+    // A sale that is paid and not booked, or a refund. Stripe stops sending an event after about three days.
+    prisma.webhook_events.count({ where: { status: { in: ['received', 'processing'] }, created_at: { lt: new Date(now - 60 * MINUTE), gt: new Date(now - 30 * 24 * 60 * MINUTE) } } }),
     prisma.governance_policies.findMany({ where: { is_active: true, type: { in: ['terms_of_service', 'privacy_policy'] } }, distinct: ['type'], select: { type: true } }),
     prisma.dispute_escalations.count({ where: { outcome: 'pending', created_at: { lt: new Date(now - 7 * 24 * 60 * MINUTE) } } }),
     prisma.disputes.count({ where: { status: 'open', created_at: { lt: new Date(now - 24 * 60 * MINUTE) } } }),
@@ -113,6 +115,7 @@ export async function openProblems(prisma: PrismaService): Promise<Problem[]> {
     ['outbox_lease_abandoned', transferLeases, 'transfer(s) were started and never finished. Check Stripe before trying again.'],
     ['reversal_lease_abandoned', reversalLeases, 'transfer reversal(s) were started and never finished.'],
     ['refund_without_sale', unknownRefunds, 'event(s) from Stripe about a refund of a payment that has no sale here.'],
+    ['webhook_stuck', events, 'event(s) from Stripe could not be worked through for over an hour. The column "error" of webhook_events says why. "node dist/commands/process-event.js <number>" tries one again.'],
     ['policy_missing', 2 - policies.length, 'of the terms of service and the privacy policy have no active version, so nobody can accept them.'],
     ['escalation_waiting', complaints, 'escalated dispute(s) are waiting for over 7 days.'],
     ['report_waiting', reports, 'reported problem(s) are waiting for over a day, and nobody looks at them yet.'],

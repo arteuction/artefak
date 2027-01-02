@@ -94,6 +94,13 @@ export class EmailService {
     ], { label: 'See your won works', path: '/wins' });
   }
 
+  sendConfirmCardAgain(to: string, lot: { title: string; until: Date | null }): Promise<void> {
+    return this.letter(to, `Please confirm your payment again: ${lot.title}`, [
+      `You have won "${lot.title}". Your bank reserves an amount only for some days, and that time is over. No money was taken.`,
+      `Please confirm the payment again on the page of your won works${lot.until ? `, before ${lot.until.toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}. After that the sale can be ended.`,
+    ], { label: 'Confirm the payment', path: '/wins' });
+  }
+
   sendLotSold(to: string, lot: { title: string; cents: bigint; currency: string }): Promise<void> {
     return this.letter(to, `Sold in the auction: ${lot.title}`, [
       `"${lot.title}" was sold for ${moneyText(lot.cents, lot.currency)}.`, 'Please keep the work ready, but do not send it before we have agreed on the delivery with you.',

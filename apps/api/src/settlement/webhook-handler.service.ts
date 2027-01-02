@@ -67,6 +67,10 @@ export class WebhookHandlerService {
     try {
       await this.route(event);
     } catch (err: any) {
+      if (err instanceof UnknownPayment && await this.wasOnlyReserved(event)) {
+        await this.prisma.webhook_events.update({ where: { id }, data: { status: 'processed', error: null, updated_at: new Date() } });
+        return true;
+      }
       if (err instanceof UnknownPayment && event.created * 1000 < now.getTime() - WebhookHandlerService.UNKNOWN_PAYMENT_MS) {
         this.logger.error(`${event.type} ${event.id}: ${err.message} Nothing was booked. Check this payment in Stripe.`);
         await this.prisma.webhook_events.update({ where: { id }, data: { status: 'failed', error: err.message, updated_at: new Date() } });
@@ -83,6 +87,20 @@ export class WebhookHandlerService {
       data:  { status: 'processed', updated_at: new Date() },
     });
     return true;
+  }
+
+  /**
+   * Stripe reports a card reservation that was released as a refund too. No money was taken, so none was given back.
+   * Every bid that somebody else has outbid ends like this.
+   */
+  private async wasOnlyReserved(event: any): Promise<boolean> {
+    const object = event.data?.object ?? {};
+    if (object.captured !== undefined) return object.captured === false; // a charge; a refund does not say it
+    try {
+      return (await this.stripe.retrievePaymentIntent(object.payment_intent?.id ?? object.payment_intent)).status === 'canceled';
+    } catch {
+      return false; // no answer: the event comes again
+    }
   }
 
   private async route(event: any): Promise<void> {
@@ -153,7 +171,11 @@ export class WebhookHandlerService {
       const purchase = await this.prisma.book_purchases.findFirst({
         where: { id: BigInt(purchaseId), stripe_checkout_session_id: session.id },
       });
-      if (!purchase) return;
+      if (!purchase) {
+        const other = await this.prisma.book_purchases.findFirst({ where: { id: BigInt(purchaseId), OR: [{ stripe_payment_intent_id: null }, { stripe_payment_intent_id: { not: piId } }] }, select: { id: true } });
+        if (other) throw new Error(`Book purchase ${purchaseId} was paid a second time with ${piId}. Give that payment back in Stripe.`);
+        return;
+      }
       // Finalised here as well as on payment_intent.succeeded: Stripe does not guarantee the order,
       // and that event finds no purchase when it arrives before this one.
       if (session.payment_status === 'paid' && amountCents !== null && session.currency) {

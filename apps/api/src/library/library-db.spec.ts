@@ -79,6 +79,24 @@ describeWithDb('Library on MariaDB', () => {
     expect(listed[0]).not.toHaveProperty('access_password');
   });
 
+  it('a parameter that was sent twice, or an empty one, does not disturb the list', async () => {
+    const book = await newBook({ language: 'bg', title: `${P} sea` });
+    const found = async (query: object) => (await library.listBooks({ perPage: 100, ...query })).data.some((b) => b.id === book.id);
+    expect(await found({ q: `${P} SEA`, language: 'bg' })).toBe(true);
+    expect([await found({ language: 'en' }), await found({ q: `${P} lake` })]).toEqual([false, false]);
+    expect([await found({ q: ['a', 'b'], language: ['bg', 'en'] }), await found({ q: '  ', language: '' })]).toEqual([true, true]);
+  });
+
+  it('a reader keeps a book that has no page any more', async () => {
+    const book = await newBook();
+    await library.grantAccess(book.slug, user.reader.id);
+    const mine = async () => (await library.myBooks(user.reader.id, 1, 100)).data.find((e: any) => e.book_id === book.id)?.books;
+    expect(await mine()).toMatchObject({ title: 'Book', has_page: true });
+    expect(await mine()).not.toHaveProperty('deleted_at');
+    await library.unpublishBook(book.slug, user.admin.id);
+    expect(await mine()).toMatchObject({ has_page: false });
+  });
+
   it('publishing records who decided', async () => {
     const book = await newBook({ status: 'draft' });
     await library.publishBook(book.slug, user.admin.id, 'fine');

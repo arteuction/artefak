@@ -1,11 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import type { Prisma } from '@prisma/client';
+import { appendDomainEvent } from '../settlement/append-domain-event';
 import { isDisputed } from '../settlement/payment-disputes';
 import { PrismaService } from '../prisma.service';
 import { keyAfter } from '../stripe/idempotency-key';
 import { StripeService } from '../stripe/stripe.service';
-import { CloseAuctionItemService } from '../auction/close-auction-item.service';
+import { CloseAuctionItemService, PAYMENT_WINDOW_MS } from '../auction/close-auction-item.service';
 import { CONFIRMATION_MINUTES } from '../auction/bid-payment.service';
 import { moneyText } from '../common/money-text';
 import { appUrl } from '../common/public-urls';
@@ -117,11 +118,7 @@ export class SchedulerService {
         // it is: marked as expired, its winner would be asked to pay a second time.
         if (bid.stripe_payment_intent_id && this.stripe.enabled) await this.stripe.cancelPaymentIntent(bid.stripe_payment_intent_id);
 
-        const { count } = await this.prisma.bid.updateMany({
-          where: { id: bid.id, payment_status: 'authorized', stripe_payment_intent_id: bid.stripe_payment_intent_id },
-          data:  { payment_status: 'authorization_expired', updated_at: new Date() },
-        });
-        if (count === 0) continue;
+        if (!(await this.markExpired(bid))) continue;
 
         if (bid.status === 'won') {
           this.alerts.alert(
@@ -138,6 +135,28 @@ export class SchedulerService {
     }
 
     if (processed > 0) this.logger.log(`Expired ${processed} bid authorization(s)`);
+  }
+
+  /** A winner who has not paid yet gets an e-mail, and the same time as after the auction to confirm the card again. */
+  private markExpired(bid: { id: bigint; status: string; auction_item_id: bigint; stripe_payment_intent_id: string | null }): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const now = new Date();
+      if (bid.status === 'won') await tx.$queryRaw`SELECT id FROM auction_items WHERE id = ${bid.auction_item_id} FOR UPDATE`; // first, as everywhere
+      const { count } = await tx.bid.updateMany({
+        where: { id: bid.id, payment_status: 'authorized', stripe_payment_intent_id: bid.stripe_payment_intent_id },
+        data:  { payment_status: 'authorization_expired', updated_at: now },
+      });
+      if (count === 0) return false;
+      const waits = bid.status === 'won' ? await tx.auctionItem.updateMany({
+        where: { id: bid.auction_item_id, winning_bid_id: bid.id, fulfillment_status: 'awaiting_payment' },
+        data:  { payment_deadline: new Date(now.getTime() + PAYMENT_WINDOW_MS), updated_at: now },
+      }) : { count: 0 };
+      if (waits.count > 0) await appendDomainEvent(tx, {
+        aggregateType: 'AuctionItem', aggregateId: bid.auction_item_id, eventType: 'bid.authorization_expired',
+        payload: { bid_id: Number(bid.id) }, idempotencyKey: `bid.authorization_expired:${bid.id}:${bid.stripe_payment_intent_id ?? 'none'}`,
+      });
+      return true;
+    });
   }
 
   /**

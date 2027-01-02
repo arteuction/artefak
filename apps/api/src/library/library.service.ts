@@ -4,7 +4,7 @@ import {
 } from '@nestjs/common';
 import type { Book, Prisma } from '@prisma/client';
 import { euro, optionalText, whole } from '../common/input';
-import { containing, paged } from '../common/paged';
+import { containing, filters, paged, searchText } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
 import { assertNotDisputed } from '../settlement/payment-disputes';
@@ -14,7 +14,9 @@ import { byIdOrSlug } from '../common/slug';
 import { findBook, isLibraryStaff, publicBook } from './book-access';
 
 export interface BooksQuery {
-  featured?: boolean; is_free?: boolean; language?: string; q?: string; page?: number; perPage?: number;
+  featured?: boolean; is_free?: boolean; page?: number; perPage?: number;
+  /** As they came: a parameter that was sent twice is a list, and counts as none. */
+  language?: unknown; q?: unknown;
 }
 type User = { id: number; role: string };
 type Tx = Prisma.TransactionClient;
@@ -22,7 +24,7 @@ type Tx = Prisma.TransactionClient;
 export const WITH_AUTHORS = {
   authors: { orderBy: { sort_order: 'asc' as const }, include: { author: { select: { id: true, name: true } } } },
 };
-const NEWEST = [{ is_featured: 'desc' as const }, { created_at: 'desc' as const }];
+const NEWEST = [{ is_featured: 'desc' as const }, { created_at: 'desc' as const }, { id: 'desc' as const }];
 const REVIEW = {
   id: true, book_id: true, user_id: true, rating: true, headline: true, body: true, is_approved: true, approved_at: true, created_at: true,
   users_book_reviews_user_idTousers: { select: { id: true, name: true } },
@@ -46,12 +48,13 @@ export class LibraryService {
   // ── Catalogue ──────────────────────────────────────────────────────────────
 
   async listBooks(query: BooksQuery = {}) {
-    const { featured, is_free, language, q, page = 1, perPage = 20 } = query;
+    const { featured, is_free, page = 1, perPage = 20 } = query;
+    const q = searchText({ q: query.q });
     const where: Prisma.BookWhereInput = {
       status: 'published', deleted_at: null,
       ...(featured ? { is_featured: true } : {}),
       ...(is_free ? { is_free: true } : {}),
-      ...(language ? { language } : {}),
+      ...filters({ language: query.language }, 'language'),
       ...(q ? { OR: [{ title: containing(q) }, { short_description: containing(q) }] } : {}),
     };
     const { data, meta } = await paged(this.prisma.book, { where, include: WITH_AUTHORS, orderBy: NEWEST }, { page, per_page: perPage });
@@ -104,13 +107,16 @@ export class LibraryService {
   // ── Access ─────────────────────────────────────────────────────────────────
 
   async myBooks(userId: number, page = 1, perPage = 20) {
-    return paged(this.prisma.book_entitlements, {
+    const { data, meta } = await paged<any>(this.prisma.book_entitlements, {
       where: { user_id: BigInt(userId), revoked_at: null },
       include: { books: { select: {
         id: true, title: true, slug: true, description: true, language: true, page_count: true, is_free: true, price_cents: true, currency: true,
+        status: true, deleted_at: true,
       } } },
       orderBy: [{ granted_at: 'desc' }, { id: 'desc' }],
     }, { page, per_page: perPage });
+    // Who has a book keeps it after we stop showing it to others. Then it has no page.
+    return { data: data.map(({ books: { deleted_at, ...book }, ...entitlement }) => ({ ...entitlement, books: { ...book, has_page: book.status === 'published' && deleted_at === null } })), meta };
   }
 
   async bookDownloadUrl(key: string, userId: number) {
@@ -194,7 +200,7 @@ export class LibraryService {
       const session = await this.stripe.retrieveSession(purchase.stripe_checkout_session_id);
       if (session?.status === 'open') return { url: session.url };
       // Paid, but the webhook has not arrived yet: a second session would charge the buyer again.
-      if (session?.status === 'complete') throw new UnprocessableEntityException('This book is already paid. Access will open in a moment.');
+      if (session?.status === 'complete' && !(await this.stripe.paymentFailed(session))) throw new UnprocessableEntityException('This book is already paid. Access will open in a moment.');
     }
 
     const page = `${(process.env.APP_URL ?? 'https://arteuction.com').replace(/\/+$/, '')}/library/${book.slug}`;
@@ -203,6 +209,8 @@ export class LibraryService {
       lineItems: [{ name: book.title, amount_cents: purchase.gross_cents, currency: purchase.currency }],
       successUrl: `${page}?payment=success`, cancelUrl: `${page}?payment=cancelled`,
       clientReferenceId: `book_purchase_${purchase.id}`, metadata, paymentIntentMetadata: metadata,
+      // Two clicks at the same moment must not open two pages: both could be paid.
+      idempotencyKey: `book_purchase_${purchase.id}_after_${purchase.stripe_checkout_session_id ?? 'none'}`,
     });
     await this.prisma.book_purchases.update({ where: { id: purchase.id }, data: { stripe_checkout_session_id: sessionId, updated_at: new Date() } });
     return { url };

@@ -41,7 +41,7 @@ const mockPrisma = {
   $executeRaw:  fn(),
   $transaction: fn(),
   bid:          { findMany: fn(), updateMany: fn() },
-  auctionItem:  { update: fn() },
+  auctionItem:  { update: fn(), updateMany: fn() },
   transfer_outbox: { findMany: fn(), findUniqueOrThrow: fn(), update: fn() },
   transfer_reversal_orders: { findMany: fn() },
   settlement_lines: { findUnique: fn(), findUniqueOrThrow: fn() },
@@ -133,6 +133,7 @@ describe('Phase 0.5 — SchedulerService', () => {
       { id: BigInt(21), status: 'won', auction_item_id: BigInt(2), amount_cents: BigInt(9900), user_id: BigInt(3) },
     ]);
     mockPrisma.bid.updateMany.mockResolvedValueOnce({ count: 1 });
+    mockPrisma.auctionItem.updateMany.mockResolvedValueOnce({ count: 0 });
 
     await svc.expireBidAuthorizations();
 

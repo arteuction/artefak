@@ -280,6 +280,14 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     expect((await access()).revoked_at).not.toBeNull();
   });
 
+  it('two payment pages of one book purchase: the second payment is not lost without a word', async () => {
+    const { session, pi } = await purchase([[artist, 10_000]], 1200);
+    await deliver('checkout.session.completed', session);
+    expect((await settled(pi)).status).toBe('completed');
+    await expect(deliver('checkout.session.completed', { ...session, id: `${session.id}_b`, payment_intent: `${pi}_b` })).rejects.toThrow('paid a second time');
+    await deliver('checkout.session.completed', session); // the same payment once more
+  });
+
   it('a book whose payment is disputed at the bank cannot be downloaded, unless we gave it as well', async () => {
     const { row, pi, session } = await purchase([[artist, 10_000]], 1200);
     await deliver('checkout.session.completed', session);
@@ -623,7 +631,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
 
     expect(capture).toHaveBeenCalledTimes(2);
     const s = await settled(items[0].pi);
-    expect(s.auction_id).toBe(auction.id);
+    expect(s).toMatchObject({ auction_id: auction.id, status: 'completed' });
     expect(lines(s)).toEqual([['artist', 4500, artist], ['fund', 4500, null], ['ops', 1001, null]]);
     await settled(items[1].pi);
     expect(await db.auctionItem.findUnique({ where: { id: items[0].id } }))

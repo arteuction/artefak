@@ -22,7 +22,7 @@ const sellNow  = { execute: fn() };
 const auctions = { execute: fn() };
 const books    = { execute: fn() };
 const payouts  = { record: fn() };
-const stripe   = { listRefunds: fn() };
+const stripe   = { listRefunds: fn(), retrievePaymentIntent: fn() };
 
 const svc = new WebhookHandlerService(
   prisma as any, refunds as any, sellNow as any, auctions as any, books as any, payouts as any, stripe as any,
@@ -177,6 +177,23 @@ describe('WebhookHandlerService', () => {
     expect(refunds.process).not.toHaveBeenCalled();
     expect(stripe.listRefunds).not.toHaveBeenCalled();
     expect(lastStatus()).toBe('processed');
+  });
+
+  it('WH13c: a card reservation that was released is no refund', async () => {
+    refunds.process.mockRejectedValue(new UnknownPayment('pi_1'));
+    const refund = { id: 're_1', amount: 100, currency: 'eur', status: 'succeeded' };
+    expect(await deliver('charge.refunded', { id: 'ch_1', payment_intent: 'pi_1', captured: false, refunds: { data: [refund] } })).toBe(true);
+    expect(lastStatus()).toBe('processed');
+    stripe.retrievePaymentIntent.mockResolvedValueOnce({ status: 'canceled' });
+    expect(await deliver('refund.created', { ...refund, payment_intent: 'pi_1' })).toBe(true);
+    expect(stripe.retrievePaymentIntent).toHaveBeenCalledWith('pi_1');
+
+    await expect(deliver('charge.refunded', { id: 'ch_1', payment_intent: 'pi_1', captured: true, refunds: { data: [refund] } })).rejects.toThrow('pi_1');
+    stripe.retrievePaymentIntent.mockResolvedValueOnce({ status: 'succeeded' });
+    await expect(deliver('refund.created', { ...refund, payment_intent: 'pi_1' })).rejects.toThrow('pi_1');
+    stripe.retrievePaymentIntent.mockRejectedValueOnce(new Error('no answer'));
+    await expect(deliver('refund.created', { ...refund, payment_intent: 'pi_1' })).rejects.toThrow('pi_1');
+    expect(lastStatus()).toBe('received');
   });
 
   it('WH14: a payout is recorded only for a connected account', async () => {

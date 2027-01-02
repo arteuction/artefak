@@ -25,6 +25,7 @@ export class EventMailsService {
     switch (event.event_type) {
       case 'bid.placed':                     return this.outbid(event, BigInt(payload.bid_id as number));
       case 'auction_item.sold':              return this.lotSold(event);
+      case 'bid.authorization_expired':      return this.cardExpired(event);
       case 'reserve.not_met':                return this.reserveNotMet(event);
       case 'artwork.shipped':                return this.shipped(event);
       case 'offer.submitted':
@@ -80,10 +81,18 @@ export class EventMailsService {
     }));
   }
 
+  /** To the winner, unless the sale is paid, ended or renewed meanwhile. */
+  private async cardExpired(event: StoredEvent): Promise<void> {
+    const item = await this.item(event.aggregate_id);
+    const bid = item?.bids_auction_items_winning_bid_idTobids;
+    if (item?.fulfillment_status !== 'awaiting_payment' || bid?.payment_status !== 'authorization_expired') return;
+    await this.once(event, bid.user, (to) => this.email.sendConfirmCardAgain(to, { title: item.art_lots.artworks.title, until: item.payment_deadline }));
+  }
+
   private item(id: bigint) {
     return this.prisma.auctionItem.findUnique({ where: { id }, select: {
-      status: true, auction: { select: { currency: true } }, art_lots: { select: { users: PERSON, artworks: { select: { title: true } } } },
-      bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, user: PERSON } },
+      status: true, fulfillment_status: true, payment_deadline: true, auction: { select: { currency: true } }, art_lots: { select: { users: PERSON, artworks: { select: { title: true } } } },
+      bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, payment_status: true, user: PERSON } },
       reserves: { select: { status: true, highest_bid_cents: true } }, auction_fulfillments: { select: { carrier: true, tracking_number: true } },
     } });
   }
