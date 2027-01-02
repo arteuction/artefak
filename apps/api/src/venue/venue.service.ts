@@ -1,12 +1,20 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
+import { flag, oneOf, optionalEmail, optionalText, optionalUrl, text, whole } from '../common/input';
+import { filterOf, paged } from '../common/paged';
 import { pageUrl } from '../common/public-urls';
+import { byIdOrSlug, freshSlug } from '../common/slug';
 import { PrismaService } from '../prisma.service';
 
+type Json = Record<string, unknown>;
+
+const TYPES = ['state', 'private', 'commercial', 'metro'] as const;
 const VENUE_FIELDS = {
   id: true, name: true, slug: true, type: true, address: true, latitude: true, longitude: true, website: true, description: true,
   is_active: true, created_at: true, geo_localities: { select: { name: true } },
 } satisfies Prisma.venuesSelect;
+
+const PAGE_FIELDS = { ...VENUE_FIELDS, phone: true, email: true, opening_hours: true } satisfies Prisma.venuesSelect;
 
 /** Coordinates are not money, so ordinary numbers are fine for them. */
 const degrees = (value: Prisma.Decimal | null) => (value === null ? null : Number(value));
@@ -17,38 +25,27 @@ function venueView({ latitude, longitude, website, is_active, geo_localities, ..
   };
 }
 
+/** The page of one venue. The database stores the opening hours as JSON text, such as {"Mon": "10:00-18:00"}. */
+function venuePage({ opening_hours, ...venue }: Prisma.venuesGetPayload<{ select: typeof PAGE_FIELDS }>) {
+  let hours: unknown = null;
+  try { hours = JSON.parse(opening_hours ?? 'null'); } catch { /* a text that nobody can read is no opening hours */ }
+  return { ...venueView(venue), opening_hours: hours && typeof hours === 'object' ? hours : null };
+}
+
 @Injectable()
 export class VenueService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listVenues(page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.venues.findMany({
-        select: VENUE_FIELDS,
-        orderBy: [{ name: 'asc' }],
-        skip,
-        take: perPage,
-      }),
-      this.prisma.venues.count(),
-    ]);
-    return {
-      data: data.map(venueView),
-      meta: {
-        current_page: page,
-        last_page: Math.max(1, Math.ceil(Number(total) / perPage)),
-        per_page: perPage,
-        total: Number(total),
-      },
-    };
+  async listVenues(query: Json = {}) {
+    const { data, meta } = await paged<Prisma.venuesGetPayload<{ select: typeof VENUE_FIELDS }>>(this.prisma.venues, {
+      where: filterOf(query, 'type', TYPES), select: VENUE_FIELDS, orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    }, query);
+    return { data: data.map(venueView), meta };
   }
 
-  async getVenue(idOrSlug: string) {
-    const venue = /^\d+$/.test(idOrSlug)
-      ? await this.prisma.venues.findFirst({ where: { id: BigInt(idOrSlug) } })
-      : await this.prisma.venues.findFirst({ where: { slug: idOrSlug } });
-
-    if (!venue) throw new NotFoundException(`Venue "${idOrSlug}" not found`);
+  async getVenue(key: string) {
+    const venue = await this.prisma.venues.findFirst({ where: byIdOrSlug(key) });
+    if (!venue) throw new NotFoundException(`Venue "${key}" not found`);
     return venue;
   }
 
@@ -59,7 +56,7 @@ export class VenueService {
     const today = new Date(now); // an exhibition is open on its last day, and most end dates have no time
     today.setUTCHours(0, 0, 0, 0);
     const [venue, labels] = await Promise.all([
-      this.prisma.venues.findUniqueOrThrow({ where: { id }, select: { ...VENUE_FIELDS, phone: true, email: true } }),
+      this.prisma.venues.findUniqueOrThrow({ where: { id }, select: PAGE_FIELDS }),
       this.prisma.artmetro_artifacts.findMany({
         where: { is_active: true, deleted_at: null, exhibitions: { venue_id: id, is_active: true, starts_at: { lte: now }, ends_at: { gte: today } } },
         orderBy: [{ exhibition_id: 'asc' }, { sort_order: 'asc' }, { id: 'asc' }], take: 200,
@@ -74,7 +71,7 @@ export class VenueService {
       select: { id: true, title: true, slug: true, medium: true, status: true, primary_image_status: true, users: { select: { id: true, name: true } } },
     });
     return {
-      ...venueView(venue),
+      ...venuePage(venue),
       artworks: labels.flatMap((label) => {
         const artwork = artworks.find((candidate) => candidate.id === artworkOf(label));
         if (!artwork) return [];
@@ -87,18 +84,54 @@ export class VenueService {
     };
   }
 
-  async createVenue(dto: Record<string, unknown>) {
-    return this.prisma.venues.create({ data: dto as Parameters<typeof this.prisma.venues.create>[0]['data'] });
+  async createVenue(dto: Json) {
+    const name = text(dto?.name, 'name', 200);
+    const type = dto.type == null || dto.type === '' ? 'private' : oneOf(dto.type, 'type', TYPES);
+    const geo_locality_id = BigInt(whole(dto.geo_locality_id, 'geo_locality_id', 1));
+    const fields = venueFields(dto);
+    if (!await this.prisma.geo_localities.findUnique({ where: { id: geo_locality_id }, select: { id: true } }))
+      throw new UnprocessableEntityException('geo_locality_id: this place does not exist.');
+    const now = new Date();
+    return venuePage(await this.prisma.venues.create({
+      data: { ...fields, name, type, geo_locality_id, slug: freshSlug(name, 'venue'), created_at: now, updated_at: now }, select: PAGE_FIELDS,
+    }));
   }
 
-  async updateVenue(idOrSlug: string, dto: Record<string, unknown>) {
-    const venue = await this.getVenue(idOrSlug);
-    return this.prisma.venues.update({ where: { id: venue.id }, data: dto as Parameters<typeof this.prisma.venues.update>[0]['data'] });
+  async updateVenue(key: string, dto: Json) {
+    const data = { ...venueFields(dto), ...(dto?.name !== undefined && { name: text(dto.name, 'name', 200) }) };
+    const { id } = await this.getVenue(key);
+    return venuePage(await this.prisma.venues.update({ where: { id }, data: { ...data, updated_at: new Date() }, select: PAGE_FIELDS }));
   }
 
+  /** The open venues that have a place on the map. */
   async getVenueMap() {
-    return this.prisma.venues.findMany({
-      select: { id: true, name: true, latitude: true, longitude: true, slug: true },
+    const venues = await this.prisma.venues.findMany({
+      where: { is_active: true, latitude: { not: null }, longitude: { not: null } }, orderBy: [{ name: 'asc' }, { id: 'asc' }],
+      select: { id: true, name: true, slug: true, address: true, latitude: true, longitude: true },
     });
+    return venues.map(({ latitude, longitude, ...venue }) => ({ ...venue, lat: degrees(latitude), lng: degrees(longitude) }));
   }
+}
+
+/** Only these fields, one by one: Prisma would also write to the galleries and auctions of a venue if it were given the whole request. */
+function venueFields(dto: Json = {}) {
+  const data: Partial<Pick<Prisma.venuesUncheckedCreateInput, 'address' | 'phone' | 'email' | 'website' | 'description' | 'is_active' | 'latitude' | 'longitude'>> = {};
+  const set = <K extends keyof typeof data>(field: K, read: (value: unknown, name: string) => (typeof data)[K]) => {
+    if (dto?.[field] !== undefined) data[field] = read(dto[field], field);
+  };
+  set('address', (v, f) => optionalText(v, f, 255));
+  set('phone', (v, f) => optionalText(v, f, 30));
+  set('email', (v, f) => optionalEmail(v, f, 120));
+  set('website', (v, f) => optionalUrl(v, f, 255));
+  set('description', (v, f) => optionalText(v, f, 5000));
+  set('is_active', flag);
+  set('latitude', (v, f) => optionalDegrees(v, f, 90));
+  set('longitude', (v, f) => optionalDegrees(v, f, 180));
+  return data;
+}
+
+function optionalDegrees(value: unknown, field: string, most: number): number | null {
+  if (value === null || value === '') return null;
+  if (typeof value !== 'number' || !(Math.abs(value) <= most)) throw new UnprocessableEntityException(`${field} must be a number from -${most} to ${most}.`);
+  return value;
 }

@@ -2,7 +2,8 @@ import { Injectable, NotFoundException, UnprocessableEntityException } from '@ne
 import type { Prisma } from '@prisma/client';
 import { optionalText, optionalUrl, text } from '../common/input';
 import { paged } from '../common/paged';
-import { slugify } from '../library/book-content.service';
+import { slugify } from '../common/slug';
+import { collectionsPage } from '../collection/collection.service';
 import { ARTWORK_FIELDS, artworkView, imageCopies } from '../artwork/artwork-view';
 import { refundedLots } from '../art-lot/lot-rules';
 import { PrismaService } from '../prisma.service';
@@ -91,33 +92,9 @@ export class ProfileService {
     return { deleted: true };
   }
 
-  async getUserCollections(userId: number, page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const where = { owner_id: BigInt(userId), visibility: 'public' };
-
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.collections.findMany({
-        where,
-        select: {
-          id: true, title: true, slug: true, description: true,
-          cover_image_url: true, visibility: true, created_at: true,
-        },
-        orderBy: [{ created_at: 'desc' }],
-        skip,
-        take: perPage,
-      }),
-      this.prisma.collections.count({ where }),
-    ]);
-
-    return {
-      data,
-      meta: {
-        current_page: page,
-        last_page: Math.max(1, Math.ceil(total / perPage)),
-        per_page: perPage,
-        total,
-      },
-    };
+  /** All collections of the person, also the private ones. */
+  getUserCollections(userId: number, page = 1, perPage = 20) {
+    return collectionsPage(this.prisma, { owner_id: BigInt(userId) }, { id: userId }, { page, perPage });
   }
 
   async getUserConsignments(userId: number, page = 1, perPage = 20) {

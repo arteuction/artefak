@@ -1,8 +1,8 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { flag, optionalText, optionalWhole, text } from '../common/input';
 import { paged } from '../common/paged';
-import { byIdOrSlug, publicBook } from '../library/book-access';
-import { slugify } from '../library/book-content.service';
+import { publicBook } from '../library/book-access';
+import { byIdOrSlug, slugify } from '../common/slug';
 import { WITH_AUTHORS } from '../library/library.service';
 import { PrismaService } from '../prisma.service';
 

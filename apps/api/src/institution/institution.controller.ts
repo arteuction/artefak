@@ -1,8 +1,8 @@
-import { Controller, Get, Post, Patch, Param, Body, Query, DefaultValuePipe, ParseIntPipe, UseGuards, HttpCode } from '@nestjs/common';
-import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
+import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
+import { RolesGuard } from '../auth/roles.guard';
 import { InstitutionService } from './institution.service';
 
 @ApiTags('institutions')
@@ -11,16 +11,13 @@ export class InstitutionController {
   constructor(private readonly institutionService: InstitutionService) {}
 
   @Get()
-  @ApiOperation({ summary: 'List institutions' })
-  list(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.institutionService.listInstitutions(page, perPage);
+  @ApiOperation({ summary: 'List active institutions; filters: type, country_code' })
+  list(@Query() query: Record<string, unknown>) {
+    return this.institutionService.listInstitutions(query);
   }
 
   @Get(':institution')
-  @ApiOperation({ summary: 'Get one institution' })
+  @ApiOperation({ summary: 'One institution and its artworks' })
   show(@Param('institution') id: string) {
     return this.institutionService.getInstitution(id);
   }
@@ -30,8 +27,8 @@ export class InstitutionController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Create institution' })
-  store(@Body() body: { name: string; slug: string; type?: string; country_code?: string; website_url?: string; contact_email?: string }) {
+  @ApiOperation({ summary: 'Create an institution: name, type, country_code, website_url, api_endpoint, europeana_provider_id, contact_email' })
+  store(@Body() body: Record<string, unknown>) {
     return this.institutionService.createInstitution(body);
   }
 
@@ -39,8 +36,8 @@ export class InstitutionController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Update institution' })
-  update(@Param('institution') id: string, @Body() body: { name?: string; country_code?: string; website_url?: string; contact_email?: string; is_active?: boolean }) {
+  @ApiOperation({ summary: 'Change an institution: the fields of a new one, and is_active' })
+  update(@Param('institution') id: string, @Body() body: Record<string, unknown>) {
     return this.institutionService.updateInstitution(id, body);
   }
 
@@ -49,8 +46,8 @@ export class InstitutionController {
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Attach artwork to institution' })
-  attachArtwork(@Param('institution') id: string, @Body() body: { artwork_id: number }) {
-    return this.institutionService.attachArtwork(id, body.artwork_id);
+  @ApiOperation({ summary: 'Link an artwork: artwork_id, relationship, start_date, end_date, notes' })
+  attachArtwork(@Param('institution') id: string, @Body() body: Record<string, unknown>) {
+    return this.institutionService.attachArtwork(id, body);
   }
 }

@@ -194,7 +194,7 @@ describeWithDb('What the website reads, on MariaDB', () => {
   it('a venue has its town, its place on the map and only the works that are on view', async () => {
     const venues = new VenueService(db);
     const shown = { name: 'Hall', city: 'Vidin', lat: 43.99616, lng: 22.86793, website_url: 'https://hall.example', status: 'active' };
-    expect((await venues.listVenues(1, 100)).data.find((v) => v.id === id.venue)).toMatchObject(shown);
+    expect((await venues.listVenues({ per_page: 100 })).data.find((v) => v.id === id.venue)).toMatchObject(shown);
     const page = await venues.showVenue(`${P}-hall`);
     expect(page).toMatchObject(shown);
     expect(page.artworks).toEqual([{

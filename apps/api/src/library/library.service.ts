@@ -9,7 +9,8 @@ import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
 import { SplitProfile } from '../settlement/split-profile';
 import { StripeService } from '../stripe/stripe.service';
-import { byIdOrSlug, findBook, isLibraryStaff, publicBook } from './book-access';
+import { byIdOrSlug } from '../common/slug';
+import { findBook, isLibraryStaff, publicBook } from './book-access';
 
 export interface BooksQuery {
   featured?: boolean; is_free?: boolean; language?: string; q?: string; page?: number; perPage?: number;

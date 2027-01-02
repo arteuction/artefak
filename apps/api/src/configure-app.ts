@@ -1,4 +1,5 @@
 import fastifyCookie from '@fastify/cookie';
+import { NotFoundException } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { normalizePaging } from './common/list-query';
 
@@ -20,6 +21,11 @@ export const laravelUrl = (url: string): string => url.replace(/^\/api\/(artifac
 export async function configureApp(app: NestFastifyApplication): Promise<void> {
   serializeBigIntAsNumber();
   await app.register(fastifyCookie as any); // the auth controller sets HTTP-only cookies
-  app.getHttpAdapter().getInstance().addHook('preValidation', async (request: any) => { normalizePaging(request.query ?? {}); });
+  app.getHttpAdapter().getInstance().addHook('preValidation', async (request: any) => {
+    normalizePaging(request.query ?? {});
+    request.body ??= {}; // without a body, the checks of the route name the field that is missing
+    // No row has a number of 19 digits, and MariaDB could not even compare it.
+    if (Object.values(request.params ?? {}).some((value) => /^\d{19,}$/.test(String(value)))) throw new NotFoundException();
+  });
   app.setGlobalPrefix('api/v1');
 }

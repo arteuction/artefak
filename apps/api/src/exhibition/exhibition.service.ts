@@ -1,86 +1,75 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.types';
+import { flag, moment, optionalText, text, whole } from '../common/input';
+import { idOf, paged } from '../common/paged';
+import { byIdOrSlug, freshSlug } from '../common/slug';
 import { PrismaService } from '../prisma.service';
+
+type Json = Record<string, unknown>;
+
+const FIELDS = {
+  id: true, title: true, slug: true, description: true, venue_id: true, starts_at: true, ends_at: true, is_active: true, created_at: true, updated_at: true,
+} satisfies Prisma.exhibitionsSelect;
 
 @Injectable()
 export class ExhibitionService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listExhibitions(page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.exhibitions.findMany({
-        select: {
-          id: true, title: true, slug: true, description: true,
-          starts_at: true, ends_at: true, is_active: true, created_at: true,
-        },
-        orderBy: [{ starts_at: 'desc' }],
-        skip,
-        take: perPage,
-      }),
-      this.prisma.exhibitions.count(),
-    ]);
-    return {
-      data,
-      meta: {
-        current_page: page,
-        last_page: Math.max(1, Math.ceil(Number(total) / perPage)),
-        per_page: perPage,
-        total: Number(total),
-      },
-    };
+  async listExhibitions(query: Json = {}) {
+    const { data, meta } = await paged(this.prisma.exhibitions, {
+      where: idOf(query, 'venue_id'), orderBy: [{ starts_at: 'desc' }, { id: 'desc' }],
+      select: { ...FIELDS, venues: { select: { id: true, name: true, slug: true } } },
+    }, query);
+    return { data: data.map(({ venues: venue, ...exhibition }) => ({ ...exhibition, venue })), meta };
   }
 
-  async getExhibition(idOrSlug: string) {
-    const exhibition = /^\d+$/.test(idOrSlug)
-      ? await this.prisma.exhibitions.findFirst({ where: { id: BigInt(idOrSlug) } })
-      : await this.prisma.exhibitions.findFirst({ where: { slug: idOrSlug } });
-
-    if (!exhibition) throw new NotFoundException(`Exhibition "${idOrSlug}" not found`);
+  async getExhibition(key: string) {
+    const exhibition = await this.prisma.exhibitions.findFirst({ where: byIdOrSlug(key) });
+    if (!exhibition) throw new NotFoundException(`Exhibition "${key}" not found`);
     return exhibition;
   }
 
-  async createExhibition(user: AuthenticatedUser, dto: { title: string; slug: string; venue_id: number; starts_at: string; ends_at: string; description?: string }) {
-    await this.assertVenueManager(user, BigInt(dto.venue_id));
-    return this.prisma.exhibitions.create({
-      data: {
-        title: dto.title,
-        slug: dto.slug,
-        venue_id: BigInt(dto.venue_id),
-        starts_at: new Date(dto.starts_at),
-        ends_at: new Date(dto.ends_at),
-        description: dto.description,
-      },
-      select: { id: true, title: true, slug: true, is_active: true, starts_at: true, ends_at: true, created_at: true },
-    });
+  /** Nobody sees the works of a new exhibition at its venue until somebody activates it. */
+  async createExhibition(user: AuthenticatedUser, dto: Json) {
+    const venue_id = BigInt(whole(dto?.venue_id, 'venue_id', 1));
+    await this.assertVenueManager(user, venue_id);
+    const title = text(dto.title, 'title', 200);
+    const data = {
+      title, venue_id, description: optionalText(dto.description, 'description', 5000),
+      starts_at: moment(dto.starts_at, 'starts_at'), ends_at: moment(dto.ends_at, 'ends_at'), is_active: dto.is_active == null ? false : flag(dto.is_active, 'is_active'),
+    };
+    inOrder(data.starts_at, data.ends_at);
+    if (!await this.prisma.venues.findUnique({ where: { id: venue_id }, select: { id: true } })) throw new UnprocessableEntityException('venue_id: this venue does not exist.');
+    const now = new Date();
+    return this.prisma.exhibitions.create({ data: { ...data, slug: freshSlug(title, 'exhibition'), created_at: now, updated_at: now }, select: FIELDS });
   }
 
-  async updateExhibition(idOrSlug: string, user: AuthenticatedUser, dto: { title?: string; description?: string; is_active?: boolean; starts_at?: string; ends_at?: string }) {
-    const exhibition = await this.getExhibition(idOrSlug);
+  async updateExhibition(key: string, user: AuthenticatedUser, dto: Json) {
+    const exhibition = await this.getExhibition(key);
     await this.assertVenueManager(user, exhibition.venue_id);
-    const data: Record<string, unknown> = {};
-    if (dto.title) data['title'] = dto.title;
-    if (dto.description !== undefined) data['description'] = dto.description;
-    if (dto.is_active !== undefined) data['is_active'] = dto.is_active;
-    if (dto.starts_at) data['starts_at'] = new Date(dto.starts_at);
-    if (dto.ends_at) data['ends_at'] = new Date(dto.ends_at);
-    return this.prisma.exhibitions.update({
-      where: { id: exhibition.id },
-      data,
-      select: { id: true, title: true, slug: true, is_active: true, updated_at: true },
-    });
+    const data: Prisma.exhibitionsUncheckedUpdateInput & { starts_at?: Date; ends_at?: Date } = {
+      ...(dto?.title !== undefined && { title: text(dto.title, 'title', 200) }),
+      ...(dto?.description !== undefined && { description: optionalText(dto.description, 'description', 5000) }),
+      ...(dto?.is_active !== undefined && { is_active: flag(dto.is_active, 'is_active') }),
+      ...(dto?.starts_at !== undefined && { starts_at: moment(dto.starts_at, 'starts_at') }),
+      ...(dto?.ends_at !== undefined && { ends_at: moment(dto.ends_at, 'ends_at') }),
+    };
+    if (data.starts_at || data.ends_at) inOrder(data.starts_at ?? exhibition.starts_at, data.ends_at ?? exhibition.ends_at);
+    return this.prisma.exhibitions.update({ where: { id: exhibition.id }, data: { ...data, updated_at: new Date() }, select: FIELDS });
   }
 
-  async tagSdgs(idOrSlug: string, user: AuthenticatedUser, sdgNumbers: number[]) {
-    const exhibition = await this.getExhibition(idOrSlug);
-    await this.assertVenueManager(user, exhibition.venue_id);
-    await this.prisma.artmetro_exhibition_sdg.deleteMany({ where: { exhibition_id: exhibition.id } });
-    if (sdgNumbers.length > 0) {
-      await this.prisma.artmetro_exhibition_sdg.createMany({
-        data: sdgNumbers.map(n => ({ exhibition_id: exhibition.id, sdg_number: n })),
-      });
-    }
-    return { exhibition_id: exhibition.id, sdg_numbers: sdgNumbers };
+  /** Replaces all goals of the exhibition. An empty list removes them. */
+  async tagSdgs(key: string, user: AuthenticatedUser, dto: Json) {
+    const { id: exhibition_id, venue_id } = await this.getExhibition(key);
+    await this.assertVenueManager(user, venue_id);
+    if (!Array.isArray(dto?.sdg_numbers)) throw new UnprocessableEntityException('sdg_numbers must be a list of numbers from 1 to 17.');
+    const numbers = [...new Set(dto.sdg_numbers.map((number) => whole(number, 'sdg_numbers', 1, 17)))];
+    await this.prisma.$transaction([
+      this.prisma.artmetro_exhibition_sdg.deleteMany({ where: { exhibition_id } }),
+      this.prisma.artmetro_exhibition_sdg.createMany({ data: numbers.map((sdg_number) => ({ exhibition_id, sdg_number })) }),
+    ]);
+    return { exhibition_id, sdg_numbers: numbers };
   }
 
   /** Admins, operators, or active staff of a gallery at the exhibition's venue. */
@@ -92,4 +81,8 @@ export class ExhibitionService {
     });
     if (!member) throw new ForbiddenException('Gallery staff or admin required.');
   }
+}
+
+function inOrder(start: Date, end: Date): void {
+  if (end <= start) throw new UnprocessableEntityException('ends_at must be after starts_at.');
 }

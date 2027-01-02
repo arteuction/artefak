@@ -1,13 +1,12 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { Auction, Prisma } from '@prisma/client';
-import { randomBytes } from 'node:crypto';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 import { declineUndecided, releaseOutbid, UNDECIDED } from '../auction/undecided-bids';
 import { FOR_SALE } from '../art-lot/mark-lot-sold';
 import { logged, loggedCreate } from '../common/activity-log';
 import { moment, oneOf, optionalText, optionalWhole, text, whole } from '../common/input';
 import { containing, paged, searchText } from '../common/paged';
-import { slugify } from '../library/book-content.service';
+import { freshSlug } from '../common/slug';
 import { PrismaService } from '../prisma.service';
 import { StripeService } from '../stripe/stripe.service';
 
@@ -83,7 +82,7 @@ export class AuctionAdminService {
     if (fields.ends_at <= fields.starts_at) refuse('ends_at must be after starts_at.');
     const now = new Date();
     return { data: await loggedCreate(this.prisma, 'auction', (tx) => tx.auction.create({
-      data: { ...fields, slug: `${slugify(title).slice(0, 200) || 'auction'}-${randomBytes(4).toString('hex')}`, status: 'draft', created_at: now, updated_at: now },
+      data: { ...fields, slug: freshSlug(title, 'auction'), status: 'draft', created_at: now, updated_at: now },
     })) };
   }
 

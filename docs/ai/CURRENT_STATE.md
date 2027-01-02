@@ -18,7 +18,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Field | Value |
 |---|---|
 | `origin/main` | `00d9505e`, the merge of PR #31. Nothing below is merged |
-| Open pull requests, in this order | #32, #33, #35 to #40, #42 to #49, #51 to #68, and the one with this file. Each is stacked on the one before |
+| Open pull requests, in this order | #32, #33, #35 to #40, #42 to #49, #51 to #69, and the one with this file. Each is stacked on the one before |
 | Open pull requests to `main` directly | #34, #41 and #50. Their security check fails until #32 is merged |
 | Workflows | `ci.yml`, `deploy.yml`, `security.yml`, `staging.yml` |
 

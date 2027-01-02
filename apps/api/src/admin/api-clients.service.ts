@@ -1,12 +1,12 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { createHash, randomBytes } from 'crypto';
-import { oneOf, optionalText, optionalWhole, text } from '../common/input';
+import { optionalWhole, text } from '../common/input';
 import { paged, type PageQuery } from '../common/paged';
+import { newInstitution } from '../institution/institution.service';
 import { PrismaService } from '../prisma.service';
 import { recordAudit } from './audit';
 
-const TYPES = ['museum', 'gallery', 'university', 'foundation', 'other'] as const;
 const PARTNER_SCOPES = ['artworks:read', 'lots:read', 'provenance:read'];
 // Everything but key_hash
 const CLIENT = {
@@ -57,25 +57,13 @@ export class ApiClientsService {
 
   /** Creates the institution and its key together, or neither. */
   async onboardPartner(actorId: number, dto: Record<string, any>) {
-    const name = text(dto?.name, 'name', 255);
-    const slug = name.normalize('NFKD').toLowerCase().replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '');
-    if (!slug) throw new UnprocessableEntityException('name must have a letter or a digit.');
-    const country = optionalText(dto.country_code, 'country_code', 2)?.toUpperCase() ?? null;
-    if (country && !/^[A-Z]{2}$/.test(country)) throw new UnprocessableEntityException('country_code must have two letters.');
-    const website = optionalText(dto.website_url, 'website_url', 512);
-    if (website && !/^https?:\/\/\S+$/i.test(website)) throw new UnprocessableEntityException('website_url must be a web address.');
-    const email = optionalText(dto.contact_email, 'contact_email', 255);
-    if (email && !/^\S+@\S+$/.test(email)) throw new UnprocessableEntityException('contact_email must be an email address.');
-    const type = oneOf(dto.type, 'type', TYPES);
-    const fields = clientFields({ rate_limit_per_minute: 60, ...dto }, PARTNER_SCOPES);
+    const partner = { ...newInstitution(dto), is_active: true };
+    const fields = clientFields({ ...dto, rate_limit_per_minute: dto.rate_limit_per_minute ?? 60 }, PARTNER_SCOPES);
 
     try {
       return await this.prisma.$transaction(async (tx) => {
-        const now = new Date();
-        const institution = await tx.institutions.create({
-          data: { name, slug, type, country_code: country, website_url: website, contact_email: email, is_active: true, created_at: now, updated_at: now },
-        });
-        const { client, key } = await this.issue(tx, actorId, { name: `${name} API`.slice(0, 255), ...fields, institution_id: institution.id });
+        const institution = await tx.institutions.create({ data: partner });
+        const { client, key } = await this.issue(tx, actorId, { name: `${partner.name} API`.slice(0, 255), ...fields, institution_id: institution.id });
         return { institution, api_client: client, api_key: key };
       });
     } catch (err: any) {

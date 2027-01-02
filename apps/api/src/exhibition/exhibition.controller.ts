@@ -1,7 +1,4 @@
-import {
-  Controller, Get, Post, Patch, Put, Param, Query, Body,
-  DefaultValuePipe, ParseIntPipe, UseGuards, HttpCode,
-} from '@nestjs/common';
+import { Controller, Get, Post, Patch, Put, Param, Query, Body, UseGuards, HttpCode } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags, ApiOperation } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -14,12 +11,9 @@ export class ExhibitionController {
   constructor(private readonly exhibitionService: ExhibitionService) {}
 
   @Get()
-  @ApiOperation({ summary: 'List exhibitions' })
-  list(
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.exhibitionService.listExhibitions(page, perPage);
+  @ApiOperation({ summary: 'List exhibitions; filter: venue_id' })
+  list(@Query() query: Record<string, unknown>) {
+    return this.exhibitionService.listExhibitions(query);
   }
 
   @Get(':exhibition')
@@ -32,8 +26,8 @@ export class ExhibitionController {
   @HttpCode(201)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Create exhibition' })
-  create(@CurrentUser() user: AuthenticatedUser, @Body() dto: { title: string; slug: string; venue_id: number; starts_at: string; ends_at: string; description?: string }) {
+  @ApiOperation({ summary: 'Create an exhibition: title, venue_id, starts_at, ends_at, description, is_active (false unless sent)' })
+  create(@CurrentUser() user: AuthenticatedUser, @Body() dto: Record<string, unknown>) {
     return this.exhibitionService.createExhibition(user, dto);
   }
 
@@ -41,7 +35,7 @@ export class ExhibitionController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update exhibition' })
-  update(@Param('exhibition') exhibition: string, @CurrentUser() user: AuthenticatedUser, @Body() dto: { title?: string; description?: string; is_active?: boolean; starts_at?: string; ends_at?: string }) {
+  update(@Param('exhibition') exhibition: string, @CurrentUser() user: AuthenticatedUser, @Body() dto: Record<string, unknown>) {
     return this.exhibitionService.updateExhibition(exhibition, user, dto);
   }
 
@@ -50,7 +44,7 @@ export class ExhibitionController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Set SDG tags for exhibition' })
-  tagSdgs(@Param('exhibition') exhibition: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { sdg_numbers: number[] }) {
-    return this.exhibitionService.tagSdgs(exhibition, user, body.sdg_numbers ?? []);
+  tagSdgs(@Param('exhibition') exhibition: string, @CurrentUser() user: AuthenticatedUser, @Body() dto: Record<string, unknown>) {
+    return this.exhibitionService.tagSdgs(exhibition, user, dto);
   }
 }
