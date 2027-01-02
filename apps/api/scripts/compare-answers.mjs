@@ -11,15 +11,16 @@
  * The answers can contain what only some people may see. Do not publish a report before you have read it.
  */
 import { execFileSync } from 'node:child_process';
-import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { exampleRows } from './lib/example-rows.mjs';
+import { tokenFor } from './lib/token.mjs';
 
 const require = createRequire(import.meta.url);
 const { PrismaService } = require('../dist/prisma.service.js');
-const jwt = require('jsonwebtoken');
 
 const LARAVEL = process.env.LARAVEL_URL ?? 'http://127.0.0.1:8100';
 const NEST = process.env.NEST_URL ?? 'http://127.0.0.1:3000';
@@ -33,52 +34,11 @@ const db = new PrismaService();
 const [{ name }] = await db.$queryRaw`SELECT DATABASE() AS name`;
 if (name !== 'arteuction_test') throw new Error(`Refusing to work with database "${name}"`);
 
-// ── One example row for every {parameter} ───────────────────────────────────
-
-const PUBLIC_LOT = `('catalogued', 'scheduled', 'active', 'sold')`;
-/** The newest row of a table for each parameter. With its id, unless the applications want the slug. */
-const EXAMPLES = {
-  artwork: `SELECT slug FROM artworks WHERE status = 'listed' AND deleted_at IS NULL ORDER BY id DESC`,
-  artLot: `SELECT id FROM art_lots WHERE status IN ${PUBLIC_LOT} ORDER BY id DESC`,
-  auction: `SELECT auction_id FROM auction_items i JOIN auctions a ON a.id = i.auction_id WHERE a.status <> 'draft' ORDER BY i.id DESC`,
-  item: `SELECT i.id FROM auction_items i JOIN auctions a ON a.id = i.auction_id WHERE a.status <> 'draft' ORDER BY i.id DESC`,
-  book: `SELECT id FROM books WHERE status = 'published' ORDER BY id DESC`, category: 'SELECT id FROM book_categories ORDER BY id DESC',
-  gallery: 'SELECT id FROM galleries ORDER BY id DESC', venue: 'SELECT id FROM venues ORDER BY id DESC', exhibition: 'SELECT id FROM exhibitions ORDER BY id DESC',
-  'artists/{slug}': `SELECT slug FROM artist_profiles WHERE status = 'approved' AND deleted_at IS NULL ORDER BY id DESC`,
-  claim: 'SELECT id FROM artwork_sdg_claims ORDER BY id DESC', application: 'SELECT id FROM artist_applications ORDER BY id DESC', user: 'SELECT id FROM users ORDER BY id DESC',
-  adminAuditLog: 'SELECT id FROM admin_audit_log ORDER BY id DESC', collection: 'SELECT id FROM collections ORDER BY id DESC', consignment: 'SELECT id FROM consignments ORDER BY id DESC',
-  dispute: 'SELECT id FROM disputes ORDER BY id DESC', donation: 'SELECT id FROM donations ORDER BY id DESC', donationRecipient: 'SELECT id FROM donation_recipients ORDER BY id DESC',
-  evidence: 'SELECT id FROM evidence ORDER BY id DESC', impactEvent: 'SELECT id FROM impact_events ORDER BY id DESC', impactProject: 'SELECT id FROM impact_projects ORDER BY id DESC',
-  institution: 'SELECT slug FROM institutions WHERE deleted_at IS NULL ORDER BY id DESC', ownershipTransfer: 'SELECT id FROM ownership_transfers ORDER BY id DESC', reserve: 'SELECT id FROM reserves ORDER BY id DESC',
-  ruleset: 'SELECT id FROM auction_rulesets ORDER BY id DESC', reconciliationRun: 'SELECT id FROM reconciliation_runs ORDER BY id DESC', reconciliationMismatch: 'SELECT id FROM reconciliation_mismatches ORDER BY id DESC',
-  'settlements/{id}': 'SELECT id FROM settlements ORDER BY id DESC', 'connected-payouts/{id}': 'SELECT id FROM connected_account_payouts ORDER BY id DESC', 'transfer-outbox/{id}': 'SELECT id FROM transfer_outbox ORDER BY id DESC',
-};
-const found = new Map();
-async function example(uri, parameter) {
-  if (parameter === 'year') return new Date().getFullYear();
-  const key = Object.keys(EXAMPLES).find((k) => (k.includes('/') ? uri.includes(k) : k === parameter));
-  if (!key) return undefined;
-  if (!found.has(key)) {
-    const [row] = await db.$queryRawUnsafe(`${EXAMPLES[key]} LIMIT 1`).catch(() => []); // a table that does not exist has no example
-    found.set(key, row && Object.values(row)[0]);
-  }
-  return found.get(key);
-}
-/** The address with real rows in it, or null when the database has no example. */
-async function fill(uri) {
-  let path = uri;
-  for (const [whole, parameter] of uri.matchAll(/\{(\w+)\??\}/g)) {
-    const value = await example(uri, parameter);
-    if (value === undefined || value === null) return null;
-    path = path.replace(whole, encodeURIComponent(String(value)));
-  }
-  return `/${path}`;
-}
+const fill = exampleRows(async (sql) => (await db.$queryRawUnsafe(sql))[0]);
 
 // ── Who asks ────────────────────────────────────────────────────────────────
 
 const LABEL = `compare-${randomBytes(4).toString('hex')}`;
-const passwordMark = (hash) => createHmac('sha256', secret).update(`password-mark\n${hash}`).digest('base64url').slice(0, 22);
 const people = [{ role: 'guest' }];
 for (const role of ['buyer', 'artist', 'admin']) {
   const user = await db.user.findFirst({ where: { role, email: { endsWith: '@test.invalid' } }, orderBy: { id: 'desc' } });
@@ -87,7 +47,7 @@ for (const role of ['buyer', 'artist', 'admin']) {
   const { id } = await db.personal_access_tokens.create({ data: {
     tokenable_type: 'App\\Models\\User', tokenable_id: user.id, name: LABEL, token: createHash('sha256').update(plain).digest('hex'), abilities: '["*"]', created_at: new Date(), updated_at: new Date(),
   } });
-  people.push({ role, laravel: `${id}|${plain}`, nest: jwt.sign({ sub: Number(user.id), email: user.email, role, pwd: passwordMark(user.password) }, secret, { expiresIn: '1h' }) });
+  people.push({ role, laravel: `${id}|${plain}`, nest: tokenFor(user, secret) });
 }
 
 async function ask(base, path, token) {
