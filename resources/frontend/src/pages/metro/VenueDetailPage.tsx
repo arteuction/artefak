@@ -1,3 +1,4 @@
+import { useDocTitle } from '@/lib/useDocTitle';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
@@ -17,6 +18,8 @@ export default function VenueDetailPage() {
         },
         enabled: !!slug,
     });
+
+    useDocTitle(venue?.name ?? null, venue && { path: `/metro/${venue.slug}`, description: venue.description });
 
     if (isLoading) {
         return (

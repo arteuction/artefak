@@ -101,7 +101,7 @@ export default function ArtworkDetailPage() {
         };
     }, [artwork]);
     useJsonLd(jsonLd);
-    useDocTitle(artwork?.title ?? null);
+    useDocTitle(artwork?.title ?? null, artwork && { path: `/artworks/${artwork.slug}`, description: artwork.description });
 
     if (isLoading) {
         return (

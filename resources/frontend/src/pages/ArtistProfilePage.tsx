@@ -18,7 +18,7 @@ export default function ArtistProfilePage() {
         enabled: !!slug,
     });
 
-    useDocTitle(data?.profile.display_name ?? null);
+    useDocTitle(data?.profile.display_name ?? null, data && { path: `/artists/${data.profile.slug}`, description: data.profile.bio });
 
     if (isLoading) {
         return (

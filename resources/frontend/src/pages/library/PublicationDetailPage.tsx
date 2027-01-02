@@ -54,7 +54,7 @@ export default function PublicationDetailPage() {
         onError: () => {},
     });
 
-    useDocTitle(pub?.title ?? null);
+    useDocTitle(pub?.title ?? null, pub && { path: `/library/${pub.slug}`, description: pub.short_description ?? pub.description });
 
     const downloadMutation = useMutation({
         mutationFn: async () => {
