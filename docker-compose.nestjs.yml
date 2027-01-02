@@ -1,9 +1,9 @@
 # NestJS API staging environment
-# Run alongside the shared infrastructure services (MariaDB, Redis, Meilisearch, MinIO)
+# Run alongside the shared infrastructure services (MariaDB, Redis, MinIO)
 # from the main docker-compose.yml.
 #
 # Usage (start infrastructure first, then the NestJS API):
-#   docker compose -f docker-compose.yml up -d mariadb redis meilisearch minio minio-init
+#   docker compose -f docker-compose.yml up -d mariadb redis minio minio-init
 #   docker compose -f docker-compose.nestjs.yml up -d
 #
 # The NestJS app container connects to the same 'artefak' network
@@ -24,8 +24,6 @@ services:
       mariadb:
         condition: service_healthy
       redis:
-        condition: service_healthy
-      meilisearch:
         condition: service_healthy
       minio:
         condition: service_healthy

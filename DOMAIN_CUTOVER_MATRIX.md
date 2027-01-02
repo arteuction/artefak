@@ -65,7 +65,7 @@ Per Phase 0.7 recommendation, ARTeuCtion is three connected infrastructure layer
 | Donations + impact | Production | ✅ Parity | G1+G6 | After staging |
 | Donation recipients | Production | ✅ Parity | G1+G6 | After staging |
 | Impact events/projects | Production | ✅ Parity | G1+G6 | After staging |
-| Search (Meilisearch + SQL fallback) | Production | ✅ Parity | G1+G6 | After staging |
+| Search (full-text index of MariaDB) | Production | ✅ Parity | G1+G6 | After staging |
 | Email (SMTP) | Production | ✅ Parity | G1+G6 | After staging |
 | WebSocket (real-time bids) | Reverb/Pusher | ✅ socket.io gateway | G1+G5+G6 | After staging |
 | Realtime (frontend echo.ts) | laravel-echo | ✅ socket.io-client | G1+G5+G6 | After staging |

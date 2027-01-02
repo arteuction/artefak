@@ -106,8 +106,6 @@ export function validateConfig(env: NodeJS.ProcessEnv = process.env): { errors: 
       warnings.push('STRIPE_SECRET_KEY is a test key — ensure this is intentional for production');
     if (!env.MAIL_HOST)
       warnings.push('MAIL_HOST is not set — email notifications will be silently dropped');
-    if (!env.MEILISEARCH_HOST)
-      warnings.push('MEILISEARCH_HOST is not set — search will fall back to SQL LIKE queries');
     if (!env.TRUST_PROXY)
       warnings.push('TRUST_PROXY is not set — only a proxy on this machine is trusted; behind any other proxy all visitors share one rate limit');
     if (!env.APP_URL)

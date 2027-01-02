@@ -23,7 +23,6 @@ All validated at startup by `ConfigValidationService`. Process refuses to start 
 | `AWS_SECRET_ACCESS_KEY` | Production credentials | ✅ Validated at startup |
 | `CORS_ORIGINS` | Comma-separated production origins | ✅ Validated at startup |
 | `MAIL_HOST` | SMTP host (warned if absent) | ⚠️ Warning only |
-| `MEILISEARCH_HOST` | Meilisearch URL (warned if absent) | ⚠️ Warning only |
 | `NODE_ENV` | Must be `production` | ✅ Required |
 | `PORT` | Default 3000 | Optional |
 

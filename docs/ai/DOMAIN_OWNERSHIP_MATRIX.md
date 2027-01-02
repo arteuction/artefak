@@ -57,7 +57,7 @@ _Generated: 2026-11-03. **Statuses rebased 2026-11-11** against `apps/api/src` (
 | **Book Reviews** | Laravel (primary) | NestJS | IN PROGRESS | Moderation workflow tested | Partial |
 | **Ownership Transfer** | Laravel (primary) | NestJS | IN PROGRESS | Settlement engine dependency | Partial |
 | **Reserve (waive, counter-offer)** | Laravel (primary) | NestJS | IN PROGRESS | Auction state machine integration | Partial |
-| **Search (artworks)** | Laravel (primary) | NestJS | IN PROGRESS | Meilisearch connected; relevance parity | `MeilisearchService` exists (search/index/delete); index sync on write and relevance parity unverified |
+| **Search (artworks)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | `SearchService` reads the artworks through the full-text index of MariaDB, with the filters of Laravel |
 | **Venue** | Laravel (primary) | NestJS | IN PROGRESS | Map endpoint tested | Partial |
 | **Evidence (admin)** | Laravel (primary) | NestJS | IN PROGRESS | Verify flow tested | Partial |
 | **Artist Applications** | Laravel (primary) | NestJS | IN PROGRESS | Approve/reject workflow tested | Partial |
@@ -98,7 +98,7 @@ Recommended order (safest first, highest financial risk last):
 12. ArtLot, sell-now (after Stripe checkout works)
 13. Auction (read, then bidding — after load test passes)
 14. Queue workers, scheduled tasks (parallel run, then cutover)
-15. Search (after Meilisearch connected)
+15. Search
 16. Admin panel (after replacement decision and build)
 17. Settlement, payout, reconciliation (last — after 30-day shadow comparison)
 18. Stripe webhooks (last — after 30-day shadow)

@@ -11,12 +11,12 @@ export interface PublicArtwork {
   users: { name: string } | null;
 }
 
-const url = (artwork: PublicArtwork, path: string) => pageUrl(`/api/v1/artworks/${artwork.slug}/${path}`);
+const url = (artwork: Pick<PublicArtwork, 'slug'>, path: string) => pageUrl(`/api/v1/artworks/${artwork.slug}/${path}`);
 const en = (value: string) => ({ en: [value] });
 const without = <T extends object>(document: T) => Object.fromEntries(Object.entries(document).filter(([, v]) => v !== null && v !== undefined));
 
 /** The public WebP copy of a confirmed image. The uploaded original is private and is never linked. */
-function image(artwork: PublicArtwork): string | null {
+function image(artwork: Pick<PublicArtwork, 'primary_image_status' | 'image_derivatives'>): string | null {
   if (artwork.primary_image_status !== 'confirmed') return null;
   let copies: { large?: unknown; medium?: unknown } | null = null;
   try { copies = JSON.parse(artwork.image_derivatives ?? 'null'); } catch { /* no copies known */ }
@@ -100,5 +100,27 @@ export function iiifManifest(artwork: PublicArtwork) {
         items: [{ id: `${id}/annotation/1`, type: 'Annotation', motivation: 'painting', target: `${id}/canvas/1`, body: { id: shown, type: 'Image', format: 'image/webp' } }],
       }],
     }] : [],
+  });
+}
+
+/** For search engines: https://schema.org/VisualArtwork */
+export function schemaOrg(
+  artwork: Omit<PublicArtwork, 'license_spdx' | 'rights_statement'> & { is_original: boolean; edition_total: number | null },
+  sdgs: number[],
+) {
+  return without({
+    '@context': 'https://schema.org',
+    '@type': 'VisualArtwork',
+    name: artwork.title,
+    url: pageUrl(`/artworks/${artwork.slug}`),
+    description: artwork.description || null,
+    artMedium: artwork.medium,
+    dateCreated: artwork.year_created ? String(artwork.year_created) : null,
+    creator: artwork.users ? { '@type': 'Person', name: artwork.users.name } : null,
+    image: image(artwork),
+    sameAs: [url(artwork, 'linked-art')],
+    additionalProperty: [{ '@type': 'PropertyValue', name: 'iiifManifest', value: url(artwork, 'iiif/manifest') }],
+    keywords: sdgs.length ? sdgs.map((sdg) => `UN SDG ${sdg}`).join(', ') : null,
+    artEdition: artwork.is_original ? 'original' : artwork.edition_total ? `edition of ${artwork.edition_total}` : null,
   });
 }

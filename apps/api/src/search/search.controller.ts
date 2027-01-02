@@ -1,6 +1,7 @@
-import { Controller, Get, Param, Query, DefaultValuePipe, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Param, Query } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import { SearchService } from './search.service';
+import { ListQueryPipe } from '../common/list-query';
+import { SearchService, type SearchQuery } from './search.service';
 
 @ApiTags('search')
 @Controller('search')
@@ -8,17 +9,13 @@ export class SearchController {
   constructor(private readonly searchService: SearchService) {}
 
   @Get('artworks')
-  @ApiOperation({ summary: 'Full-text search artworks' })
-  searchArtworks(
-    @Query('q') query = '',
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.searchService.searchArtworks(query, page, perPage);
+  @ApiOperation({ summary: 'Search the listed artworks: q, medium, sdg, min_price, max_price (cents), sort (newest, price_asc, price_desc)' })
+  searchArtworks(@Query(new ListQueryPipe()) query: SearchQuery) {
+    return this.searchService.searchArtworks(query);
   }
 
   @Get('artworks/:artwork')
-  @ApiOperation({ summary: 'Get single artwork from search index' })
+  @ApiOperation({ summary: 'A listed artwork, with its description for search engines (schema.org)' })
   showArtwork(@Param('artwork') artwork: string) {
     return this.searchService.getArtwork(artwork);
   }
