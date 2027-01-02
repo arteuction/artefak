@@ -51,7 +51,7 @@ export class BookCategoryService {
 
   async create(dto: Json) {
     const name = text(dto?.name, 'name', 120);
-    const slug = optionalText(dto.slug, 'slug', 120) ?? slugify(name);
+    const slug = optionalText(dto.slug, 'slug', 100) ?? slugify(name).slice(0, 100);
     if (!slug) throw new UnprocessableEntityException('slug is required.');
     const fields = await this.fields(dto);
     const now = new Date();
@@ -63,7 +63,7 @@ export class BookCategoryService {
     const data = {
       ...(await this.fields(dto, category.id)),
       ...(dto?.name === undefined ? {} : { name: text(dto.name, 'name', 120) }),
-      ...(dto?.slug === undefined ? {} : { slug: text(dto.slug, 'slug', 120) }),
+      ...(dto?.slug === undefined ? {} : { slug: text(dto.slug, 'slug', 100) }),
       ...(dto?.is_active === undefined ? {} : { is_active: flag(dto.is_active, 'is_active') }),
     };
     return this.unique(() => this.prisma.book_categories.update({ where: { id: category.id }, data: { ...data, updated_at: new Date() } }));

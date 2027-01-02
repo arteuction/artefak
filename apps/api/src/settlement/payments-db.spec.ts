@@ -104,6 +104,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     });
     const sum = (rows: { amount_cents: number }[]) => rows.reduce((t, r) => t + r.amount_cents, 0);
     expect(sum(s.settlement_lines)).toBe(s.gross_cents);
+    for (const line of s.settlement_lines) expect(line.user_id).toBe(line.legal_entity_id); // the payout page of a person looks for user_id
     expect(sum(s.ledger_entries)).toBe(s.gross_cents);
     expect(s.ledger_entries).toHaveLength(s.settlement_lines.length);
     return s;

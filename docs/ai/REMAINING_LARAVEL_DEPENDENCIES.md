@@ -221,12 +221,12 @@ The NestJS controllers were compared with the Laravel policies and controllers. 
 | Drafts and archived artworks | Visible to the owner and staff only, never listed. This covers their rights, revisions, lots, sales, evidence and images too |
 | Lots before `catalogued` | Visible to the seller, the staff of its gallery, `admin` and `operator`. Nobody gets the reserve price from these routes |
 | Evidence and SDG claims of an artwork | Others see only verified public evidence and approved claims |
-| Gallery details | Staff, or a gallery `manager` |
-| Gallery staff | Staff, or a gallery `owner` (`manager` may change roles) |
+| Gallery details | Staff, or a gallery `manager`. The status only staff |
+| Gallery staff | Staff, or a gallery `owner` (`manager` may change roles, but not those of owners) |
 
 Fixed on the way: submitting an artwork wrote a status that is not in the database, activating a revision left the previous one active, and updating a gallery accepted any column, including the Stripe account.
 
-Differences from Laravel: `admin` and `operator` can add gallery staff, because otherwise a gallery without an owner can never get one. Removing the last owner is refused for everybody.
+Differences from Laravel: `admin` and `operator` can add gallery staff, because otherwise a gallery without an owner can never get one. Removing the last owner, or giving them another role, is refused for everybody.
 
 Open:
 
@@ -455,3 +455,15 @@ Tested on MariaDB in `impact/giving-db.spec.ts`. Donations, the ledger and impac
 - **SDG claims of a work**: one for each goal. Sending it again replaces the text, and staff must look at it again. Staff decide once, with `decision` (`approved` or `rejected`) and an optional `review_note`; a decision is in the audit log. A reviewer sends the `updated_at` of the text they have read, so a text that was changed in the meantime is not approved unseen.
 - **Rights of a work**: the licence must be an SPDX identifier, and the resale royalty is stored (at most 50%).
 - **Revisions of a work** keep all seven fields of Laravel. Two at the same time get two numbers.
+
+### Galleries, payouts, watchlist and disputes
+
+Tested on MariaDB in `gallery/galleries-payouts-db.spec.ts` and `art-lot/lots-consignments-disputes-db.spec.ts`.
+
+- **Galleries**: the list shows active ones, unless `status` asks for others. The page of a gallery has its venue, up to 20 lots, the exhibitions of the venue and the names of its staff. Nobody gets the Stripe account from these routes. Only `admin` and `operator` change the status.
+- **Staff of a gallery**: the last owner can neither be removed nor get another role. Changes happen one after the other, so two owners who leave at once do not leave the gallery without one. A person who gets an earlier role again uses its old row. A manager appoints no owners.
+- **Payouts** (`/payouts/artist`, `/payouts/gallery/{gallery}`) only read. The summary is for each currency and says what waits, what was sent and what was given back. The three add up to the whole share, also when only a part of a sale was given back. Authors see their shares of books too: these lines now carry the number of the user.
+- **No line belongs to a gallery yet.** A sale is divided between the artist, the fund and the operations. A gallery gets a page that stays empty until it is decided what it receives.
+- **The share of an artist from a sale of art is recorded, but nothing pays it out yet.**
+- **Watchlist**: every entry has the title and picture of what is watched. `subject` is `null` when it is not public any more, and what is not public cannot be added.
+- **Disputes** show the names of the person who opened it and of the one who works on it. A person has one open dispute of a kind about the same thing. Those of other people do not stand in the way.

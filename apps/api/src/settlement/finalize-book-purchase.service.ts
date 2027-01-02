@@ -108,13 +108,13 @@ export class FinalizeBookPurchaseService {
     if (parts.reduce((sum, m) => sum + m.cents, 0) !== result.artist.cents)
       throw new Error(`Book ${bookId}: author shares do not cover the author pool.`);
 
-    const none = { userId: null, entityName: null, entityEik: null, entityRole: null, stripeAccountId: null };
+    const none = { legalEntityId: null, userId: null, entityName: null, entityEik: null, entityRole: null, stripeAccountId: null };
     return [
       ...authors.map((a, i): RecipientLine => ({
-        ...none, type: 'author', legalEntityId: Number(a.id), amount: parts[i], weight: parts[i].cents,
+        ...none, type: 'author', legalEntityId: Number(a.id), userId: Number(a.id), amount: parts[i], weight: parts[i].cents,
       })),
-      { ...none, type: 'fund', legalEntityId: null, amount: result.fund, weight: 1 },
-      { ...none, type: 'ops',  legalEntityId: null, amount: result.ops,  weight: 1 },
+      { ...none, type: 'fund', amount: result.fund, weight: 1 },
+      { ...none, type: 'ops',  amount: result.ops,  weight: 1 },
     ];
   }
 }

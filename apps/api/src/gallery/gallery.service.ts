@@ -1,180 +1,166 @@
-import { Injectable, NotFoundException, ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { PUBLIC_LOT_STATUSES, isStaffRole } from '../art-lot/lot-rules';
 import { logged, loggedCreate } from '../common/activity-log';
+import { oneOf, optionalEmail, optionalText, optionalUrl, optionalWhole, text, whole } from '../common/input';
+import { filterOf, paged } from '../common/paged';
+import { byIdOrSlug, freshSlug } from '../common/slug';
 import { PrismaService } from '../prisma.service';
-import { PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
 
-export interface GalleriesQuery {
-  status?: string;
-  type?: string;
-  page?: number;
-  perPage?: number;
+type Json = Record<string, unknown>;
+
+const TYPES = ['private', 'public', 'institutional', 'online'] as const;
+const STAFF_ROLES = ['owner', 'finance', 'curator', 'sales'] as const;
+/** Everybody can read the rest of the row. The payment account is only for the code that pays. */
+const PUBLIC = { stripe_account_id: true } as const;
+/** The route needs no login, so it gives names and no addresses. */
+const MEMBER = {
+  id: true, user_id: true, role: true, status: true, invited_at: true, accepted_at: true, users_gallery_staff_user_idTousers: { select: { id: true, name: true } },
+} satisfies Prisma.gallery_staffSelect;
+const memberView = <T extends { users_gallery_staff_user_idTousers: { id: bigint; name: string } }>({ users_gallery_staff_user_idTousers: user, ...member }: T) => ({ ...member, user });
+
+/** The fields that were sent, except the status, which only staff may change. */
+function galleryFields(dto: Json = {}) {
+  const venue = dto.venue_id === undefined ? undefined : optionalWhole(dto.venue_id, 'venue_id', 1);
+  return {
+    ...(dto.name !== undefined && { name: text(dto.name, 'name', 200) }),
+    ...(dto.type !== undefined && { type: oneOf(dto.type, 'type', TYPES) }),
+    ...(venue !== undefined && { venue_id: venue === null ? null : BigInt(venue) }),
+    ...(dto.website !== undefined && { website: optionalUrl(dto.website, 'website', 255) }),
+    ...(dto.contact_email !== undefined && { contact_email: optionalEmail(dto.contact_email, 'contact_email', 200) }),
+    ...(dto.legal_name !== undefined && { legal_name: optionalText(dto.legal_name, 'legal_name', 200) }),
+    ...(dto.eik !== undefined && { eik: optionalText(dto.eik, 'eik', 20) }),
+  } satisfies Prisma.galleriesUncheckedUpdateInput;
 }
-
-export interface GalleryUpdate {
-  name?: string; type?: string; venue_id?: number | null; website?: string | null; contact_email?: string | null;
-  legal_name?: string | null; eik?: string | null; status?: string;
-}
-
-const STAFF_ROLES = ['owner', 'finance', 'curator', 'sales'];
-const isStaff = (role: string) => role === 'admin' || role === 'operator';
-function assertStaffRole(role: string): void {
-  if (!STAFF_ROLES.includes(role)) throw new UnprocessableEntityException(`role must be one of: ${STAFF_ROLES.join(', ')}`);
+async function withVenue<T>(work: Promise<T>): Promise<T> {
+  try { return await work; } catch (error: any) {
+    if (error?.code === 'P2003') throw new UnprocessableEntityException('venue_id does not exist.');
+    throw error;
+  }
 }
 
 @Injectable()
 export class GalleryService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async listGalleries(query: GalleriesQuery = {}) {
-    const { status = 'active', type, page = 1, perPage = 20 } = query;
-    const skip = (page - 1) * perPage;
-
-    const where: Record<string, unknown> = {};
-    if (status) where['status'] = status;
-    if (type) where['type'] = type;
-
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.galleries.findMany({
-        where,
-        select: {
-          id: true, name: true, slug: true, type: true, status: true,
-          website: true, contact_email: true, created_at: true,
-        },
-        orderBy: [{ name: 'asc' }],
-        skip,
-        take: perPage,
-      }),
-      this.prisma.galleries.count({ where }),
-    ]);
-
-    return {
-      data,
-      meta: {
-        current_page: page,
-        last_page: Math.max(1, Math.ceil(total / perPage)),
-        per_page: perPage,
-        total,
-      },
-    };
+  async listGalleries(query: Json = {}) {
+    return paged(this.prisma.galleries, {
+      where: { status: 'active', ...filterOf(query, 'status', ['active', 'inactive', 'suspended']), ...filterOf(query, 'type', TYPES) },
+      select: { id: true, name: true, slug: true, type: true, status: true, website: true, contact_email: true, created_at: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    }, query);
   }
 
-  async getGallery(idOrSlug: string) {
-    const byId = /^\d+$/.test(idOrSlug)
-      ? await this.prisma.galleries.findUnique({ where: { id: BigInt(idOrSlug) } })
-      : null;
-
-    const gallery = byId ?? await this.prisma.galleries.findUnique({ where: { slug: idOrSlug } });
-
-    if (!gallery) throw new NotFoundException(`Gallery "${idOrSlug}" not found`);
+  async getGallery(key: string) {
+    const gallery = await this.prisma.galleries.findUnique({ where: byIdOrSlug(key), omit: PUBLIC });
+    if (!gallery) throw new NotFoundException(`Gallery "${key}" not found`);
     return gallery;
   }
 
-  async getGalleryProfile(idOrSlug: string) {
-    const gallery = await this.getGallery(idOrSlug);
-    return this.prisma.galleries.findUnique({
-      where: { id: gallery.id },
-      include: { gallery_staff: { where: { status: 'active' }, select: { id: true, role: true, user_id: true } } },
-    });
+  /** The page of a gallery: where it is, who works there, what it sells and what is on show at its venue. */
+  async getGalleryProfile(key: string) {
+    const gallery = await this.getGallery(key);
+    const [venue, active_lots, exhibitions, staff] = await Promise.all([
+      gallery.venue_id && this.prisma.venues.findUnique({ where: { id: gallery.venue_id }, select: { id: true, name: true, slug: true, address: true } }),
+      this.prisma.art_lots.findMany({
+        where: { gallery_id: gallery.id, status: { in: ['active', 'scheduled', 'catalogued'] } }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }], take: 20,
+        select: {
+          id: true, gallery_id: true, status: true, sale_mode: true, buy_now_price_cents: true, currency: true, created_at: true,
+          artworks: { select: { id: true, title: true, slug: true } },
+        },
+      }),
+      gallery.venue_id ? this.prisma.exhibitions.findMany({
+        where: { venue_id: gallery.venue_id, is_active: true }, orderBy: [{ starts_at: 'asc' }, { id: 'asc' }], select: { id: true, title: true, slug: true, starts_at: true, ends_at: true },
+      }) : [],
+      this.staffOf(gallery.id),
+    ]);
+    return { gallery: { ...gallery, venue }, active_lots: active_lots.map(({ artworks: artwork, ...lot }) => ({ ...lot, artwork })), exhibitions, staff };
   }
 
-  async createGallery(dto: { name: string; slug: string; type?: string; website?: string; contact_email?: string; legal_name?: string }) {
+  async createGallery(dto: Json = {}) {
+    const given = Object.fromEntries(Object.entries(dto).filter(([, value]) => value !== null && value !== '')); // empty means the default
+    const name = text(given.name, 'name', 200);
+    const status = given.status === undefined ? 'active' : oneOf(given.status, 'status', ['active', 'inactive']);
+    const fields = galleryFields(given);
     const now = new Date();
-    return loggedCreate(this.prisma, 'galleries', (tx) => tx.galleries.create({
-      data: {
-        name: dto.name,
-        slug: dto.slug,
-        type: (dto.type as any) ?? 'private',
-        website: dto.website,
-        contact_email: dto.contact_email,
-        legal_name: dto.legal_name,
-        created_at: now,
-        updated_at: now,
-      },
-      select: { id: true, name: true, slug: true, type: true, status: true, created_at: true },
-    }));
+    return withVenue(loggedCreate(this.prisma, 'galleries', (tx) => tx.galleries.create({
+      data: { type: 'private', ...fields, name, status, slug: freshSlug(name, 'gallery'), created_at: now, updated_at: now }, omit: PUBLIC,
+    })));
   }
 
-  /** Staff, or an active manager of the gallery. Only staff may change the status. */
-  async updateGallery(idOrSlug: string, userId: number, role: string, dto: GalleryUpdate) {
-    const gallery = await this.getGallery(idOrSlug);
+  /** Staff, or an active manager of the gallery. Only staff may change the status. The address of its page stays. */
+  async updateGallery(key: string, userId: number, role: string, dto: Json = {}) {
+    const gallery = await this.getGallery(key);
     await this.assertGalleryRole(gallery.id, userId, role, ['manager']);
-    if (dto.status !== undefined && !isStaff(role)) throw new UnprocessableEntityException('Only staff may change the status.');
-    // Copy only known fields, so a request cannot set for example stripe_account_id.
-    const { name, type, venue_id, website, contact_email, legal_name, eik, status } = dto;
-    return logged(this.prisma, 'galleries', gallery.id, (tx) => tx.galleries.update({
-      where: { id: gallery.id },
-      data: { name, type, venue_id, website, contact_email, legal_name, eik, status, updated_at: new Date() } as any,
-      select: { id: true, name: true, slug: true, type: true, status: true, updated_at: true },
-    }));
+    if (dto.status !== undefined && !isStaffRole(role)) throw new UnprocessableEntityException('Only staff may change the status.');
+    const data = { ...galleryFields(dto), ...(dto.status !== undefined && { status: oneOf(dto.status, 'status', ['active', 'inactive']) }), updated_at: new Date() };
+    return withVenue(logged(this.prisma, 'galleries', gallery.id, (tx) => tx.galleries.update({ where: { id: gallery.id }, data, omit: PUBLIC })));
   }
 
-  async listStaff(idOrSlug: string) {
-    const gallery = await this.getGallery(idOrSlug);
-    return this.prisma.gallery_staff.findMany({
-      where: { gallery_id: gallery.id, status: 'active' },
-      select: { id: true, role: true, status: true, user_id: true, invited_at: true, accepted_at: true },
-    });
+  async listStaff(key: string) {
+    return this.staffOf((await this.getGallery(key)).id);
   }
 
   /** Admins, operators or an owner of the gallery. A revoked member is activated again. */
-  async addStaff(idOrSlug: string, userId: number, role: string, dto: { user_id: number; role: string }) {
-    const gallery = await this.getGallery(idOrSlug);
+  async addStaff(key: string, userId: number, role: string, dto: Json = {}) {
+    const gallery = await this.getGallery(key);
     await this.assertGalleryRole(gallery.id, userId, role, ['owner']);
-    assertStaffRole(dto.role);
-    const key = { gallery_id: gallery.id, user_id: BigInt(dto.user_id), role: dto.role };
-    const select = { id: true, gallery_id: true, user_id: true, role: true, status: true, invited_at: true };
-    const existing = await this.prisma.gallery_staff.findFirst({ where: key, select });
-    if (existing?.status === 'active') return existing;
-
-    const invitation = { status: 'active', invited_at: new Date(), invited_by: BigInt(userId), updated_at: new Date() };
-    return existing
-      ? this.prisma.gallery_staff.update({ where: { id: existing.id }, data: { ...invitation, accepted_at: null }, select })
-      : this.prisma.gallery_staff.create({ data: { ...key, ...invitation, created_at: new Date() }, select });
+    const memberId = BigInt(whole(dto.user_id, 'user_id', 1));
+    const as = { gallery_id: gallery.id, user_id: memberId, role: oneOf(dto.role, 'role', STAFF_ROLES) };
+    if (!await this.prisma.user.findUnique({ where: { id: memberId }, select: { id: true } })) throw new UnprocessableEntityException('user_id does not exist.');
+    return this.withStaff(gallery.id, async (tx) => {
+      const select = { id: true, gallery_id: true, user_id: true, role: true, status: true, invited_at: true };
+      const existing = await tx.gallery_staff.findUnique({ where: { gallery_id_user_id_role: as }, select });
+      if (existing?.status === 'active') return existing;
+      const now = new Date();
+      const invitation = { status: 'active', invited_at: now, invited_by: BigInt(userId), updated_at: now };
+      return existing
+        ? tx.gallery_staff.update({ where: { id: existing.id }, data: { ...invitation, accepted_at: null }, select })
+        : tx.gallery_staff.create({ data: { ...as, ...invitation, created_at: now }, select });
+    });
   }
 
-  async updateStaff(idOrSlug: string, staffId: number, userId: number, role: string, dto: { role: string }) {
-    const gallery = await this.getGallery(idOrSlug);
+  /** Owners and staff change every role, a manager all but that of an owner. Every person has one row for each role that they ever had, so going back to an earlier role uses its row again. */
+  async updateStaff(key: string, staffId: number, userId: number, role: string, dto: Json = {}) {
+    const gallery = await this.getGallery(key);
     await this.assertGalleryRole(gallery.id, userId, role, ['owner', 'manager']);
-    assertStaffRole(dto.role);
-    const staff = await this.prisma.gallery_staff.findFirst({ where: { id: BigInt(staffId), gallery_id: gallery.id } });
-    if (!staff) throw new NotFoundException(`Staff member ${staffId} not found`);
-    return this.prisma.gallery_staff.update({
-      where: { id: staff.id },
-      data: { role: dto.role, updated_at: new Date() },
-      select: { id: true, role: true, status: true, updated_at: true },
+    const next = oneOf(dto.role, 'role', STAFF_ROLES);
+    return this.withStaff(gallery.id, async (tx) => {
+      const select = { id: true, role: true, status: true, updated_at: true };
+      const staff = await tx.gallery_staff.findFirst({ where: { id: BigInt(staffId), gallery_id: gallery.id } });
+      if (!staff) throw new NotFoundException(`Staff member ${staffId} not found`);
+      if (staff.status !== 'active') throw new UnprocessableEntityException('This person does not have this role any more. Add them again.');
+      if (next === 'owner' || staff.role === 'owner') await this.assertGalleryRole(gallery.id, userId, role, ['owner'], tx);
+      if (staff.role === next) return tx.gallery_staff.findUniqueOrThrow({ where: { id: staff.id }, select });
+      if (staff.role === 'owner') await this.assertAnotherOwner(tx, gallery.id, staff.user_id);
+
+      const earlier = await tx.gallery_staff.findUnique({ where: { gallery_id_user_id_role: { gallery_id: gallery.id, user_id: staff.user_id, role: next } } });
+      if (earlier?.status === 'active') throw new UnprocessableEntityException(`This person already has the role '${next}'.`);
+      const now = new Date();
+      if (!earlier) return tx.gallery_staff.update({ where: { id: staff.id }, data: { role: next, updated_at: now }, select });
+      await tx.gallery_staff.update({ where: { id: staff.id }, data: { status: 'revoked', updated_at: now } });
+      return tx.gallery_staff.update({
+        where: { id: earlier.id }, data: { status: 'active', invited_at: staff.invited_at, invited_by: staff.invited_by, accepted_at: staff.accepted_at, updated_at: now }, select,
+      });
     });
   }
 
   /** Revokes every role of the user in the gallery. The rows stay as history. */
-  async removeStaff(idOrSlug: string, staffUserId: number, userId: number, role: string) {
-    const gallery = await this.getGallery(idOrSlug);
+  async removeStaff(key: string, staffUserId: number, userId: number, role: string) {
+    const gallery = await this.getGallery(key);
     await this.assertGalleryRole(gallery.id, userId, role, ['owner']);
-    const active = { gallery_id: gallery.id, status: 'active' };
-    const roles = await this.prisma.gallery_staff.findMany({ where: { ...active, user_id: BigInt(staffUserId) }, select: { role: true } });
-    if (roles.length === 0) throw new NotFoundException(`Staff member ${staffUserId} not found`);
-    if (roles.some((row) => row.role === 'owner')) {
-      const others = await this.prisma.gallery_staff.count({ where: { ...active, role: 'owner', user_id: { not: BigInt(staffUserId) } } });
-      if (others === 0) throw new UnprocessableEntityException('Cannot revoke the last owner of a gallery.');
-    }
-    await this.prisma.gallery_staff.updateMany({
-      where: { ...active, user_id: BigInt(staffUserId) },
-      data: { status: 'revoked', updated_at: new Date() },
+    return this.withStaff(gallery.id, async (tx) => {
+      const active = { gallery_id: gallery.id, user_id: BigInt(staffUserId), status: 'active' };
+      const roles = await tx.gallery_staff.findMany({ where: active, select: { role: true } });
+      if (roles.length === 0) throw new NotFoundException(`Staff member ${staffUserId} not found`);
+      if (roles.some((row) => row.role === 'owner')) await this.assertAnotherOwner(tx, gallery.id, active.user_id);
+      await tx.gallery_staff.updateMany({ where: active, data: { status: 'revoked', updated_at: new Date() } });
+      return { deleted: true };
     });
-    return { deleted: true };
   }
 
-  private async assertGalleryRole(galleryId: bigint, userId: number, role: string, allowed: string[]): Promise<void> {
-    if (isStaff(role)) return;
-    const member = await this.prisma.gallery_staff.findFirst({
-      where: { gallery_id: galleryId, user_id: BigInt(userId), status: 'active', role: { in: allowed } },
-      select: { id: true },
-    });
-    if (!member) throw new ForbiddenException('Insufficient permissions');
-  }
-
-  async listGalleryLots(idOrSlug: string) {
-    const gallery = await this.getGallery(idOrSlug);
-
+  async listGalleryLots(key: string) {
+    const gallery = await this.getGallery(key);
     return this.prisma.art_lots.findMany({
       where: { gallery_id: gallery.id, status: { in: [...PUBLIC_LOT_STATUSES] } },
       select: {
@@ -186,5 +172,31 @@ export class GalleryService {
       },
       orderBy: [{ created_at: 'desc' }],
     });
+  }
+
+  private async staffOf(galleryId: bigint) {
+    return (await this.prisma.gallery_staff.findMany({ where: { gallery_id: galleryId, status: 'active' }, select: MEMBER, orderBy: { id: 'asc' } })).map(memberView);
+  }
+
+  /** One change of the staff at a time, so two owners who leave at once do not leave the gallery without one. */
+  private withStaff<T>(galleryId: bigint, work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM galleries WHERE id = ${galleryId} FOR UPDATE`;
+      return work(tx);
+    }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  private async assertAnotherOwner(tx: Prisma.TransactionClient, galleryId: bigint, userId: bigint): Promise<void> {
+    if (await tx.gallery_staff.count({ where: { gallery_id: galleryId, status: 'active', role: 'owner', user_id: { not: userId } } }) === 0)
+      throw new UnprocessableEntityException('Cannot revoke the last owner of a gallery.');
+  }
+
+  private async assertGalleryRole(galleryId: bigint, userId: number, role: string, allowed: string[], db: Pick<Prisma.TransactionClient, 'gallery_staff'> = this.prisma): Promise<void> {
+    if (isStaffRole(role)) return;
+    const member = await db.gallery_staff.findFirst({
+      where: { gallery_id: galleryId, user_id: BigInt(userId), status: 'active', role: { in: allowed } },
+      select: { id: true },
+    });
+    if (!member) throw new ForbiddenException('Insufficient permissions');
   }
 }

@@ -47,8 +47,8 @@ export class ProfileController {
 
   @Get('watchlist')
   @ApiOperation({ summary: "List authenticated user's watchlist" })
-  getWatchlist(@CurrentUser() user: AuthenticatedUser) {
-    return this.profileService.getWatchlist(user.id);
+  getWatchlist(@CurrentUser() user: AuthenticatedUser, @Query() query: Record<string, unknown>) {
+    return this.profileService.getWatchlist(user.id, query);
   }
 
   @Post('watchlist')
@@ -56,9 +56,9 @@ export class ProfileController {
   @ApiOperation({ summary: 'Add item to watchlist' })
   addToWatchlist(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { subject_type: string; subject_id: number },
+    @Body() body: Record<string, unknown>,
   ) {
-    return this.profileService.addToWatchlist(user.id, body.subject_type, body.subject_id);
+    return this.profileService.addToWatchlist(user.id, body);
   }
 
   @Delete('watchlist/:id')
