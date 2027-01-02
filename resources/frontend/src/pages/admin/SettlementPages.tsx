@@ -8,6 +8,7 @@ import When from '@/components/admin/When';
 import { Button, Spinner } from '@/components/ui';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
+import { saveFile } from '@/lib/save-file';
 import { day, price, time, words } from '@/lib/format';
 
 const LINK = 'underline underline-offset-2';
@@ -37,11 +38,7 @@ function StatementButton({ id }: { id: number }) {
     const download = useMutation({
         networkMode: 'always',
         mutationFn: async () => (await api.get<Blob>(`/admin/settlements/${id}/statement`, { responseType: 'blob' })).data,
-        onSuccess: (pdf) => {
-            const url = URL.createObjectURL(pdf);
-            Object.assign(document.createElement('a'), { href: url, download: `settlement-${id}.pdf` }).click();
-            setTimeout(() => URL.revokeObjectURL(url), 60_000);
-        },
+        onSuccess: (pdf) => saveFile(pdf, `settlement-${id}.pdf`),
     });
     return (
         <div>

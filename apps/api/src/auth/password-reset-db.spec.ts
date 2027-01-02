@@ -87,7 +87,7 @@ describeWithDb('Forgotten password on MariaDB', () => {
     expect(await left(ana.id)).toEqual([0, 0, 0]);
     expect(await left(bob.id)).toEqual([1, 1, 1]);
     expect(await row(bob.id)).toMatchObject({ password: hash, remember_token: 'r', email_verified_at: null });
-    expect(mail.sendPasswordChanged.mock.calls).toEqual([[ana.email]]);
+    expect(mail.sendPasswordChanged.mock.calls).toEqual([[ana.email, true]]);
 
     await expect(passwords.reset(link, 'third-password')).rejects.toThrow(REFUSED);
     await signIn(ana.email, NEW);

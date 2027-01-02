@@ -108,8 +108,22 @@ describe('Phase 0.6 — EmailService', () => {
     const [{ to, html, text }] = sendSpy.mock.calls[0] as any;
     expect(to).toBe('ana@example.com');
     for (const part of [html, text]) expect(part).toMatch(/https?:\/\/[^/]+\/reset-password#token=a\.b_c-d\.e/);
-    await svc.sendPasswordChanged('ana@example.com');
-    expect((sendSpy.mock.calls[1] as any)[0].text).toContain('/forgot-password');
+    for (const byLink of [true, false]) await svc.sendPasswordChanged('ana@example.com', byLink);
+    const [, [first], [second]] = sendSpy.mock.calls as any;
+    for (const mail of [first, second]) expect(mail.text).toContain('/forgot-password');
+    expect([first, second].map((mail) => mail.text.includes('password of this mailbox'))).toEqual([true, false]); // only then somebody read the mailbox
+    sendSpy.mockRestore();
+  });
+
+  it('EM9: a new address gets a link with its code behind the #, and the old one learns no new address', async () => {
+    const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
+    await svc.sendEmailChange('new@example.com', 'a.b_c-d.e');
+    await svc.sendEmailChanged('old@example.com');
+    const [[first], [second]] = sendSpy.mock.calls as any;
+    expect(first.to).toBe('new@example.com');
+    for (const part of [first.html, first.text]) expect(part).toMatch(/https?:\/\/[^/]+\/confirm-email#token=a\.b_c-d\.e/);
+    expect(second.to).toBe('old@example.com');
+    expect(second.text).not.toContain('new@example.com');
     sendSpy.mockRestore();
   });
 });

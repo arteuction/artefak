@@ -15,6 +15,7 @@
 import { jest } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
+import { AccountService } from './account.service';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { PasswordResetService } from './password-reset.service';
@@ -48,13 +49,15 @@ const makeReq = (overrides: object = {}) => ({
   ...overrides,
 });
 
+const mockAccounts = { changePassword: jest.fn() as any, sendEmailLink: jest.fn() as any, confirmEmail: jest.fn() as any, signOutEverywhere: jest.fn() as any };
+
 describe('Phase 0.3V — AuthController', () => {
   let ctrl: AuthController;
 
   beforeAll(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AuthController],
-      providers: [{ provide: AuthService, useValue: mockAuthService }, { provide: PasswordResetService, useValue: mockPasswords }],
+      providers: [{ provide: AuthService, useValue: mockAuthService }, { provide: PasswordResetService, useValue: mockPasswords }, { provide: AccountService, useValue: mockAccounts }],
     }).compile();
     ctrl = module.get(AuthController);
   });
@@ -171,5 +174,39 @@ describe('Phase 0.3V — AuthController', () => {
     expect(mockAuthService.revokeToken).toHaveBeenCalledWith('old');
     expect(res.clearCookie).toHaveBeenCalledWith('refresh_token', { path: '/api/v1/auth' });
     expect(res.cookie).not.toHaveBeenCalled();
+  });
+
+  const me = { id: 7, role: 'buyer' as const, email: 'u@test.com', emailVerifiedAt: null };
+
+  it('AC13: change-password — a new session for this browser only when it worked', async () => {
+    const res = makeRes();
+    await expect(ctrl.changePassword(me, { current_password: 'old', password: 'short' }, makeReq() as any, res as any)).rejects.toThrow(BadRequestException);
+    expect(mockAccounts.changePassword).not.toHaveBeenCalled();
+    mockAccounts.changePassword.mockRejectedValueOnce(new Error('wrong'));
+    await expect(ctrl.changePassword(me, { current_password: 'old', password: 'password123' }, makeReq() as any, res as any)).rejects.toThrow('wrong');
+    expect(mockAuthService.issueTokenPair).not.toHaveBeenCalled();
+
+    mockAccounts.changePassword.mockResolvedValueOnce(me);
+    mockAuthService.issueTokenPair.mockResolvedValueOnce({ accessToken: 'tok', refreshToken: 'ref' });
+    expect(await ctrl.changePassword(me, { current_password: 'old', password: 'password123' }, makeReq() as any, res as any)).toEqual({ access_token: 'tok' });
+    expect(mockAccounts.changePassword).toHaveBeenLastCalledWith(7, 'old', 'password123');
+    expect(res.cookie).toHaveBeenCalledWith('refresh_token', 'ref', expect.any(Object));
+    expect(mockAuthService.logAuthEvent).toHaveBeenCalledWith(7, 'password_change', '127.0.0.1');
+  });
+
+  it('AC14: change-email and its link — for the person who is signed in', async () => {
+    await expect(ctrl.changeEmail(me, { password: 'x', email: 'a@test.com,b@test.com' })).rejects.toThrow(BadRequestException);
+    expect(await ctrl.changeEmail(me, { password: 'x', email: ' new@test.com ' })).toEqual({ sent: true });
+    expect(mockAccounts.sendEmailLink.mock.calls).toEqual([[7, 'x', 'new@test.com']]);
+    await expect(ctrl.confirmEmailChange(me, { token: 5 }, makeReq() as any)).rejects.toThrow(BadRequestException);
+    expect(await ctrl.confirmEmailChange(me, { token: 't' }, makeReq() as any)).toEqual({ changed: true });
+    expect(mockAccounts.confirmEmail.mock.calls).toEqual([[7, 't']]);
+  });
+
+  it('AC15: logout-all — ends every session and this one', async () => {
+    const res = makeRes();
+    await ctrl.logoutAll(me, res as any);
+    expect(mockAccounts.signOutEverywhere).toHaveBeenCalledWith(7);
+    expect(res.clearCookie).toHaveBeenCalledWith('refresh_token', { path: '/api/v1/auth' });
   });
 });

@@ -24,7 +24,7 @@ const server: AxiosAdapter = async (config: InternalAxiosRequestConfig) => {
         if (status >= 400) throw new AxiosError('refused', undefined, config, null, response);
         return response;
     };
-    if (config.url?.endsWith('/auth/login') || config.url?.endsWith('/auth/refresh')) {
+    if (config.url?.endsWith('/auth/login') || config.url?.endsWith('/auth/refresh') || (config.url?.endsWith('/auth/change-password') && sent === `Bearer ${accepted}`)) {
         if (config.url.endsWith('login') && loginStatus !== 200) return answer(loginStatus);
         if (config.url.endsWith('refresh') && refreshStatus !== 200) return answer(refreshStatus);
         accepted = token(++issued, 15);
@@ -146,6 +146,24 @@ describe('session with the NestJS API', () => {
         refreshStatus = 401;
         await auth.logout();
         expect(localStorage.getItem('signed_in')).toBeNull();
+    });
+
+    it('a new password brings a new session, and a refresh waits for it', async () => {
+        await auth.login('a@b.c', 'secret');
+        const locks: string[] = [];
+        let last = Promise.resolve<unknown>(undefined);
+        const request = (name: string, work: () => Promise<unknown>) => { locks.push(name); last = last.then(work, work); return last; };
+        vi.stubGlobal('navigator', { locks: { request } });
+        await auth.changePassword('secret', 'other');
+        expect(await auth.getAuthUser()).toMatchObject({ id: 1 });
+        expect(seen).toEqual(['post /api/v1/auth/login', 'post /api/v1/auth/change-password +token', 'get /me +token']);
+        expect(locks).toEqual(['session-refresh']);
+
+        session.setAccessToken(token(8, 10)); // the session was ended on another device
+        refreshStatus = 401;
+        await expect(auth.changePassword('secret', 'other')).rejects.toMatchObject({ response: { status: 401 } });
+        expect(session.hasSession()).toBe(false);
+        vi.unstubAllGlobals();
     });
 
     it('passes on why a login failed', async () => {

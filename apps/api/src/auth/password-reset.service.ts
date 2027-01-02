@@ -5,8 +5,8 @@ import { createHash, createHmac } from 'node:crypto';
 import { EmailService } from '../email/email.service';
 import { PrismaService } from '../prisma.service';
 import { BidGateway } from '../realtime/bid.gateway';
-import { hashPassword, retryOnDeadlock } from './auth.service';
 import { isErased } from './erased-user';
+import { replacePassword } from './replace-password';
 
 const HOUR = 60 * 60; // seconds. A link works this long
 const LINKS_PER_HOUR = 5; // for one account, from all visitors together
@@ -54,28 +54,12 @@ export class PasswordResetService {
   /** Sets the password and ends every session of the account, in both applications. Returns the id of the account. */
   async reset(token: string, password: string): Promise<number> {
     const user = await this.owner(token);
-    const hash = user && await hashPassword(password);
-    const done = hash && await retryOnDeadlock(() => this.prisma.$transaction(async (tx) => {
-      const now = new Date();
-      // The old password in the condition: of two requests with the same link only one succeeds.
-      const { count } = await tx.user.updateMany({
-        where: { id: user.id, email: user.email, password: user.password },
-        data: { password: hash, remember_token: null, updated_at: now },
-      });
-      if (count === 0) return false;
-      await tx.user.updateMany({ where: { id: user.id, email_verified_at: null }, data: { email_verified_at: now } }); // the link was in this mailbox
-      // Deleted, not revoked: a revoked token that comes back means theft and would end the new sessions too.
-      await tx.refresh_tokens.deleteMany({ where: { user_id: user.id } });
-      await tx.sessions.deleteMany({ where: { user_id: user.id } });
-      await tx.personal_access_tokens.deleteMany({ where: { tokenable_type: 'App\\Models\\User', tokenable_id: user.id } });
-      return true;
-    }, { isolationLevel: 'ReadCommitted' }));
+    const done = user && await replacePassword(this.prisma, user, password, true); // the link was in this mailbox
     if (!done) throw new BadRequestException('This link is wrong or too old, or it was used already.');
 
-    // Access tokens stop by themselves, because they carry a mark of the old password.
     await this.live.disconnectUser(Number(user.id))
       .catch((error: Error) => this.logger.warn(`Live connections of user ${user.id} were not ended: ${error.message}`));
-    void this.email.sendPasswordChanged(user.email)
+    void this.email.sendPasswordChanged(user.email, true)
       .catch((error: Error) => this.logger.warn(`E-mail about the new password of user ${user.id} failed: ${error.message}`));
     return Number(user.id);
   }

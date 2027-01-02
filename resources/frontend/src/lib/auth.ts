@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { api } from './api';
-import { API_BASE, currentToken, hasSession, isStatus, setAccessToken } from './session';
+import { API_BASE, currentToken, hasSession, isStatus, replaceSession, setAccessToken } from './session';
 
 export type AuthUser = {
     id: number;
@@ -41,6 +41,32 @@ export async function requestPasswordReset(email: string): Promise<void> {
 /** Ends every session of the account, and the one of this browser. */
 export async function resetPassword(token: string, password: string): Promise<void> {
     await axios.post(`${API_BASE}/auth/reset-password`, { token, password }, { withCredentials: true });
+    setAccessToken(null);
+}
+
+/** Signs out every other device. This browser goes on with a new session. */
+export async function changePassword(current: string, password: string): Promise<void> {
+    await replaceSession('/auth/change-password', { current_password: current, password });
+}
+
+/** Sends a link to the new address. Nothing changes before somebody opens it. */
+export async function requestEmailChange(password: string, email: string): Promise<void> {
+    await api.post('/auth/change-email', { password, email });
+}
+
+/** Only for somebody who is signed in to the account that asked for it. */
+export async function confirmEmailChange(token: string): Promise<void> {
+    await api.post('/auth/confirm-email-change', { token });
+}
+
+export async function logoutEverywhere(): Promise<void> {
+    await api.post('/auth/logout-all', null, { withCredentials: true });
+    setAccessToken(null);
+}
+
+/** Cannot be undone. Refused while a sale still needs this person. */
+export async function eraseAccount(password: string): Promise<void> {
+    await api.post('/me/erasure-request', { password });
     setAccessToken(null);
 }
 

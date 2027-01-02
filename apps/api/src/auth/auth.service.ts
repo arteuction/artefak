@@ -46,6 +46,8 @@ function normalizeBcryptHash(hash: string): string {
   return hash.startsWith('$2y$') ? '$2b$' + hash.slice(4) : hash;
 }
 
+export const samePassword = (password: string, hash: string): Promise<boolean> => bcrypt.compare(password, normalizeBcryptHash(hash));
+
 /** Stored with the prefix of PHP: both applications read this table, and Laravel refuses `$2b$`. */
 export const hashPassword = async (password: string): Promise<string> => '$2y$' + (await bcrypt.hash(password, 12)).slice(4);
 
@@ -73,7 +75,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
-    const valid = await bcrypt.compare(password, normalizeBcryptHash(user.password));
+    const valid = await samePassword(password, user.password);
     if (!valid) {
       throw new UnauthorizedException('Invalid credentials');
     }
@@ -164,6 +166,8 @@ export class AuthService {
     }, { isolationLevel: 'ReadCommitted' }));
 
     if (pair === null) {
+      // Deleted since it was read: somebody has just changed the password or signed out everywhere. The new sessions stay.
+      if (await this.prisma.refresh_tokens.count({ where: { id: row.id } }) === 0) throw new UnauthorizedException('Refresh token not found');
       // A used token came back: assume theft and end every session of its owner.
       await retryOnDeadlock(() => this.revokeAllForUser(Number(row.user_id)));
       throw new ForbiddenException('Refresh token reuse detected');

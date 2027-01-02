@@ -28,3 +28,6 @@ export interface TokenPair {
   accessToken: string;
   refreshToken: string;
 }
+
+/** What AuthController writes into the audit log for everybody who has an account. */
+export const SIGN_INS = ['register', 'login', 'logout', 'password_reset', 'password_change', 'email_change'];

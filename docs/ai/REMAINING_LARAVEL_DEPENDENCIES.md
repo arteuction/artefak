@@ -313,6 +313,15 @@ Two routes in NestJS did not do what they said:
 - Asking for a confirmation link used a table that no migration creates, so it failed. It would also have returned the code in its answer, which confirms any address. The link is now signed, works for 24 hours and goes only to the mailbox.
 - Sign-in was meant to allow 10 attempts per minute, but the setting had no effect and only the general limit of 120 applied. The limits of Laravel now apply: 10 for sign-in, registration and checkout, 30 for bids and scans, 60 for visits.
 
+A person changes their own account on `/account` (tested on MariaDB in `auth/account-db.spec.ts`):
+
+- **Password** (`POST /auth/change-password`): needs the current one. Every other session ends, in both applications, and the person gets an e-mail.
+- **E-mail address** (`POST /auth/change-email`, then `POST /auth/confirm-email-change`): needs the current password. The address changes only when the link in the new mailbox is opened by somebody who is signed in to the account, so a typing mistake does not give the account to a stranger. The link works once and for one hour. The old address gets a notice, and links that were sent to it before stop working.
+- **Name** (`PATCH /me`), **sign out everywhere** (`POST /auth/logout-all`, now also the sessions and tokens of Laravel) and **a copy of the data** (`GET /me/export`, now also the artist profile, applications, consignments, sales, deliveries, books, reviews and consents). Access tokens of other devices still work for up to 15 minutes after signing out everywhere.
+- **Deleting the account** (`POST /me/erasure-request`): needs the current password now, also under `/my`. It is refused while the person leads an undecided auction, has a work for sale, or takes part in a sale that is not paid or delivered. A sale whose whole payment was given back does not count. Their open offers and consignments end, and prepared lots are archived. The log of sign-ins loses their IP addresses. Their works stay public without the name. The share of an artist that was never paid out does not prevent it, because no code settles those lines yet. The page asks the person to write first.
+
+The current password can be tried 10 times an hour for one account.
+
 `TRUST_PROXY` names the proxies that may report the address of a visitor. The default is a proxy on the same machine. With a proxy elsewhere it must be set, or all visitors share one limit.
 
 ### Images
