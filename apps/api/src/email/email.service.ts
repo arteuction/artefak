@@ -132,6 +132,12 @@ export class EmailService {
     ], { label: 'See your consignments', path: '/gallery/consignments' });
   }
 
+  sendReportAnswered(to: string, answer: { title: string | null; text: string }): Promise<void> {
+    return this.letter(to, 'Our answer to your report', [
+      `We have looked at the problem that you reported${answer.title ? ` with "${answer.title}"` : ''}.`, `Our answer: ${answer.text}`,
+    ], { label: 'See your reports', path: '/reports' });
+  }
+
   /** `sells`: the role can add works. The one of a curator, for example, cannot. */
   sendApplicationReviewed(to: string, { approved, note, sells }: { approved: boolean; note: string | null; sells: boolean }): Promise<void> {
     const remark = note ? [`A note from us: ${note}`] : [];

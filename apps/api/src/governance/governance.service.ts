@@ -147,7 +147,7 @@ export class GovernanceService {
   async exportData(userId: number) {
     const id = BigInt(userId);
     const lots = { artworks: { user_id: id, deleted_at: null } };
-    const [subject, artworks, offers, bids, donations, impact, watchlist, sales, wins, artist_profile, consignments, deliveries, direct_deliveries, book_purchases, books, book_reviews, consents, lots_for_sale] = await Promise.all([
+    const [subject, artworks, offers, bids, donations, impact, watchlist, sales, wins, artist_profile, consignments, deliveries, direct_deliveries, book_purchases, books, book_reviews, consents, reports, lots_for_sale] = await Promise.all([
       this.prisma.user.findUniqueOrThrow({ where: { id }, select: { id: true, name: true, email: true, role: true, created_at: true } }),
       this.prisma.artworks.findMany({ where: lots.artworks, select: { id: true, title: true, medium: true, year_created: true, status: true, created_at: true } }),
       this.prisma.sell_now_offers.findMany({ where: { buyer_id: id }, select: {
@@ -170,6 +170,7 @@ export class GovernanceService {
       this.prisma.book_entitlements.findMany({ where: { user_id: id }, select: { book_id: true, source: true, granted_at: true, revoked_at: true } }),
       this.prisma.book_reviews.findMany({ where: { user_id: id, deleted_at: null }, select: { book_id: true, rating: true, headline: true, body: true, is_approved: true, created_at: true } }),
       this.prisma.user_consents.findMany({ where: { user_id: id }, select: { consented_at: true, withdrawn_at: true, ip_address: true, user_agent: true, governance_policies: { select: { type: true, version: true } } } }),
+      this.prisma.disputes.findMany({ where: { opened_by: id }, select: { id: true, type: true, description: true, status: true, resolution: true, created_at: true, resolved_at: true } }),
       this.prisma.art_lots.findMany({ where: lotsOf(id), select: {
         id: true, artwork_id: true, sale_mode: true, status: true, starting_bid_cents: true, reserve_price_cents: true, currency: true, created_at: true, closed_at: true,
         sell_now_offers: { where: { status: { in: ['accepted', 'paid', 'delivered', 'closed'] } }, select: { status: true, agreed_price_cents: true } },
@@ -185,7 +186,7 @@ export class GovernanceService {
     return {
       exported_at: new Date().toISOString(), schema_version: '1.0',
       subject, artworks, sell_now_offers: offers, bids, donations, ledger_entries: ledger, impact_events: impact, watchlist,
-      artist_profile, consignments, deliveries: [...deliveries, ...direct_deliveries], book_purchases, books, book_reviews, consents,
+      artist_profile, consignments, deliveries: [...deliveries, ...direct_deliveries], book_purchases, books, book_reviews, consents, reports,
       sales: lots_for_sale.map(({ auction_items, ...lot }) => ({
         ...lot, auction_items: auction_items.map((item) => ({ fulfillment_status: item.fulfillment_status, price_cents: item.bids_auction_items_winning_bid_idTobids?.amount_cents ?? null })),
       })),

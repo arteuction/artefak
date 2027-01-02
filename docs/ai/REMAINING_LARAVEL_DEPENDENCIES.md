@@ -629,3 +629,14 @@ A buyer of a direct sale gives an address on the page of their offers after the 
 The address is in a table of its own, `direct_sale_deliveries` (Prisma migration `20270102000001`), which Laravel does not know. The status of the offer stays `paid` while the work is on its way, because the column has no other word for it.
 
 The buyer and the seller get an e-mail when a direct sale is paid, and the buyer one when the work is sent. They go out with the other e-mails of events, so a mail server that is down for a while loses none of them. Before, the buyer got one that named the work only by the number of the offer.
+
+## Section V: People can report a problem (2027-01-02)
+
+The server could take disputes, but no page let anybody open one. Now there is **Report a problem** beside every bought work that was paid or won and beside every sold work, and `/reports` shows what somebody has reported and our answers. The staff sees the title of the work in its list of disputes.
+
+- The text with which the staff resolves or dismisses a dispute goes to the person who opened it by e-mail. The form says so.
+- Admins hear about reports that nobody has looked at for a day (`report_waiting`), together with the other alerts.
+- The download of the own data contains the reports.
+- `GET /disputes?mine=1` gives staff only their own.
+
+A report does not stop a delivery or a payout. Only a dispute at the bank does that. Whether a report should do it too is a decision for the owner of the platform.

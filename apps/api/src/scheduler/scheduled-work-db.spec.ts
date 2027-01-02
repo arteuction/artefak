@@ -168,6 +168,25 @@ describeWithDb('Scheduled work on MariaDB', () => {
     expect(changes.text).toContain('Gallery "One" looked at');
   });
 
+  it('whoever reported a problem hears the answer', async () => {
+    const lot = await lotOf({ sale_mode: 'sell_now' });
+    const offer = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: bob, offered_price_cents: 100n, status: 'paid' } });
+    const { title } = await db.artworks.findUniqueOrThrow({ where: { id: artworkId } });
+    const ids: bigint[] = [];
+    try {
+      for (const subject of [{ sell_now_offer_id: offer.id }, { art_lot_id: 999_999_999n }]) { // the second one is about something that is gone
+        const { id } = await db.disputes.create({ data: { type: 'other', description: P, opened_by: bob, status: 'resolved', resolution: 'We send a new frame', ...subject } });
+        ids.push(id);
+        await append('dispute.resolved', id, {});
+      }
+      await events.dispatch();
+      const texts = mails().map(({ text }) => text);
+      expect(mails().map(({ to }) => to)).toEqual([`${P}_bob`, `${P}_bob`]);
+      expect(texts[0]).toContain(`with "${title}"`);
+      for (const text of texts) expect(text).toMatch(/Our answer: We send a new frame[\s\S]*\/reports$/);
+    } finally { await db.disputes.deleteMany({ where: { id: { in: ids } } }); }
+  });
+
   it('a direct sale: both hear of the payment, and the buyer of the shipment', async () => {
     const lot = await lotOf({ sale_mode: 'sell_now', consignor_id: ana });
     const offer = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: bob, offered_price_cents: 90_000n, agreed_price_cents: 95_005n, status: 'paid' } });

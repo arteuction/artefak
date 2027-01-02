@@ -8,6 +8,7 @@ import { day } from '@/lib/format';
 import { useAuth } from '@/context/AuthContext';
 import DeliveryAddress from '@/components/DeliveryAddress';
 import Pages from '@/components/Pages';
+import ReportProblem from '@/components/ReportProblem';
 import { Badge, Button, EmptyState, Spinner } from '@/components/ui';
 
 const STATUS_VARIANT: Record<string, 'default' | 'live' | 'sold' | 'draft' | 'auction'> = {
@@ -244,6 +245,7 @@ export default function OfferListPage() {
                             {!offer.refunded && (offer.status === 'paid' || (offer.delivery && ['delivered', 'closed'].includes(offer.status))) && (
                                 <DeliveryAddress title={offer.artwork?.title ?? 'the work'} url={`/sell-now-offers/${offer.id}/shipping-address`} address={offer.delivery ?? null} onSaved={refreshOffers} />
                             )}
+                            {purchase(offer) && <ReportProblem as="buyer" title={offer.artwork?.title ?? 'the work'} about={{ sell_now_offer_id: offer.id }} />}
                         </div>
                     ))}
                 </div>

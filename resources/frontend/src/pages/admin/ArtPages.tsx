@@ -167,7 +167,7 @@ export function ConsignmentsPage() {
 
 type Dispute = {
     id: number; type: string; status: string; description: string; resolution: string | null; resolved_at: string | null; created_at: string | null;
-    opened_by: Named; assigned_to: Named;
+    opened_by: Named; assigned_to: Named; artwork: { title: string; slug: string } | null;
     art_lot_id: number | null; auction_item_id: number | null; sell_now_offer_id: number | null; ownership_transfer_id: number | null;
 };
 
@@ -178,6 +178,7 @@ export function DisputesPage() {
             filters={[{ param: 'status', label: 'Status', values: ['open', 'under_review', 'resolved', 'dismissed'] }]}
             columns={[
                 { head: 'Type', cell: (row) => words(row.type) },
+                { head: 'Artwork', cell: (row) => row.artwork && <Link to={`/artworks/${row.artwork.slug}`} className="underline underline-offset-2">{row.artwork.title}</Link> },
                 { head: 'Status', cell: (row) => <Status value={row.status} /> },
                 { head: 'Opened by', cell: (row) => row.opened_by?.name },
                 { head: 'Assigned to', cell: (row) => row.assigned_to?.name },
@@ -194,8 +195,8 @@ export function DisputesPage() {
                 return (
                     <>
                         {row.assigned_to?.id !== user?.id && <Action label="Assign to me" about={about} run={() => api.post(`/disputes/${row.id}/assign`, { user_id: user?.id })} />}
-                        <Action label="Resolve" about={about} note="What was decided" run={finish('resolved')} />
-                        <Action label="Dismiss" about={about} note="Why it is dismissed" run={finish('dismissed')} />
+                        <Action label="Resolve" about={about} note="What was decided (the person who reported it gets this by e-mail)" run={finish('resolved')} />
+                        <Action label="Dismiss" about={about} note="Why it is dismissed (the person who reported it gets this by e-mail)" run={finish('dismissed')} />
                     </>
                 );
             }} />

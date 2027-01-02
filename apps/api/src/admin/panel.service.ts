@@ -4,6 +4,7 @@ import { recordAudit } from './audit';
 import { ARTWORK_EVIDENCE_TYPES } from '../artwork/artwork-view';
 import { oneOf } from '../common/input';
 import { containing, filterOf, idOf, paged, searchText } from '../common/paged';
+import { disputedWorks } from '../dispute/disputed-works';
 import { PrismaService } from '../prisma.service';
 import { unpaidSales } from '../sell-now/unpaid-sale.service';
 
@@ -236,8 +237,8 @@ export class PanelService {
     const where: Prisma.disputesWhereInput = filterOf(query, 'status', DISPUTE_STATUSES);
     if (q) where.opened_by = { in: (await this.prisma.user.findMany({ where: { name: containing(q) }, select: { id: true } })).map(({ id }) => id) };
     const page = await paged(this.prisma.disputes, { where, orderBy: newest }, query);
-    const people = await this.people(page.data.flatMap((row) => [row.opened_by, row.assigned_to]));
-    return { ...page, data: page.data.map((row) => ({ ...row, opened_by: people(row.opened_by), assigned_to: people(row.assigned_to) })) };
+    const [people, work] = await Promise.all([this.people(page.data.flatMap((row) => [row.opened_by, row.assigned_to])), disputedWorks(this.prisma, page.data)]);
+    return { ...page, data: page.data.map((row) => ({ ...row, artwork: work(row), opened_by: people(row.opened_by), assigned_to: people(row.assigned_to) })) };
   }
 
   /** The names behind the ids of one page. */

@@ -4,6 +4,7 @@ import { isStaffRole } from '../art-lot/lot-rules';
 import { oneOf, optionalText, text, whole } from '../common/input';
 import { filterOf, paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
+import { disputedWorks } from './disputed-works';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 
 const DISPUTE_STATUSES = ['open', 'under_review', 'resolved', 'dismissed'] as const;
@@ -19,10 +20,10 @@ const isClosed = (dispute: disputes) => dispute.status === 'resolved' || dispute
 export class DisputeService {
   constructor(private readonly prisma: PrismaService) {}
 
-  /** Staff see all, everybody else the disputes that they opened. */
+  /** Staff see all, or with `mine` only their own. Everybody else sees the disputes that they opened. */
   async listDisputes(userId: number, role: string, query: Json = {}) {
-    return paged(this.prisma.disputes, {
-      where: { ...filterOf(query, 'status', DISPUTE_STATUSES), ...filterOf(query, 'type', TYPES), ...(isStaffRole(role) ? {} : { opened_by: BigInt(userId) }) },
+    const page = await paged(this.prisma.disputes, {
+      where: { ...filterOf(query, 'status', DISPUTE_STATUSES), ...filterOf(query, 'type', TYPES), ...(isStaffRole(role) && query.mine !== '1' ? {} : { opened_by: BigInt(userId) }) },
       select: {
         id: true, type: true, status: true, description: true, resolution: true,
         art_lot_id: true, auction_item_id: true, sell_now_offer_id: true, ownership_transfer_id: true,
@@ -30,6 +31,8 @@ export class DisputeService {
       },
       orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
     }, query);
+    const work = await disputedWorks(this.prisma, page.data);
+    return { ...page, data: page.data.map((dispute) => ({ ...dispute, artwork: work(dispute) })) };
   }
 
   async getDispute(disputeId: number, userId: number, role: string) {

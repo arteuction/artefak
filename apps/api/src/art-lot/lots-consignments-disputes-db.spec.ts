@@ -433,7 +433,10 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
         status: 'dismissed', resolved_by: BigInt(admin.id), evidence: [{ type: 'photo', document_path: 'a.jpg', notes: null }],
         opener: { id: BigInt(other.id), name: expect.any(String) }, assignee: { id: BigInt(admin.id), name: expect.any(String) },
       });
-      expect((await disputes.listDisputes(other.id, 'buyer', { status: 'dismissed' })).data.find((row) => row.id === BigInt(id))).toMatchObject({ resolution: 'No proof', ownership_transfer_id: null });
+      expect((await disputes.listDisputes(other.id, 'buyer', { status: 'dismissed' })).data.find((row) => row.id === BigInt(id))).toMatchObject({ resolution: 'No proof', ownership_transfer_id: null, artwork: { slug: expect.stringContaining(P) } });
+      const all = async (query: object) => (await disputes.listDisputes(admin.id, 'admin', { ...query, status: 'dismissed' })).data.map((row) => row.id);
+      expect(await all({})).toContain(BigInt(id));
+      expect(await all({ mine: '1' })).not.toContain(BigInt(id)); // staff can ask for their own
       expect((await disputes.listDisputes(owner.id, 'buyer')).data.map((row) => row.id)).not.toContain(BigInt(id));
       await expect(disputes.attachEvidence(id, other.id, 'buyer', { type: 'photo' })).rejects.toThrow(UnprocessableEntityException);
       expect(await events('Dispute', id)).toEqual(['dispute.opened', 'dispute.assigned', 'dispute.dismissed']);

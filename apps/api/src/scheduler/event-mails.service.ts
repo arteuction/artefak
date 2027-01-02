@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { nextBidCents } from '../auction/next-bid';
 import { isErased } from '../auth/erased-user';
+import { disputedWorks } from '../dispute/disputed-works';
 import { EmailService } from '../email/email.service';
 import { claimMail, sendClaimed } from '../email/mail-record';
 import { PrismaService } from '../prisma.service';
@@ -30,6 +31,8 @@ export class EventMailsService {
       case 'payment.confirmed':              return this.salePaid(event, payload);
       case 'offer.accepted':                 return this.offerAccepted(event, BigInt(payload.offer_id as number));
       case 'consignment.changes_requested':  return this.changesRequested(event, String(payload.reason ?? ''));
+      case 'dispute.resolved':
+      case 'dispute.dismissed':              return this.reportAnswered(event);
       case 'artist_application.approved':
       case 'artist_application.rejected':    return this.applicationReviewed(event);
     }
@@ -178,6 +181,16 @@ export class EventMailsService {
     if (!consignment) return;
     await this.once(event, consignment.users_consignments_owner_idTousers, (to) =>
       this.email.sendConsignmentChanges(to, { title: consignment.artworks.title, gallery: consignment.galleries?.name ?? null, reason }));
+  }
+
+  /** To the person who reported the problem. */
+  private async reportAnswered(event: StoredEvent): Promise<void> {
+    const dispute = await this.prisma.disputes.findUnique({ where: { id: event.aggregate_id } });
+    if (!dispute?.resolution) return;
+    const [person, work] = await Promise.all([this.prisma.user.findUnique({ where: { id: dispute.opened_by }, ...PERSON }), disputedWorks(this.prisma, [dispute])]);
+    if (!person) return;
+    const answer = { title: work(dispute)?.title ?? null, text: dispute.resolution };
+    await this.once(event, person, (to) => this.email.sendReportAnswered(to, answer));
   }
 
   private async applicationReviewed(event: StoredEvent): Promise<void> {

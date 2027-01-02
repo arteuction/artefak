@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import CardForm from '@/components/CardForm';
 import DeliveryAddress from '@/components/DeliveryAddress';
+import ReportProblem from '@/components/ReportProblem';
 import { Badge, Button, EmptyState, Spinner } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { api, imageUrl } from '@/lib/api';
@@ -114,6 +115,7 @@ export default function WonLotsPage() {
                                     </div>
                                 )}
                                 {!lot.refunded && (lot.fulfillment_status === 'paid' || lot.delivery) && <DeliveryAddress title={lot.artwork.title} url={`/auction-items/${lot.id}/shipping-address`} address={lot.delivery} onSaved={refresh} />}
+                                {lot.fulfillment_status !== 'none' && <ReportProblem as="buyer" title={lot.artwork.title} about={{ auction_item_id: lot.id }} />}
                             </div>
                         </li>
                     );

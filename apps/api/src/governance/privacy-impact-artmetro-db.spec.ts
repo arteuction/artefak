@@ -120,13 +120,15 @@ describeWithDb('Privacy, impact and ArtMetro on MariaDB', () => {
     const policy = await db.governance_policies.create({ data: { type: 'privacy_policy', version: `${P}2`, effective_from: new Date(), is_active: false } });
     await db.user_consents.create({ data: { ...own, governance_policy_id: policy.id, consented_at: new Date(), ip_address: '10.0.0.2' } });
     const delivery = await db.auction_fulfillments.create({ data: { auction_item_id: id.item, winner_user_id: id.staff, shipping_name: 'S', shipping_line1: 'Street 1', shipping_city: 'Vidin', shipping_postal_code: '3700', shipping_country: 'BG' } });
+    const report = await db.disputes.create({ data: { type: 'other', description: 'Torn', opened_by: id.staff, resolved_by: reviewer } });
     const data = await governance.exportData(user);
     expect(data).toMatchObject({
       artist_profile: { display_name: 'Staff', bio: 'b', artist_applications: [{ motivation: 'm' }] }, consents: [{ ip_address: '10.0.0.2', governance_policies: { version: `${P}2` } }],
-      deliveries: [{ shipping_line1: 'Street 1' }], consignments: [], book_purchases: [], books: [], book_reviews: [],
+      deliveries: [{ shipping_line1: 'Street 1' }], consignments: [], book_purchases: [], books: [], book_reviews: [], reports: [{ description: 'Torn' }],
     });
     expect(JSON.stringify(data, (_, value) => (typeof value === 'bigint' ? Number(value) : value))).not.toContain('reviewed_by');
     expect((await governance.exportData(n('buyer'))).deliveries).toEqual([]);
+    await db.disputes.delete({ where: { id: report.id } });
     await db.auction_fulfillments.delete({ where: { id: delivery.id } });
     await db.artist_applications.deleteMany({ where: { artist_profile_id: profile.id } });
     await db.artist_profiles.delete({ where: { id: profile.id } });
