@@ -230,12 +230,32 @@ describeWithDb('Scheduled work on MariaDB', () => {
     await db.domain_events.deleteMany({ where: { id: { in: ids } } });
   });
 
+  const counts = async () => {
+    gateway.emitAdminAlert.mockReset();
+    await alerts.check();
+    return Object.fromEntries((gateway.emitAdminAlert.mock.calls as any[]).map(([a]) => [a.alert_type, a.context.count])) as Record<string, number>;
+  };
+
+  it('operators hear about missing policies and disputes that wait', async () => {
+    const { escalation_waiting: waiting = 0 } = await counts();
+    const missing = (await counts()).policy_missing ?? 0;
+    const policy = (type: 'terms_of_service' | 'privacy_policy') => db.governance_policies.create({ data: { type, version: P, effective_from: new Date(), is_active: true } });
+    const { id } = await db.disputes.create({ data: { type: 'x', description: P, opened_by: ana } });
+    try {
+      await policy('terms_of_service'); await policy('privacy_policy');
+      for (const days of [6, 8]) await db.dispute_escalations.create({ data: { dispute_id: id, escalated_by: ana, created_at: new Date(Date.now() - days * 86_400_000) } });
+      const now = await counts();
+      expect(missing).toBeLessThanOrEqual(2);
+      expect(now).not.toHaveProperty('policy_missing');
+      expect(now.escalation_waiting).toBe(waiting + 1);
+    } finally {
+      await db.disputes.delete({ where: { id } }); // its escalations go with it
+      await db.governance_policies.deleteMany({ where: { version: P } });
+    }
+    expect((await counts()).policy_missing ?? 0).toBe(missing);
+  });
+
   it('operators hear about work that needs them: every time in the room, once in the log', async () => {
-    const counts = async () => {
-      gateway.emitAdminAlert.mockReset();
-      await alerts.check();
-      return Object.fromEntries((gateway.emitAdminAlert.mock.calls as any[]).map(([a]) => [a.alert_type, a.context.count])) as Record<string, number>;
-    };
     const before = await counts();
     const old = new Date(Date.now() - 11 * 60_000);
     await db.$transaction(async (tx) => {

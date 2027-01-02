@@ -13,7 +13,7 @@ _The 2026-11-03 version listed Stripe, webhooks, S3, scheduler, Meilisearch, rea
 |---|---|---|
 | PDF generation | `barryvdh/laravel-dompdf` | Settlement statements. NestJS makes them with PDFKit now. The tax receipt of a donor is JSON in Laravel, not a PDF |
 | Admin UI | Filament 4.0 (7 resources) | **No decision made** — hard blocker for retirement |
-| Commands that a person runs | 9 of 15 commands | CSV import of artworks, settlement by hand, governance and conformance reports, release and security checks. All scheduled commands are ported (Section K, Scheduled work) |
+| Commands that a person runs | 8 of 15 commands | None. `catalogue:import-csv` is `node dist/commands/import-artworks.js`, and `governance:health` is two operational alerts. Two commands only serve the tests of Laravel (`settlement:create-test`, `refund:create-test`). The others check the Laravel application itself and leave with it: `cultural:conformance`, `pilot:payment-rehearsal`, `pilot:readiness`, `release:gate`, `security:audit`, `supply-chain:audit`. All scheduled commands are ported (Section K, Scheduled work) |
 | Screen for operational alerts | none | Both applications send alerts to a private live channel that no page shows. NestJS also writes them to the log |
 
 ## Section B: NestJS stubs (route exists, returns placeholder)
@@ -61,7 +61,7 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | S3 book upload/complete vs real bucket | 1–2 | Exists |
 | Retry/DLQ/monitoring design for cron + outbox (or adopt BullMQ) | 3–8 | Decision needed |
 | Lot-closing / bid-expiry load verification | 2–3 | Exists |
-| Commands that a person runs (CSV import, settlement by hand, reports) | 3–5 | Absent; the scheduled ones are ported |
+| Commands that a person runs | 0 | Ported or not needed (Section A) |
 | Realtime reconnect + frontend parity | 3–5 | Exists |
 | Email trigger wiring + parity | 0–1 | Ported and tested on MariaDB; real mail provider not tried |
 | **Admin panel (decision + build)** | 21–34 | Absent, no decision |

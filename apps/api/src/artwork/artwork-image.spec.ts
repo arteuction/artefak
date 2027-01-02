@@ -64,7 +64,7 @@ describe('ArtworkImageService', () => {
         update: async ({ data }: any) => Object.assign(row, data),
         updateMany: async ({ where, data }: any) => { if (where.primary_image_key === row.primary_image_key) Object.assign(row, data); },
       },
-      activity_log: { create: async () => undefined },
+      activity_log: { create: async () => undefined }, $queryRaw: async () => [{ ...row }],
     };
     const artworks = { getEditableArtwork: async (_: string, id: number) => { if (id !== 10) throw new ForbiddenException(); return row; } };
     images = new ArtworkImageService(prisma as any, new S3Service(), artworks as any);

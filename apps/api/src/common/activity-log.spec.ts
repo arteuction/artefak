@@ -74,6 +74,24 @@ describeWithDb('Activity log on MariaDB', () => {
     expect(change).toMatchObject({ causer_type: null, causer_id: null, attribute_changes: { attributes: { ends_at: '2027-01-03T10:00:00.000000Z' }, old: { ends_at: '2027-01-02T10:00:00.000000Z' } } });
   });
 
+  it('a change that somebody else saves at the same moment is not logged twice', async () => {
+    const artworks = new ArtworkService(db);
+    const { id } = await db.artworks.create({ data: { user_id: user, title: 'Wood', slug: `${P}-wood`, medium: 'sculpture', status: 'listed' } as any });
+    let edit!: Promise<unknown>;
+    await db.$transaction(async (tx) => {
+      await tx.artworks.findUnique({ where: { id } });
+      await db.artworks.update({ where: { id }, data: { medium: 'mixed' } }); // not in the entry of the sale
+      await logged(tx, 'artworks', id, () => tx.artworks.update({ where: { id }, data: { status: 'sold' } }));
+      edit = by(Number(user), () => artworks.updateArtwork(String(id), Number(user), 'artist', { title: 'Old wood' }));
+      await new Promise((done) => setTimeout(done, 500)); // the edit waits for the sale
+    }, { isolationLevel: 'ReadCommitted', timeout: 20_000 });
+    await edit;
+    expect((await entries(id)).map((entry) => [entry.causer_id, entry.attribute_changes])).toEqual([
+      [null, { attributes: { status: 'sold' }, old: { status: 'listed' } }],
+      [user, { attributes: { title: 'Old wood' }, old: { title: 'Wood' } }],
+    ]);
+  });
+
   it('a change that fails leaves no entry, also inside a larger transaction', async () => {
     const { id } = await db.artworks.create({ data: { user_id: user, title: 'Stone', slug: `${P}-stone`, medium: 'sculpture', status: 'draft' } as any });
     await expect(db.$transaction(async (tx) => {

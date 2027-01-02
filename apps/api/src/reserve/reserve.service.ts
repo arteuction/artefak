@@ -55,7 +55,7 @@ export class ReserveService {
         idempotencyKey: `reserve.waived:${reserve.id}`,
       });
       return updated;
-    });
+    }, { isolationLevel: 'ReadCommitted' });
   }
 
   /** The seller proposes a price between the highest bid and the reserve. */
@@ -91,7 +91,7 @@ export class ReserveService {
         idempotencyKey: `reserve.counter_offered:${reserve.id}`,
       });
       return updated;
-    });
+    }, { isolationLevel: 'ReadCommitted' });
   }
 
   /** Returns the auction item id. 404 when missing, 403 unless the user is the consignor or staff. */
