@@ -7,7 +7,6 @@ import { MyBooksController } from './my-books.controller';
 import { BookAuthorsController } from './book-authors.controller';
 import { BookFilesController, BookFileCompleteController } from './book-files.controller';
 import { LibraryService } from './library.service';
-import { PrismaService } from '../prisma.service';
 
 @ApiTags('book-entitlements')
 @UseGuards(JwtAuthGuard)
@@ -32,6 +31,6 @@ class BookReviewsAdminController {
 
 @Module({
   controllers: [LibraryController, MyBooksController, BookAuthorsController, BookFilesController, BookFileCompleteController, BookEntitlementController, BookReviewsAdminController],
-  providers: [LibraryService, PrismaService],
+  providers: [LibraryService],
 })
 export class LibraryModule {}

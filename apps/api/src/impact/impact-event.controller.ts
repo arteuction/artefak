@@ -42,6 +42,6 @@ export class ImpactEventController {
     @Req() req: any,
     @Body() body: { type: string; url: string; description?: string },
   ) {
-    return this.impactEventService.createEventEvidence(impactEvent, req.user.sub, body);
+    return this.impactEventService.createEventEvidence(impactEvent, req.user.id, body);
   }
 }

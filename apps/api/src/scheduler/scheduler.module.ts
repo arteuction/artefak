@@ -1,6 +1,5 @@
 import { Module } from '@nestjs/common';
 import { ScheduleModule } from '@nestjs/schedule';
-import { PrismaService } from '../prisma.service';
 import { SchedulerService } from './scheduler.service';
 import { AuctionModule } from '../auction/auction.module';
 
@@ -11,7 +10,7 @@ export const schedulerImports = (env: NodeJS.ProcessEnv = process.env) =>
 
 @Module({
   imports:   [...schedulerImports(), AuctionModule],
-  providers: [PrismaService, SchedulerService],
+  providers: [SchedulerService],
   exports:   [SchedulerService],
 })
 export class SchedulerModule {}

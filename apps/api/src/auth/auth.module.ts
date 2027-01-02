@@ -8,7 +8,6 @@ import { AuthorizationService } from './authorization.service';
 import { JwtStrategy } from './jwt.strategy';
 import { JwtRefreshStrategy } from './jwt-refresh.strategy';
 import { RolesGuard } from './roles.guard';
-import { PrismaService } from '../prisma.service';
 import { EmailService } from '../email/email.service';
 
 @Module({
@@ -34,7 +33,6 @@ import { EmailService } from '../email/email.service';
     JwtStrategy,
     JwtRefreshStrategy,
     RolesGuard,
-    PrismaService,
     EmailService,
   ],
   exports: [AuthService, AuthorizationService, JwtStrategy, JwtRefreshStrategy, RolesGuard],

@@ -24,7 +24,7 @@ const REFRESH_COOKIE_OPTIONS = {
   path: '/api/v1/auth',
 };
 
-@Controller('api/v1/auth')
+@Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
@@ -88,12 +88,12 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtRefreshGuard)
   async refresh(
-    @Req() req: Request & { user: { userId: number; refreshToken: string } },
+    @Req() req: Request & { user: { refreshToken: string } },
     @Res({ passthrough: true }) res: Response,
   ) {
-    const { userId, refreshToken: incomingToken } = req.user;
+    const { refreshToken: incomingToken } = req.user;
     const { accessToken, refreshToken: newRefresh } =
-      await this.authService.rotateRefreshToken(userId, incomingToken);
+      await this.authService.rotateRefreshToken(incomingToken);
 
     res.cookie('refresh_token', newRefresh, REFRESH_COOKIE_OPTIONS);
 

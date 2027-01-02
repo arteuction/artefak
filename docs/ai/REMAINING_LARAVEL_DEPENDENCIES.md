@@ -196,3 +196,27 @@ Covered by `scheduler/lots-and-transfers-db.spec.ts` on MariaDB in CI. Stripe's 
 | H8 | Expired and outbid authorizations were not canceled on Stripe |
 
 Open: the seller's decision on a lot below the reserve (waive, approve, counter-offer, decline) and L4, who captures the winning bid.
+
+## Section I: The NestJS API as a running server (2026-12-30)
+
+Until this date the built API could not start, and nothing showed it: Jest mocks Swagger and never boots the whole application. Earlier claims that a route is "implemented" mean only that its unit test passes. `npm run smoke` now starts the real build in CI and calls every GET route.
+
+| # | Defect, fixed in NestJS |
+|---|---|
+| I1 | `@nestjs/swagger` 11 does not load with NestJS 12, and `@fastify/static` was missing |
+| I2 | Optional path parameters (`:year?`) crash the router of NestJS 12 |
+| I3 | About 30 modules each opened their own database pool, which used up the connections and hung the startup. There is now one `PrismaModule` |
+| I4 | The Docker image could not build (no dev dependencies), and `.env` files were in the build context |
+| I5 | Responses with a `BigInt` id or amount failed with 500. They are now JSON numbers, as in Laravel |
+| I6 | Auth routes were served under `/api/v1/api/v1/auth`, where the browser never sends the refresh cookie |
+| I7 | Refreshing a session always failed, because the user id was never passed. One token could also be used twice at the same time |
+| I8 | `/ops` was open to every signed-in user. Now `admin` only, as in Laravel |
+| I9 | Retrying a failed transfer changed a row in `domain_events` instead of `transfer_outbox` |
+| I10 | Watchlist, tax receipt, book download and two ops routes returned 500 |
+
+Open:
+
+- **Authorization:** the other controllers have not been compared with the Laravel policies. `evidence`, `api-clients`, `partners` and `domain-events` need only a login, but are stubs without data.
+- **Reserves:** `GET /reserves/:id` shows the secret reserve price to every signed-in user, and `waive` and `counter-offer` return success without doing anything.
+- **Book routes:** Laravel uses the id, NestJS the slug. Only the download route accepts both.
+- **POST, PATCH and DELETE routes** are not covered by the smoke test.

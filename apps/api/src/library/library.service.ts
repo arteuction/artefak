@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
 import { StripeService } from '../stripe/stripe.service';
@@ -107,16 +107,24 @@ export class LibraryService {
     };
   }
 
-  async bookDownloadUrl(slug: string, userId: number) {
+  /** `book` is an id, as in Laravel and the frontend, or a slug. */
+  async bookDownloadUrl(book: string, userId: number) {
     const entitlement = await this.prisma.book_entitlements.findFirst({
-      where: { user_id: BigInt(userId), revoked_at: null, books: { slug } },
+      where: { user_id: BigInt(userId), revoked_at: null, books: /^\d+$/.test(book) ? { id: BigInt(book) } : { slug: book } },
+      select: { book_id: true },
     });
-    if (!entitlement) throw new Error('No entitlement for this book');
-    const key = `books/${slug}/download.pdf`;
-    const download_url = this.s3.enabled
-      ? await this.s3.presignDownload(key)
-      : this.s3.stubDownloadUrl(key);
-    return { download_url, expires_at: new Date(Date.now() + 3600_000).toISOString() };
+    if (!entitlement) throw new ForbiddenException('You do not have an active entitlement for this book.');
+
+    // Only a file that passed verification may be served.
+    const file = await this.prisma.book_files.findFirst({
+      where: { book_id: entitlement.book_id, type: 'full', status: 'published' },
+      orderBy: { version: 'desc' },
+      select: { path: true, filename: true },
+    });
+    if (!file) throw new NotFoundException('No published full-text file available for this book yet.');
+
+    const url = this.s3.enabled ? await this.s3.presignDownload(file.path, 300) : this.s3.stubDownloadUrl(file.path);
+    return { url, expires_in: 300, filename: file.filename };
   }
 
   async getBookReviews(slug: string, page = 1, perPage = 20) {

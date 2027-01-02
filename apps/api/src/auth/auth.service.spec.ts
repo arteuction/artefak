@@ -34,7 +34,7 @@ import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma.service';
 import { EmailService } from '../email/email.service';
 
-const HASH = await bcrypt.hash('password123', 12);
+const HASH = bcrypt.hashSync('password123', 12);
 
 const STUB_USER = {
   id: BigInt(1), email: 'user@test.com', role: 'buyer',
@@ -46,6 +46,7 @@ const mockPrisma = {
   user: { findUnique: fn() },
   $executeRaw: fn(),
   $queryRaw: fn(),
+  $transaction: fn(),
 };
 
 const mockJwt = { sign: jest.fn() as any };
@@ -66,7 +67,10 @@ describe('Phase 0.3V — AuthService', () => {
     svc = module.get(AuthService);
   });
 
-  beforeEach(() => { jest.resetAllMocks(); });
+  beforeEach(() => {
+    jest.resetAllMocks();
+    mockPrisma.$transaction.mockImplementation((run: any) => run(mockPrisma));
+  });
 
   it('AS1: validateCredentials — user not found: throws UnauthorizedException', async () => {
     mockPrisma.user.findUnique.mockResolvedValueOnce(null);
@@ -102,7 +106,7 @@ describe('Phase 0.3V — AuthService', () => {
 
   it('AS6: rotateRefreshToken — token not found: throws UnauthorizedException', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([]);
-    await expect(svc.rotateRefreshToken(1, 'bad-token')).rejects.toThrow(UnauthorizedException);
+    await expect(svc.rotateRefreshToken('bad-token')).rejects.toThrow(UnauthorizedException);
   });
 
   it('AS7: rotateRefreshToken — token revoked: throws ForbiddenException', async () => {
@@ -110,14 +114,14 @@ describe('Phase 0.3V — AuthService', () => {
       id: 1, user_id: 1, revoked_at: new Date(), expires_at: new Date(Date.now() + 10000),
     }]);
     mockPrisma.$executeRaw.mockResolvedValueOnce(1); // revokeAll
-    await expect(svc.rotateRefreshToken(1, 'revoked-token')).rejects.toThrow(ForbiddenException);
+    await expect(svc.rotateRefreshToken('revoked-token')).rejects.toThrow(ForbiddenException);
   });
 
   it('AS8: rotateRefreshToken — token expired: throws UnauthorizedException', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([{
       id: 1, user_id: 1, revoked_at: null, expires_at: new Date(Date.now() - 10000),
     }]);
-    await expect(svc.rotateRefreshToken(1, 'expired-token')).rejects.toThrow(UnauthorizedException);
+    await expect(svc.rotateRefreshToken('expired-token')).rejects.toThrow(UnauthorizedException);
   });
 
   it('AS9: revokeToken — calls $executeRaw', async () => {
@@ -169,7 +173,7 @@ describe('Phase 0.3V — AuthService', () => {
     }]);
     mockPrisma.$executeRaw.mockResolvedValueOnce(1); // revoke used token
     mockPrisma.user.findUnique.mockResolvedValueOnce(null); // user gone
-    await expect(svc.rotateRefreshToken(1, 'valid-token')).rejects.toThrow(UnauthorizedException);
+    await expect(svc.rotateRefreshToken('valid-token')).rejects.toThrow(UnauthorizedException);
   });
 
   it('AS17: verifyEmail — expired token: throws BadRequestException', async () => {

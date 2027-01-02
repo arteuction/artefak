@@ -39,6 +39,7 @@ const STUB_BOOK = {
 const fn = () => jest.fn() as any;
 const mockPrisma = {
   book: { findMany: fn(), findFirst: fn(), count: fn() },
+  book_files: { findFirst: fn() },
   book_entitlements: { findMany: fn(), findFirst: fn(), count: fn() },
   $transaction: fn(),
   $executeRaw: fn(),
@@ -123,16 +124,19 @@ describe('Phase 0.3V — LibraryService', () => {
     expect(result.meta.total).toBe(0);
   });
 
-  it('LS10: bookDownloadUrl — has entitlement: returns download url', async () => {
-    mockPrisma.book_entitlements.findFirst.mockResolvedValueOnce({ id: BigInt(1), revoked_at: null });
+  it('LS10: bookDownloadUrl — entitled: url of the newest published file', async () => {
+    mockPrisma.book_entitlements.findFirst.mockResolvedValueOnce({ book_id: 1n });
+    mockPrisma.book_files.findFirst.mockResolvedValueOnce({ path: 'books/art-history/v2.pdf', filename: 'art.pdf' });
     const result = await svc.bookDownloadUrl('art-history', 10);
-    expect(result.download_url).toContain('art-history');
-    expect(result.expires_at).toBeDefined();
+    expect(result).toMatchObject({ url: expect.stringContaining('v2.pdf'), expires_in: 300, filename: 'art.pdf' });
+    expect((mockPrisma.book_files.findFirst.mock.calls[0][0] as any).where).toMatchObject({ type: 'full', status: 'published' });
   });
 
-  it('LS11: bookDownloadUrl — no entitlement: throws', async () => {
-    mockPrisma.book_entitlements.findFirst.mockResolvedValueOnce(null);
-    await expect(svc.bookDownloadUrl('art-history', 10)).rejects.toThrow('No entitlement');
+  it('LS11: bookDownloadUrl — 403 without entitlement, 404 without a published file', async () => {
+    mockPrisma.book_entitlements.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ book_id: 1n });
+    await expect(svc.bookDownloadUrl('art-history', 10)).rejects.toThrow('entitlement');
+    mockPrisma.book_files.findFirst.mockResolvedValueOnce(null);
+    await expect(svc.bookDownloadUrl('art-history', 10)).rejects.toThrow('No published');
   });
 
   it('LS12: createReview — returns pending stub', async () => {

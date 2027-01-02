@@ -19,7 +19,7 @@ const mockProfile = {
   removeFromWatchlist: fn(),
 };
 
-const makeReq = (sub = 42) => ({ user: { sub } });
+const makeReq = (id = 42) => ({ user: { id } }); // the shape JwtStrategy returns
 
 describe('Phase 0.5 — WatchlistController', () => {
   let ctrl: WatchlistController;

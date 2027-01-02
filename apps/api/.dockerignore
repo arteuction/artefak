@@ -1,0 +1,9 @@
+# Secrets must never reach the build context
+.env
+.env.*
+!.env.example
+
+node_modules
+dist
+coverage
+*.tsbuildinfo

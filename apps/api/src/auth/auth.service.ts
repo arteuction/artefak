@@ -9,12 +9,25 @@
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { EmailService } from '../email/email.service';
 import { AuthenticatedUser, JwtPayload, TokenPair, UserRole } from './auth.types';
 
 const ACCESS_TOKEN_TTL  = 15 * 60;         // 15 minutes
 const REFRESH_TOKEN_TTL = 30 * 24 * 3600;  // 30 days
+
+/** MariaDB ends one of two deadlocked transactions with error 1213 and expects a retry. */
+async function retryOnDeadlock<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await run();
+    } catch (err: any) {
+      const deadlock = err?.code === 'P2034' || /deadlock|1213/i.test(String(err?.message));
+      if (!deadlock || attempt === attempts) throw err;
+    }
+  }
+}
 
 /**
  * PHP's password_hash() produces $2y$ prefixed bcrypt hashes.
@@ -63,7 +76,7 @@ export class AuthService {
 
   // â”€â”€ Token issuance â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  async issueTokenPair(user: AuthenticatedUser): Promise<TokenPair> {
+  async issueTokenPair(user: AuthenticatedUser, db: Prisma.TransactionClient = this.prisma): Promise<TokenPair> {
     const payload: JwtPayload = { sub: user.id, email: user.email, role: user.role };
 
     const accessToken = this.jwt.sign(payload, {
@@ -76,7 +89,7 @@ export class AuthService {
     const refreshHash  = crypto.createHash('sha256').update(refreshToken).digest('hex');
     const expiresAt    = new Date(Date.now() + REFRESH_TOKEN_TTL * 1000);
 
-    await this.prisma.$executeRaw`
+    await db.$executeRaw`
       INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
       VALUES (${user.id}, ${refreshHash}, ${expiresAt})
     `;
@@ -86,54 +99,52 @@ export class AuthService {
 
   // â”€â”€ Refresh token rotation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-  async rotateRefreshToken(userId: number, incomingRefreshToken: string): Promise<TokenPair> {
+  /**
+   * Exchanges a refresh token for a new pair. The owner comes from the stored row, never from the caller.
+   * The conditional UPDATE lets exactly one of several concurrent uses through; the others wait for
+   * its commit, so ending every session also ends the one it has just created.
+   */
+  async rotateRefreshToken(incomingRefreshToken: string): Promise<TokenPair> {
     const tokenHash = crypto.createHash('sha256').update(incomingRefreshToken).digest('hex');
 
     const [row] = await this.prisma.$queryRaw<
-      Array<{ id: number; user_id: number; revoked_at: Date | null; expires_at: Date }>
+      Array<{ id: bigint; user_id: bigint; revoked_at: Date | null; expires_at: Date }>
     >`
       SELECT id, user_id, revoked_at, expires_at
       FROM refresh_tokens
       WHERE token_hash = ${tokenHash}
       LIMIT 1
     `;
+    if (!row) throw new UnauthorizedException('Refresh token not found');
+    if (row.revoked_at === null && new Date(row.expires_at) < new Date())
+      throw new UnauthorizedException('Refresh token expired');
 
-    if (!row) {
-      throw new UnauthorizedException('Refresh token not found');
-    }
+    const pair = row.revoked_at !== null ? null : await retryOnDeadlock(() => this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.$executeRaw`
+        UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE id = ${row.id} AND revoked_at IS NULL
+      `;
+      if (claimed === 0) return null;
 
-    if (row.revoked_at !== null) {
-      // Token reuse detected â€” revoke all tokens for this user (theft indicator)
-      await this.revokeAllForUser(userId);
+      const user = await tx.user.findUnique({
+        where: { id: row.user_id },
+        select: { id: true, email: true, role: true, email_verified_at: true },
+      });
+      if (!user) throw new UnauthorizedException('User not found');
+
+      return this.issueTokenPair({
+        id: Number(user.id),
+        email: user.email,
+        role: user.role as UserRole,
+        emailVerifiedAt: user.email_verified_at,
+      }, tx);
+    }));
+
+    if (pair === null) {
+      // A used token came back: assume theft and end every session of its owner.
+      await retryOnDeadlock(() => this.revokeAllForUser(Number(row.user_id)));
       throw new ForbiddenException('Refresh token reuse detected');
     }
-
-    if (new Date(row.expires_at) < new Date()) {
-      throw new UnauthorizedException('Refresh token expired');
-    }
-
-    // Revoke the used token immediately (rotation)
-    await this.prisma.$executeRaw`
-      UPDATE refresh_tokens SET revoked_at = UTC_TIMESTAMP() WHERE id = ${row.id}
-    `;
-
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, email: true, role: true, email_verified_at: true },
-    });
-
-    if (!user) {
-      throw new UnauthorizedException('User not found');
-    }
-
-    const authenticated: AuthenticatedUser = {
-      id: Number(user.id),
-      email: user.email,
-      role: user.role as UserRole,
-      emailVerifiedAt: user.email_verified_at,
-    };
-
-    return this.issueTokenPair(authenticated);
+    return pair;
   }
 
   // â”€â”€ Logout â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€

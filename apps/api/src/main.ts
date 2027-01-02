@@ -3,9 +3,9 @@ import {
   FastifyAdapter,
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
-import fastifyCookie from '@fastify/cookie';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { configureApp } from './configure-app';
 import { assertProductionConfig } from './config-validation.service';
 
 async function bootstrap() {
@@ -20,10 +20,7 @@ async function bootstrap() {
 
   app.enableShutdownHooks();
 
-  // Register cookie plugin so auth controller can set/clear HTTP-only cookies
-  await app.register(fastifyCookie);
-
-  app.setGlobalPrefix('api/v1');
+  await configureApp(app);
 
   const allowedOrigins = process.env.CORS_ORIGINS
     ? process.env.CORS_ORIGINS.split(',').map(o => o.trim())

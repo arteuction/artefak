@@ -16,7 +16,7 @@ export class WatchlistController {
   /** GET /watchlist */
   @Get()
   async list(@Req() req: any) {
-    return this.profile.getWatchlist(req.user.sub);
+    return this.profile.getWatchlist(req.user.id);
   }
 
   /** POST /watchlist */
@@ -25,12 +25,12 @@ export class WatchlistController {
     @Req() req: any,
     @Body() body: { subject_type: string; subject_id: number },
   ) {
-    return this.profile.addToWatchlist(req.user.sub, body.subject_type, body.subject_id);
+    return this.profile.addToWatchlist(req.user.id, body.subject_type, body.subject_id);
   }
 
   /** DELETE /watchlist/:id */
   @Delete(':id')
   async remove(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
-    return this.profile.removeFromWatchlist(req.user.sub, id);
+    return this.profile.removeFromWatchlist(req.user.id, id);
   }
 }

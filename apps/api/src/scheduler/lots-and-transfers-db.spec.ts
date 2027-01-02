@@ -9,7 +9,9 @@ import { AdminService } from '../admin/admin.service';
 import { AuctionModule } from '../auction/auction.module';
 import { BidConcurrencyService } from '../auction/bid-concurrency.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
+import { PrismaModule } from '../prisma.module';
 import { PrismaService } from '../prisma.service';
+import { StripeModule } from '../stripe/stripe.module';
 import { BidGateway } from '../realtime/bid.gateway';
 import { CreateSettlement } from '../settlement/create-settlement';
 import { Money } from '../settlement/money';
@@ -303,7 +305,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
   });
 
   it('AuctionModule wires the live gateway into bidding and closing', async () => {
-    const module = await Test.createTestingModule({ imports: [AuctionModule] }).compile();
+    const module = await Test.createTestingModule({ imports: [PrismaModule, StripeModule, AuctionModule] }).compile();
     const live = module.get(BidGateway, { strict: false });
     expect((module.get(BidConcurrencyService) as any).gateway).toBe(live);
     expect((module.get(CloseAuctionItemService) as any).gateway).toBe(live);

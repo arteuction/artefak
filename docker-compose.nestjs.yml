@@ -34,7 +34,7 @@ services:
       PORT: 3000
       # DATABASE_URL, JWT_SECRET, STRIPE_SECRET_KEY, AWS_* etc. come from .env.staging
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/api/v1/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/v1/health"]
       interval: 10s
       timeout: 5s
       retries: 12

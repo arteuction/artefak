@@ -488,3 +488,26 @@ jobs:
           DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
           NODE_OPTIONS: --experimental-vm-modules
         run: npx jest --no-coverage
+
+      # Jest mocks Swagger and never boots the whole application, so start the real build too.
+      - name: Build and HTTP smoke test
+        working-directory: apps/api
+        env:
+          DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+        run: |
+          npm run build
+          npm run smoke
+
+      - name: Docker image builds and starts
+        run: |
+          docker build -t artefak-api apps/api
+          docker run -d --name api --network host \
+            -e DATABASE_URL=mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test \
+            -e NODE_ENV=test -e SCHEDULER_ENABLED=false -e JWT_SECRET=ci-only-secret-0123456789abcdef0123 \
+            artefak-api
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:3000/api/v1/health && exit 0
+            sleep 2
+          done
+          docker logs api
+          exit 1
