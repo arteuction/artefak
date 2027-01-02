@@ -9,6 +9,7 @@ import { AxiosError, type AxiosResponse } from 'axios';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthContext } from '@/context/AuthContext';
 import LoginPage from './LoginPage';
 
@@ -33,14 +34,17 @@ vi.mock('react-router-dom', async (importOriginal) => {
 // ── Wrapper ───────────────────────────────────────────────────────────────────
 
 const mockRefresh = vi.fn();
+const queryClient = new QueryClient();
 
 function Wrapper({ children }: { children: React.ReactNode }) {
     return (
-        <AuthContext.Provider value={{ user: null, loading: false, refresh: mockRefresh }}>
-            <MemoryRouter initialEntries={['/login']}>
-                {children}
-            </MemoryRouter>
-        </AuthContext.Provider>
+        <QueryClientProvider client={queryClient}>
+            <AuthContext.Provider value={{ user: null, loading: false, refresh: mockRefresh }}>
+                <MemoryRouter initialEntries={['/login']}>
+                    {children}
+                </MemoryRouter>
+            </AuthContext.Provider>
+        </QueryClientProvider>
     );
 }
 
@@ -105,6 +109,7 @@ describe('LoginPage — successful login', () => {
     it('navigates to / after successful login', async () => {
         mockLogin.mockResolvedValue(undefined);
         mockRefresh.mockResolvedValue(undefined);
+        queryClient.setQueryData(['won-lots', 1], 'of somebody else');
 
         render(<Wrapper><LoginPage /></Wrapper>);
         fireEvent.change(screen.getByLabelText('Email', { exact: false }), { target: { value: 'buyer@test.com' } });
@@ -112,6 +117,7 @@ describe('LoginPage — successful login', () => {
         fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
         await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/'));
+        expect(queryClient.getQueryData(['won-lots', 1])).toBeUndefined();
     });
 });
 

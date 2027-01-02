@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { optionalText, text } from '../common/input';
 import { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
+import { assertNotRefunded } from '../settlement/assert-not-refunded';
 
 export interface ShippingAddressDto {
   name?: string; line1?: string; line2?: string | null; city?: string; postal_code?: string; country?: string; notes?: string | null;
@@ -27,6 +28,7 @@ export class AuctionFulfillmentService {
       if (item.winner_user_id !== BigInt(userId)) throw new ForbiddenException('Only the winner gives the shipping address.');
       if (item.fulfillment_status !== 'paid' && item.fulfillment_status !== 'preparing')
         throw new UnprocessableEntityException(`The address can be given after payment and before shipment (status: ${item.fulfillment_status}).`);
+      await assertNotRefunded(tx, item.bids_auction_items_winning_bid_idTobids?.stripe_payment_intent_id);
       await this.setStatus(tx, item.id, 'preparing', now);
       return tx.auction_fulfillments.upsert({
         where:  { auction_item_id: item.id },
@@ -45,6 +47,7 @@ export class AuctionFulfillmentService {
       if (item.fulfillment_status !== 'paid' && item.fulfillment_status !== 'preparing')
         throw new UnprocessableEntityException(`The item must be paid before shipping (status: ${item.fulfillment_status}).`);
       if (!item.auction_fulfillments) throw new UnprocessableEntityException('The winner has not given a shipping address yet.');
+      await assertNotRefunded(tx, item.bids_auction_items_winning_bid_idTobids?.stripe_payment_intent_id);
       await this.setStatus(tx, item.id, 'shipped', now);
       await appendDomainEvent(tx, {
         aggregateType: 'AuctionItem', aggregateId: item.id, eventType: 'artwork.shipped',
@@ -67,6 +70,7 @@ export class AuctionFulfillmentService {
         throw new UnprocessableEntityException(`The item must be shipped before delivery (status: ${item.fulfillment_status}).`);
       const winningBid = item.bids_auction_items_winning_bid_idTobids;
       if (!item.auction_fulfillments || !winningBid) throw new UnprocessableEntityException('The item has no shipment or no winning bid.');
+      await assertNotRefunded(tx, winningBid.stripe_payment_intent_id);
 
       const buyerId = item.auction_fulfillments.winner_user_id;
       const { consignor_id: sellerId, currency } = item.art_lots;
@@ -109,6 +113,6 @@ export class AuctionFulfillmentService {
 const ITEM = {
   auction_fulfillments: true,
   art_lots: { select: { consignor_id: true, currency: true } },
-  bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true } },
+  bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, stripe_payment_intent_id: true } },
 } as const;
 type LockedItem = Prisma.AuctionItemGetPayload<{ include: typeof ITEM }>;

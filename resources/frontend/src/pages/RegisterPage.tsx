@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { register } from '@/lib/auth';
 import { errorMessage } from '@/lib/errors';
 import { useAuth } from '@/context/AuthContext';
@@ -11,6 +12,7 @@ export default function RegisterPage() {
     const [loading, setLoading] = useState(false);
     const navigate = useNavigate();
     const { refresh } = useAuth();
+    const queryClient = useQueryClient();
 
     const field = (key: keyof typeof form) => ({
         value: form[key],
@@ -23,6 +25,7 @@ export default function RegisterPage() {
         setLoading(true);
         try {
             await register(form.name, form.email, form.password);
+            queryClient.clear(); // somebody else may have been signed in here before
             await refresh();
             navigate('/'); // the layout asks new users to confirm their address
         } catch (err) {

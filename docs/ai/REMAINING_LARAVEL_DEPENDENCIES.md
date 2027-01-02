@@ -59,7 +59,7 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Stripe webhook event-coverage audit + shadow tooling | 3–5 | Exists |
 | Stripe transfer dispatch E2E | 2–3 | Exists |
 | Stripe refund/reversal real-DB + Stripe test-mode verification, plus `payout.*` webhook handler | 3–5 | Refund/reversal ported 2026-11-11 (unit-tested only); payout events absent |
-| **Stripe bid re-authorization** | 1–2 | API done, with 3-D Secure. The page for winners is missing |
+| **Stripe bid re-authorization** | 1–2 | Done, with 3-D Secure and a page for winners (`/wins`). Not tried with the real Stripe |
 | S3 artwork presign/confirm vs real bucket | 1–2 | Exists |
 | S3 book upload/complete vs real bucket | 1–2 | Exists |
 | Retry/DLQ/monitoring design for cron + outbox (or adopt BullMQ) | 3–8 | Decision needed |
@@ -304,6 +304,8 @@ Until now a bid in NestJS reserved no money, so a won auction could not be paid.
 - **A bidder who bids often needs a high limit.** Every bid reserves its full amount until the lot closes, also after somebody has bid more. The page says so.
 - **A reservation without a bid is released.** This happens when a bidder confirms with the bank and then closes the page. A confirmation after more than 15 minutes is refused. Every 15 minutes a job releases what is older than 30 minutes and belongs to no bid. It touches only payments with the same `APP_URL`, so set that variable, with a different value for each environment.
 - **Nothing was tried with the real Stripe.** The tests fake its API.
+
+Winners have a page (`/wins`): the lots they won, a new confirmation when the bank has released the money, the delivery address, and the tracking number. Whoever wins still pays only when L4 is decided.
 
 ---
 

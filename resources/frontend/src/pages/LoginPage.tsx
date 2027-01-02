@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { login } from '@/lib/auth';
 import { isStatus } from '@/lib/session';
 import { useAuth } from '@/context/AuthContext';
@@ -12,6 +13,7 @@ export default function LoginPage() {
     const [loading, setLoading] = useState(false);
     const navigate = useNavigate();
     const { refresh } = useAuth();
+    const queryClient = useQueryClient();
 
     const handleSubmit = async (e: FormEvent) => {
         e.preventDefault();
@@ -19,6 +21,7 @@ export default function LoginPage() {
         setLoading(true);
         try {
             await login(email, password);
+            queryClient.clear(); // somebody else may have been signed in here before
             await refresh();
             navigate('/');
         } catch (err) {

@@ -14,6 +14,7 @@ import DashboardPage from './pages/artist/DashboardPage';
 import ArtworkCreatePage from './pages/artist/ArtworkCreatePage';
 import ArtworkEditPage from './pages/artist/ArtworkEditPage';
 import OfferListPage from './pages/buyer/OfferListPage';
+import WonLotsPage from './pages/buyer/WonLotsPage';
 import ConsignmentListPage from './pages/gallery/ConsignmentListPage';
 import LibraryHomePage from './pages/library/LibraryHomePage';
 import PublicationListPage from './pages/library/PublicationListPage';
@@ -47,6 +48,7 @@ export default function App() {
                     <Route path="dashboard/artworks/new" element={<ArtworkCreatePage />} />
                     <Route path="dashboard/artworks/:slug/edit" element={<ArtworkEditPage />} />
                     <Route path="offers" element={<OfferListPage />} />
+                    <Route path="wins" element={<WonLotsPage />} />
                     <Route path="library" element={<LibraryHomePage />} />
                     <Route path="library/books" element={<PublicationListPage />} />
                     <Route path="library/:slug" element={<PublicationDetailPage />} />

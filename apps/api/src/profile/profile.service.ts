@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { paged } from '../common/paged';
-import { ARTWORK_FIELDS, artworkView } from '../artwork/artwork-view';
+import { ARTWORK_FIELDS, artworkView, imageCopies } from '../artwork/artwork-view';
 import { PrismaService } from '../prisma.service';
 
 /** Laravel stores the model class as the type. Both applications read the same rows. */
@@ -165,34 +165,36 @@ export class ProfileService {
     return { data: data.map(({ art_lots, ...offer }) => ({ ...offer, artwork: art_lots.artworks })), meta };
   }
 
+  /** The auction lots that the user won, with what is left for them to do. */
   async getWonItems(userId: number, page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const where = { winner_user_id: BigInt(userId), status: 'sold' as const };
-
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.auctionItem.findMany({
-        where,
-        select: {
-          id: true, lot_number: true, status: true, fulfillment_status: true,
-          payment_deadline: true, created_at: true,
-          art_lots: { select: { id: true, status: true, sale_mode: true } },
-          auction: { select: { id: true, title: true, slug: true } },
+    const { data, meta } = await paged(this.prisma.auctionItem, {
+      where: { winner_user_id: BigInt(userId), status: 'sold' }, orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+      select: {
+        id: true, lot_number: true, status: true, fulfillment_status: true, payment_deadline: true, created_at: true,
+        auction: { select: { id: true, title: true, slug: true, currency: true } },
+        art_lots: { select: { id: true, artworks: { select: { id: true, title: true, slug: true, image_derivatives: true } } } },
+        bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, payment_status: true, stripe_payment_intent_id: true } },
+        auction_fulfillments: {
+          select: {
+            shipping_name: true, shipping_line1: true, shipping_line2: true, shipping_city: true, shipping_postal_code: true,
+            shipping_country: true, carrier: true, tracking_number: true, shipped_at: true, delivered_at: true,
+          },
         },
-        orderBy: [{ created_at: 'desc' }],
-        skip,
-        take: perPage,
-      }),
-      this.prisma.auctionItem.count({ where }),
-    ]);
+      },
+    }, { page, per_page: perPage });
+    const payments = data.flatMap((item) => item.bids_auction_items_winning_bid_idTobids?.stripe_payment_intent_id ?? []);
+    const refunded = new Set(payments.length === 0 ? [] : (await this.prisma.settlements.findMany({
+      where: { stripe_payment_intent_id: { in: payments }, status: 'refunded' }, select: { stripe_payment_intent_id: true },
+    })).map((settlement) => settlement.stripe_payment_intent_id));
 
     return {
-      data,
-      meta: {
-        current_page: page,
-        last_page: Math.max(1, Math.ceil(total / perPage)),
-        per_page: perPage,
-        total,
-      },
+      data: data.map(({ auction: { currency, ...auction }, art_lots: { artworks, ...art_lot }, bids_auction_items_winning_bid_idTobids: bid, auction_fulfillments: delivery, ...item }) => ({
+        ...item, auction, art_lot, currency,
+        artwork: { ...artworks, image_derivatives: imageCopies(artworks.image_derivatives) },
+        amount_cents: bid?.amount_cents ?? null, payment_status: bid?.payment_status ?? null,
+        refunded: refunded.has(bid?.stripe_payment_intent_id ?? ''), delivery,
+      })),
+      meta,
     };
   }
 

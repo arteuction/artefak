@@ -164,6 +164,16 @@ describeWithDb('Sell-now on MariaDB', () => {
     await expect(svc.confirmDelivery(id)).rejects.toThrow(UnprocessableEntityException);
     await db.sell_now_offers.update({ where: { id: BigInt(id) }, data: { status: 'paid' } });
     await expect(svc.closeSale(id)).rejects.toThrow(UnprocessableEntityException);
+
+    // A full refund ends the sale.
+    const pi = `pi_refunded_${id}`;
+    await db.sell_now_offers.update({ where: { id: BigInt(id) }, data: { stripe_payment_intent_id: pi } });
+    const settlement = await db.settlements.create({ data: {
+      stripe_payment_intent_id: pi, stripe_event_id: 'e', profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000,
+      artist_cents: 0, fund_cents: 0, ops_cents: 0, gross_cents: 5000, status: 'refunded' } });
+    try { await expect(svc.confirmDelivery(id)).rejects.toThrow('refunded'); }
+    finally { await db.settlements.delete({ where: { id: settlement.id } }); }
+
     await svc.confirmDelivery(id);
     const results = await Promise.allSettled([svc.closeSale(id, 'Handed over'), svc.closeSale(id)]);
     expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
