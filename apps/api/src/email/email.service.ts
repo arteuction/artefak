@@ -83,7 +83,7 @@ export class EmailService {
     return this.letter(to, `Offer accepted: ${offer.title}`, [
       `The offer for "${offer.title}" was accepted.`,
       `Agreed price: ${moneyText(offer.cents, offer.currency)}.`,
-      'Please pay for it on the page of your offers.',
+      'Please pay for it on the page of your offers. After that you tell us there where to send the work.',
     ], { label: 'Pay for it', path: '/offers' });
   }
 
@@ -107,10 +107,10 @@ export class EmailService {
     ], { label: 'Decide', path: '/dashboard/sales' });
   }
 
-  sendShipped(to: string, shipment: { title: string; carrier: string; trackingNumber: string }): Promise<void> {
+  sendShipped(to: string, shipment: { title: string; carrier: string; trackingNumber: string }, path: '/wins' | '/offers' = '/wins'): Promise<void> {
     return this.letter(to, `On its way: ${shipment.title}`, [
       `We have sent "${shipment.title}" to you.`, `Carrier: ${shipment.carrier}. Tracking number: ${shipment.trackingNumber}.`,
-    ], { label: 'See your won works', path: '/wins' });
+    ], { label: path === '/wins' ? 'See your won works' : 'See your offers', path });
   }
 
   sendOfferReceived(to: string, offer: { title: string; cents: bigint; currency: string }): Promise<void> {
@@ -149,14 +149,17 @@ export class EmailService {
     ], { label: 'See what is open', path: '/admin/operations' });
   }
 
-  async sendPaymentConfirmation(to: string, artworkTitle: string, amountCents: number, currency: string): Promise<void> {
-    const amount = moneyText(amountCents, currency);
-    await this.send({
-      to,
-      subject: `Payment confirmed for "${artworkTitle}"`,
-      html: `<p>Your payment of <strong>${amount}</strong> for <em>${escapeHtml(artworkTitle)}</em> has been confirmed.</p>`,
-      text: `Payment of ${amount} confirmed for "${artworkTitle}".`,
-    });
+  /** To the buyer of a direct sale, who gives the address only after the payment. */
+  sendSalePaid(to: string, sale: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `Payment received: ${sale.title}`, [
+      `We have received your payment of ${moneyText(sale.cents, sale.currency)} for "${sale.title}".`, 'Please tell us on the page of your offers where to send the work.',
+    ], { label: 'Give the address', path: '/offers' });
+  }
+
+  sendSalePaidToSeller(to: string, sale: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `Paid: ${sale.title}`, [
+      `The buyer has paid ${moneyText(sale.cents, sale.currency)} for "${sale.title}".`,
+    ], { label: 'See your sales', path: '/dashboard/sales' });
   }
 
   async sendBookPurchaseConfirmation(to: string, bookTitle: string): Promise<void> {

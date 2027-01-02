@@ -8,6 +8,8 @@ import { ForbiddenException, NotFoundException, UnprocessableEntityException } f
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { lotPrices } from '../art-lot/lot-rules';
 import { PrismaService } from '../prisma.service';
+import { ProfileService } from '../profile/profile.service';
+import { salesOfLots } from '../profile/sale-of-lot';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 import { ReserveService } from '../reserve/reserve.service';
 import { SellNowService } from './sell-now.service';
@@ -49,6 +51,7 @@ describeWithDb('Sell-now on MariaDB', () => {
       for (const sql of [
         `DELETE FROM domain_events WHERE aggregate_type = 'ArtLot' AND aggregate_id IN (${lots})`,
         `DELETE FROM ownership_transfers WHERE art_lot_id IN (${lots})`,
+        `DELETE FROM direct_sale_deliveries WHERE sell_now_offer_id IN (SELECT id FROM sell_now_offers WHERE art_lot_id IN (${lots}))`,
         `DELETE FROM sell_now_offers WHERE art_lot_id IN (${lots})`,
         `DELETE e FROM domain_events e JOIN reserves r ON e.aggregate_type = 'Reserve' AND r.id = e.aggregate_id JOIN auction_items i ON i.id = r.auction_item_id WHERE i.art_lot_id IN (${lots})`,
         `DELETE r FROM reserves r JOIN auction_items i ON i.id = r.auction_item_id WHERE i.art_lot_id IN (${lots})`,
@@ -311,6 +314,53 @@ describeWithDb('Sell-now on MariaDB', () => {
       from_user_id: BigInt(seller.id), to_user_id: BigInt(buyer.id), transfer_price_cents: 5000n, channel: 'sell_now',
     }]);
     expect((await offerRow(id)).status).toBe('closed');
+  });
+
+  it('the buyer says where the work goes, and may correct it until it is sent', async () => {
+    const lot = await newLot();
+    const id = await offerOn(lot);
+    await svc.acceptOffer(id, seller);
+    const address = { name: 'B. Buyer', line1: 'Main St 1', city: 'Vidin', postal_code: '3700', country: 'bg', notes: 'Ring twice' };
+    const shipment = { carrier: 'Speedy', tracking_number: 'T-1' };
+    await expect(svc.saveAddress(id, buyer.id, address)).rejects.toThrow('after the payment');
+    await db.sell_now_offers.update({ where: { id: BigInt(id) }, data: { status: 'paid' } });
+    for (const person of [other, seller, admin]) await expect(svc.saveAddress(id, person.id, address)).rejects.toThrow(ForbiddenException);
+    await expect(svc.saveAddress(id, buyer.id, { ...address, country: '12' })).rejects.toThrow('two-letter');
+    await expect(svc.ship(id, shipment)).rejects.toThrow('not given a shipping address');
+
+    await Promise.all([svc.saveAddress(id, buyer.id, address), svc.saveAddress(id, buyer.id, address)]); // two clicks
+    await svc.saveAddress(id, buyer.id, { ...address, city: 'Sofia', notes: null });
+    const profile = new ProfileService(db);
+    const mine = async () => (await profile.getMyOffers(buyer.id)).data.find((offer) => offer.id === BigInt(id));
+    expect(await mine()).toMatchObject({ status: 'paid', refunded: false, delivery: { shipping_city: 'Sofia', shipping_country: 'BG', shipped_at: null } });
+    expect((await profile.getGalleryOffers(seller.id)).data.find((offer) => offer.id === BigInt(id))).not.toHaveProperty('delivery'); // not for the seller
+    expect((await salesOfLots(db, [lot.id])).get(lot.id)).toMatchObject({ progress: 'paid' });
+
+    await expect(svc.ship(id, { carrier: 'Speedy' })).rejects.toThrow('tracking_number');
+    const sent = await Promise.allSettled([svc.ship(id, shipment), svc.ship(id, shipment)]);
+    expect(sent.map((one) => one.status).sort()).toEqual(['fulfilled', 'rejected']);
+    await expect(svc.saveAddress(id, buyer.id, address)).rejects.toThrow('already on its way');
+    expect((await salesOfLots(db, [lot.id])).get(lot.id)).toMatchObject({ progress: 'shipped' });
+    await svc.confirmDelivery(id);
+    expect(await mine()).toMatchObject({ status: 'delivered', delivery: { carrier: 'Speedy', tracking_number: 'T-1', delivered_at: expect.any(Date) } });
+    expect(await events(lot.id)).toEqual(['offer.submitted', 'offer.accepted', 'art_lot.sold', 'artwork.shipped', 'artwork.delivered']);
+  });
+
+  it('nothing is sent after the payment was given back', async () => {
+    const lot = await newLot();
+    const id = await offerOn(lot);
+    const pi = `pi_back_${id}`;
+    await db.sell_now_offers.update({ where: { id: BigInt(id) }, data: { status: 'paid', stripe_payment_intent_id: pi } });
+    const address = { name: 'B', line1: 'Main St 1', city: 'Vidin', postal_code: '3700', country: 'BG' };
+    await svc.saveAddress(id, buyer.id, address);
+    const settlement = await db.settlements.create({ data: {
+      stripe_payment_intent_id: pi, stripe_event_id: 'e', profile_key: 'k', profile_version: 1, artist_bps: 4500, fund_bps: 4500, ops_bps: 1000,
+      artist_cents: 0, fund_cents: 0, ops_cents: 0, gross_cents: 5000, status: 'refunded' } });
+    try {
+      await expect(svc.saveAddress(id, buyer.id, address)).rejects.toThrow('refunded');
+      await expect(svc.ship(id, { carrier: 'Speedy', tracking_number: 'T-1' })).rejects.toThrow('refunded');
+      expect((await new ProfileService(db).getMyOffers(buyer.id)).data.find((offer) => offer.id === BigInt(id))).toMatchObject({ refunded: true });
+    } finally { await db.settlements.delete({ where: { id: settlement.id } }); }
   });
 
   describe('a sale that nobody paid', () => {

@@ -167,9 +167,10 @@ describeWithDb('Admin pages on MariaDB', () => {
     await expect(panel.deliveries({ fulfillment_status: 'none' })).rejects.toThrow('must be one of');
 
     const offer = { art_lot_id: lot.id, buyer_id: boss, offered_price_cents: 900n, currency: 'EUR' };
-    const sale = await db.sell_now_offers.create({ data: { ...offer, agreed_price_cents: 950n, status: 'paid' } });
+    const sale = await db.sell_now_offers.create({ data: { ...offer, agreed_price_cents: 950n, status: 'paid', delivery: { create: { shipping_name: `${P} Neighbour`, shipping_line1: 'Street 2', shipping_city: 'Vidin', shipping_postal_code: '3700', shipping_country: 'BG' } } } });
     await db.sell_now_offers.create({ data: { ...offer, status: 'rejected' } });
-    expect((await panel.directSales({ q: `${P} stone` })).data).toEqual([expect.objectContaining({ ...people, id: sale.id, status: 'paid', price_cents: 950n })]);
+    for (const q of [`${P} stone`, `${P} neighbour`])
+      expect((await panel.directSales({ q })).data).toEqual([expect.objectContaining({ ...people, id: sale.id, status: 'paid', price_cents: 950n, delivery: expect.objectContaining({ shipping_city: 'Vidin' }) })]);
     expect((await panel.directSales({ q: `${P} boss`, status: 'closed' })).data).toEqual([]);
     await expect(panel.directSales({ status: 'submitted' })).rejects.toThrow('must be one of');
   });

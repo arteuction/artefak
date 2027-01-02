@@ -1,13 +1,13 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import CardForm from '@/components/CardForm';
-import { Badge, Button, EmptyState, Input, Spinner } from '@/components/ui';
+import DeliveryAddress from '@/components/DeliveryAddress';
+import { Badge, Button, EmptyState, Spinner } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { api, imageUrl } from '@/lib/api';
 import type { PaginatedResponse, WonLot } from '@/lib/api';
 import { CardProblem, payWithCard, type CardFormHandle } from '@/lib/card-payment';
-import { COUNTRIES, countryName } from '@/lib/countries';
 import { errorMessage } from '@/lib/errors';
 import { useDocTitle } from '@/lib/useDocTitle';
 
@@ -22,56 +22,6 @@ const price = (cents: number, currency: string) => new Intl.NumberFormat('en-GB'
 const day = (date: string) => new Date(date).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
 /** The bank has given the reserved money back, so the winner must reserve it again. */
 const mustRenew = (lot: WonLot) => !lot.refunded && lot.fulfillment_status === 'awaiting_payment' && lot.payment_status === 'authorization_expired';
-
-function AddressForm({ lot, onDone }: { lot: WonLot; onDone: () => void }) {
-    const old = lot.delivery;
-    const save = useMutation({
-        mutationFn: (address: object) => api.post(`/auction-items/${lot.id}/shipping-address`, address),
-        onSuccess: onDone,
-    });
-    const submit = (event: FormEvent<HTMLFormElement>) => {
-        event.preventDefault();
-        if (!save.isPending) save.mutate(Object.fromEntries(new FormData(event.currentTarget)));
-    };
-    const field = (name: string) => ({ name, id: `${name}-${lot.id}` });
-
-    return (
-        <form onSubmit={submit} className="mt-3 grid gap-3 sm:grid-cols-2" aria-label={`Delivery address for ${lot.artwork.title}`}>
-            <div className="sm:col-span-2"><Input {...field('name')} label="Name" required maxLength={200} autoComplete="name" defaultValue={old?.shipping_name} /></div>
-            <div className="sm:col-span-2"><Input {...field('line1')} label="Street and number" required maxLength={255} autoComplete="address-line1" defaultValue={old?.shipping_line1} /></div>
-            <div className="sm:col-span-2"><Input {...field('line2')} label="Apartment, floor (optional)" maxLength={255} autoComplete="address-line2" defaultValue={old?.shipping_line2 ?? ''} /></div>
-            <Input {...field('postal_code')} label="Postal code" required maxLength={20} autoComplete="postal-code" defaultValue={old?.shipping_postal_code} />
-            <Input {...field('city')} label="City" required maxLength={100} autoComplete="address-level2" defaultValue={old?.shipping_city} />
-            <div className="sm:col-span-2">
-                <label htmlFor={`country-${lot.id}`} className="mb-1 block text-sm font-medium">Country<span className="ml-1 text-red-500">*</span></label>
-                <select {...field('country')} required autoComplete="country" defaultValue={old?.shipping_country ?? ''}
-                    className="w-full rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-sm">
-                    <option value="" disabled>Choose a country</option>
-                    {COUNTRIES.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
-                </select>
-            </div>
-            <div className="sm:col-span-2">
-                <Button type="submit" size="sm" loading={save.isPending}>Save address</Button>
-                {save.isError && <p role="alert" className="mt-1 text-xs text-red-600">{errorMessage(save.error, 'The address was not saved. Please try again.')}</p>}
-            </div>
-        </form>
-    );
-}
-
-function Delivery({ lot, onDone }: { lot: WonLot; onDone: () => void }) {
-    const [editing, setEditing] = useState(false);
-    const address = lot.delivery;
-    if (!address || editing) return <AddressForm lot={lot} onDone={() => { setEditing(false); onDone(); }} />;
-    return (
-        <div className="mt-3 text-sm">
-            <address className="not-italic text-[var(--color-text-muted)]">
-                {[address.shipping_name, address.shipping_line1, address.shipping_line2, `${address.shipping_postal_code} ${address.shipping_city}`, countryName(address.shipping_country)]
-                    .filter(Boolean).map((line, i) => <span key={i} className="block">{line}</span>)}
-            </address>
-            {!address.shipped_at && <button type="button" className="mt-1 text-xs underline" onClick={() => setEditing(true)}>Change the address</button>}
-        </div>
-    );
-}
 
 function message(lot: WonLot): string {
     if (lot.refunded) return 'Your payment was refunded.';
@@ -163,7 +113,7 @@ export default function WonLotsPage() {
                                         )}
                                     </div>
                                 )}
-                                {!lot.refunded && (lot.fulfillment_status === 'paid' || lot.delivery) && <Delivery lot={lot} onDone={refresh} />}
+                                {!lot.refunded && (lot.fulfillment_status === 'paid' || lot.delivery) && <DeliveryAddress title={lot.artwork.title} url={`/auction-items/${lot.id}/shipping-address`} address={lot.delivery} onSaved={refresh} />}
                             </div>
                         </li>
                     );

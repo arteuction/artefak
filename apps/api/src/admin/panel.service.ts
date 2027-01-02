@@ -142,16 +142,16 @@ export class PanelService {
     })) };
   }
 
-  /** Works that were sold at a fixed price or by an offer. Here nobody is asked for an address. */
+  /** Works that were sold at a fixed price or by an offer, with the address of the buyer. */
   async directSales(query: Query) {
     const q = searchText(query);
     const where: Prisma.sell_now_offersWhereInput = {
       status: { in: [...SALE_STATUSES] }, ...filterOf(query, 'status', SALE_STATUSES),
-      ...(q && { OR: [{ art_lots: { artworks: { title: containing(q) } } }, { users: { name: containing(q) } }] }),
+      ...(q && { OR: [{ art_lots: { artworks: { title: containing(q) } } }, { users: { name: containing(q) } }, { delivery: { shipping_name: containing(q) } }, { delivery: { tracking_number: containing(q) } }] }),
     };
     const page = await paged(this.prisma.sell_now_offers, {
       where, orderBy: [{ updated_at: 'desc' }, { id: 'desc' }],
-      select: { id: true, status: true, agreed_price_cents: true, offered_price_cents: true, currency: true, notes: true, created_at: true, updated_at: true, users: reachable, art_lots: soldLot },
+      select: { id: true, status: true, agreed_price_cents: true, offered_price_cents: true, currency: true, notes: true, created_at: true, updated_at: true, users: reachable, art_lots: soldLot, delivery: true },
     }, query);
     return { ...page, data: page.data.map(({ users: buyer, art_lots: { artworks: artwork, users: seller, galleries: gallery }, agreed_price_cents, offered_price_cents, ...sale }) => ({
       ...sale, artwork, seller, gallery, buyer, price_cents: agreed_price_cents ?? offered_price_cents,

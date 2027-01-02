@@ -17,7 +17,6 @@ const prisma = {
   auctionItem:    { findUnique: fn() },
   user:           { findUnique: fn() },
 };
-const email    = { sendPaymentConfirmation: fn() };
 const refunds  = { process: fn() };
 const sellNow  = { execute: fn() };
 const auctions = { execute: fn() };
@@ -26,7 +25,7 @@ const payouts  = { record: fn() };
 const stripe   = { listRefunds: fn() };
 
 const svc = new WebhookHandlerService(
-  prisma as any, email as any, refunds as any, sellNow as any, auctions as any, books as any, payouts as any, stripe as any,
+  prisma as any, refunds as any, sellNow as any, auctions as any, books as any, payouts as any, stripe as any,
 );
 
 function deliver(type: string, object: object, extra: object = {}) {
@@ -54,10 +53,7 @@ describe('WebhookHandlerService', () => {
     expect(await svc.processWebhookEvent(1)).toBe(false);
   });
 
-  it('WH3: sell-now checkout goes to SettleSellNowService and the buyer gets an email', async () => {
-    sellNow.execute.mockResolvedValueOnce({ buyerId: 9n, grossCents: 10000, currency: 'EUR' });
-    prisma.user.findUnique.mockResolvedValueOnce({ email: 'buyer@test.invalid' });
-
+  it('WH3: sell-now checkout goes to SettleSellNowService', async () => {
     expect(await deliver('checkout.session.completed', {
       id: 'cs_1', payment_intent: 'pi_1', payment_status: 'paid', amount_total: 10000, metadata: { sell_now_offer_id: '5' },
     })).toBe(true);
@@ -65,14 +61,6 @@ describe('WebhookHandlerService', () => {
     expect(sellNow.execute).toHaveBeenCalledWith({
       offerId: 5, sessionId: 'cs_1', paymentIntentId: 'pi_1', stripeEventId: 'evt_1', amountCents: 10000, currency: null,
     });
-    expect(email.sendPaymentConfirmation).toHaveBeenCalledWith('buyer@test.invalid', 'Artwork #5', 10000, 'EUR');
-    expect(lastStatus()).toBe('processed');
-  });
-
-  it('WH4: a failed email does not fail the event', async () => {
-    sellNow.execute.mockResolvedValueOnce({ buyerId: 9n, grossCents: 1, currency: 'EUR' });
-    prisma.user.findUnique.mockRejectedValueOnce(new Error('smtp'));
-    await deliver('checkout.session.completed', { id: 'cs_1', metadata: { sell_now_offer_id: '5' } });
     expect(lastStatus()).toBe('processed');
   });
 
@@ -81,7 +69,6 @@ describe('WebhookHandlerService', () => {
     await deliver('checkout.session.completed', { ...session, payment_status: 'unpaid' });
     expect(sellNow.execute).not.toHaveBeenCalled();
 
-    sellNow.execute.mockResolvedValueOnce(null);
     await deliver('checkout.session.async_payment_succeeded', { ...session, payment_status: 'paid' });
     expect(sellNow.execute).toHaveBeenCalledTimes(1);
   });
@@ -119,7 +106,6 @@ describe('WebhookHandlerService', () => {
     await deliver('payment_intent.succeeded', { id: 'pi_5', amount_received: 700 });
     expect(sellNow.execute).toHaveBeenCalledTimes(times as number);
     if (times) expect(sellNow.execute).toHaveBeenCalledWith({ offerId: 5, sessionId: 'cs_5', paymentIntentId: 'pi_5', stripeEventId: 'evt_1', amountCents: 700 });
-    expect(email.sendPaymentConfirmation).not.toHaveBeenCalled();
   });
 
   it.each([['closed', 1], ['live', 0]])('WH9: capturable bid of a %s auction settles it %i time(s)', async (status, times) => {

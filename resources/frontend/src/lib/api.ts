@@ -117,6 +117,10 @@ export type SellNowOffer = {
     created_at: string;
     updated_at: string;
     artwork?: { id: number; title: string; slug: string };
+    /** Only in the list of the buyer. */
+    delivery?: Delivery | null;
+    /** The whole payment was given back. Only in the list of the buyer. */
+    refunded?: boolean;
 };
 
 export type Venue = {
@@ -226,6 +230,12 @@ export type LotForSale = {
 };
 
 /** A lot of an auction that the signed-in user has won. */
+export type Delivery = {
+    shipping_name: string; shipping_line1: string; shipping_line2: string | null; shipping_city: string;
+    shipping_postal_code: string; shipping_country: string;
+    carrier: string | null; tracking_number: string | null; shipped_at: string | null; delivered_at: string | null;
+};
+
 export type WonLot = {
     id: number;
     lot_number: number;
@@ -238,11 +248,7 @@ export type WonLot = {
     currency: string;
     auction: { id: number; title: string; slug: string };
     artwork: { id: number; title: string; slug: string; image_derivatives: ArtworkImageDerivatives | null };
-    delivery: {
-        shipping_name: string; shipping_line1: string; shipping_line2: string | null; shipping_city: string;
-        shipping_postal_code: string; shipping_country: string;
-        carrier: string | null; tracking_number: string | null; shipped_at: string | null; delivered_at: string | null;
-    } | null;
+    delivery: Delivery | null;
 };
 
 export type ArtLot = {

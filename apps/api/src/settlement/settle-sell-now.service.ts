@@ -38,9 +38,9 @@ export class SettleSellNowService {
     private readonly writer: CreateSettlement,
   ) {}
 
-  /** Returns the sale when this call marked the offer paid, otherwise null. */
-  async execute(p: SellNowPayment): Promise<{ buyerId: bigint; grossCents: number; currency: string } | null> {
-    return this.prisma.$transaction(async (tx) => {
+  /** The buyer and the seller hear of it by the event 'payment.confirmed'. */
+  async execute(p: SellNowPayment): Promise<void> {
+    await this.prisma.$transaction(async (tx) => {
       const [offer] = await tx.$queryRaw<OfferRow[]>`
         SELECT id, status, buyer_id, art_lot_id, offered_price_cents, agreed_price_cents,
                currency, stripe_payment_intent_id
@@ -51,7 +51,7 @@ export class SettleSellNowService {
       // Delivered and closed: such an offer was paid, and its settlement can still be missing.
       if (!offer || !['accepted', 'paid', 'delivered', 'closed'].includes(offer.status)) {
         this.logger.warn(`Sell-now offer ${p.offerId}: no payable offer for session ${p.sessionId}`);
-        return null;
+        return;
       }
 
       const paymentIntentId = offer.stripe_payment_intent_id ?? p.paymentIntentId;
@@ -81,7 +81,7 @@ export class SettleSellNowService {
       if (offer.status !== 'accepted') {
         // Confirmed by hand before the event came. Without the number nobody finds the refund of this sale.
         if (!offer.stripe_payment_intent_id) await tx.sell_now_offers.update({ where: { id: offer.id }, data: { stripe_payment_intent_id: paymentIntentId, updated_at: new Date() } });
-        return null;
+        return;
       }
 
       await tx.sell_now_offers.update({
@@ -101,8 +101,6 @@ export class SettleSellNowService {
         },
         idempotencyKey: `payment.confirmed:sell_now:${offer.id}`,
       });
-
-      return { buyerId: offer.buyer_id, grossCents, currency: offer.currency };
     });
   }
 }

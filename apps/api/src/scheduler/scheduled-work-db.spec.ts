@@ -75,6 +75,7 @@ describeWithDb('Scheduled work on MariaDB', () => {
         `DELETE FROM reconciliation_runs WHERE period_start BETWEEN '2033-05-01' AND '2033-05-31'`,
         `DELETE FROM settlements WHERE stripe_payment_intent_id LIKE 'pi_${P}%'`,
         `DELETE FROM transfer_outbox WHERE stripe_idempotency_key LIKE '${P}%'`,
+        `DELETE FROM direct_sale_deliveries WHERE sell_now_offer_id IN (SELECT id FROM sell_now_offers WHERE buyer_id IN (${users}))`,
         `DELETE FROM sell_now_offers WHERE buyer_id IN (${users})`,
         `DELETE FROM consignments WHERE owner_id IN (${users})`,
         `DELETE FROM galleries WHERE slug LIKE '${P}-%'`,
@@ -165,6 +166,24 @@ describeWithDb('Scheduled work on MariaDB', () => {
     expect(accepted).toMatchObject({ to: `${P}_bob`, text: expect.stringContaining('Agreed price: EUR 950.05.') });
     expect(changes).toMatchObject({ to: `${P}_ana`, text: expect.stringContaining('Reason: Add a photo of the back') });
     expect(changes.text).toContain('Gallery "One" looked at');
+  });
+
+  it('a direct sale: both hear of the payment, and the buyer of the shipment', async () => {
+    const lot = await lotOf({ sale_mode: 'sell_now', consignor_id: ana });
+    const offer = await db.sell_now_offers.create({ data: { art_lot_id: lot.id, buyer_id: bob, offered_price_cents: 90_000n, agreed_price_cents: 95_005n, status: 'paid' } });
+    await append('payment.confirmed', lot.id, { channel: 'sell_now', offer_id: Number(offer.id) });
+    await append('payment.confirmed', lot.id, { channel: 'auction', offer_id: Number(offer.id) }); // not about an offer
+    await events.dispatch();
+    expect(mails().sort((a, b) => a.to.localeCompare(b.to))).toEqual([
+      { to: `${P}_ana`, text: expect.stringContaining('The buyer has paid EUR 950.05') },
+      { to: `${P}_bob`, text: expect.stringMatching(/EUR 950\.05[\s\S]*where to send the work[\s\S]*\/offers$/) },
+    ]);
+
+    sendMail.mockReset();
+    await db.direct_sale_deliveries.create({ data: { sell_now_offer_id: offer.id, shipping_name: 'Bob', shipping_line1: 'Street 1', shipping_city: 'Sofia', shipping_postal_code: '1000', shipping_country: 'BG', carrier: 'DHL', tracking_number: 'X1' } });
+    await append('artwork.shipped', lot.id, { channel: 'sell_now', offer_id: Number(offer.id) });
+    await events.dispatch();
+    expect(mails()).toEqual([{ to: `${P}_bob`, text: expect.stringMatching(/Carrier: DHL\. Tracking number: X1\.[\s\S]*\/offers$/) }]);
   });
 
   it('the winner and the seller hear of the sale once each, and the winner of the shipment', async () => {

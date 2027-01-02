@@ -141,6 +141,19 @@ test('a buyer makes an offer, the artist accepts it, and the buyer pays', async 
 
     await artist.page.goto('/dashboard/sales');
     await expect(artist.page.getByRole('listitem').filter({ hasText: DIRECT })).toContainText('Sold for €250.05. The buyer has paid.');
+
+    for (const [label, value] of [['Name', 'B. Buyer'], ['Street and number', 'Main St 1'], ['Postal code', '3700'], ['City', 'Vidin']]) await page.getByLabel(new RegExp(`^${label}`)).fill(value);
+    await page.getByLabel(/^Country/).selectOption('BG');
+    await page.getByRole('button', { name: 'Save address' }).click();
+    await expect(page.getByText('We are preparing the shipment to this address.')).toBeVisible();
+    await admin.page.goto('/admin/direct-sales');
+    await admin.page.getByRole('button', { name: `Record the shipment: ${DIRECT}` }).click();
+    await admin.page.getByLabel('Carrier').fill('Speedy');
+    await admin.page.getByLabel('Tracking number').fill('T-1');
+    await admin.page.getByRole('button', { name: 'It was shipped' }).click();
+    await expect(admin.page.getByRole('row').filter({ hasText: DIRECT })).toContainText('Shipped');
+    await page.reload();
+    await expect(page.getByText('Sent with Speedy. Tracking number: T-1')).toBeVisible();
 });
 
 test('the staff sees the shares, and money that was given back', async () => {

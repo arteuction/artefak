@@ -10,7 +10,6 @@
  */
 import 'reflect-metadata';
 import { parseArgs } from 'node:util';
-import { EmailService } from '../email/email.service';
 import { PrismaService } from '../prisma.service';
 import { ConnectedPayoutService } from '../settlement/connected-payout.service';
 import { CreateSettlement } from '../settlement/create-settlement';
@@ -81,10 +80,10 @@ export async function processOffer(prisma: PrismaService, handler: WebhookHandle
 }
 
 /** As in SettlementModule, without the rest of the application: no timed work starts. */
-export function eventHandler(prisma: PrismaService, stripe = new StripeService(), email = new EmailService()): WebhookHandlerService {
+export function eventHandler(prisma: PrismaService, stripe = new StripeService()): WebhookHandlerService {
   const writer = new CreateSettlement(prisma);
   return new WebhookHandlerService(
-    prisma, email, new RefundService(prisma), new SettleSellNowService(prisma, writer), new SettleAuctionService(prisma, stripe, writer),
+    prisma, new RefundService(prisma), new SettleSellNowService(prisma, writer), new SettleAuctionService(prisma, stripe, writer),
     new FinalizeBookPurchaseService(prisma, writer), new ConnectedPayoutService(prisma), stripe,
   );
 }

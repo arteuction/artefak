@@ -6,6 +6,7 @@ import { slugify } from '../common/slug';
 import { collectionsPage } from '../collection/collection.service';
 import { ARTWORK_FIELDS, artworkView, imageCopies } from '../artwork/artwork-view';
 import { refundedLots } from '../art-lot/lot-rules';
+import { DELIVERY } from '../common/shipping-address';
 import { PrismaService } from '../prisma.service';
 import { salesOfLots } from './sale-of-lot';
 import { watch, watchedClass, watchlistPage } from './watchlist';
@@ -113,13 +114,28 @@ export class ProfileService {
     return { data: data.map(artworkView), meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
   }
 
-  /** Offers on the lots that the user sells. */
-  getMyOffers(userId: number, page = 1, perPage = 20) {
-    return this.offers({ buyer_id: BigInt(userId) }, page, perPage);
+  /** The offers that the user made, with the delivery of a work that they bought. */
+  async getMyOffers(userId: number, page = 1, perPage = 20) {
+    const offers = await this.offers({ buyer_id: BigInt(userId) }, page, perPage);
+    const sales = await this.prisma.sell_now_offers.findMany({
+      where: { id: { in: offers.data.map(({ id }) => id) } }, select: { id: true, stripe_payment_intent_id: true, delivery: DELIVERY },
+    });
+    const refunded = await this.refunded(sales.flatMap((sale) => sale.stripe_payment_intent_id ?? []));
+    const more = new Map(sales.map(({ id, delivery, stripe_payment_intent_id: payment }) => [id, { delivery, refunded: refunded.has(payment ?? '') }]));
+    return { ...offers, data: offers.data.map((offer) => ({ ...offer, ...more.get(offer.id) })) };
   }
 
+  /** Offers on the lots that the user sells. The address of a buyer is not for the seller. */
   getGalleryOffers(userId: number, page = 1, perPage = 20) {
     return this.offers({ art_lots: { consignor_id: BigInt(userId) } }, page, perPage);
+  }
+
+  /** Those of the payments that were given back completely. */
+  private async refunded(payments: string[]): Promise<Set<string | null>> {
+    if (payments.length === 0) return new Set();
+    return new Set((await this.prisma.settlements.findMany({
+      where: { stripe_payment_intent_id: { in: payments }, status: 'refunded' }, select: { stripe_payment_intent_id: true },
+    })).map((settlement) => settlement.stripe_payment_intent_id));
   }
 
   private async offers(where: Prisma.sell_now_offersWhereInput, page: number, per_page: number) {
@@ -144,18 +160,11 @@ export class ProfileService {
         auction: { select: { id: true, title: true, slug: true, currency: true } },
         art_lots: { select: { id: true, artworks: { select: { id: true, title: true, slug: true, image_derivatives: true } } } },
         bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, payment_status: true, stripe_payment_intent_id: true } },
-        auction_fulfillments: {
-          select: {
-            shipping_name: true, shipping_line1: true, shipping_line2: true, shipping_city: true, shipping_postal_code: true,
-            shipping_country: true, carrier: true, tracking_number: true, shipped_at: true, delivered_at: true,
-          },
-        },
+        auction_fulfillments: DELIVERY,
       },
     }, { page, per_page: perPage });
     const payments = data.flatMap((item) => item.bids_auction_items_winning_bid_idTobids?.stripe_payment_intent_id ?? []);
-    const refunded = new Set(payments.length === 0 ? [] : (await this.prisma.settlements.findMany({
-      where: { stripe_payment_intent_id: { in: payments }, status: 'refunded' }, select: { stripe_payment_intent_id: true },
-    })).map((settlement) => settlement.stripe_payment_intent_id));
+    const refunded = await this.refunded(payments);
 
     return {
       data: data.map(({ auction: { currency, ...auction }, art_lots: { artworks, ...art_lot }, bids_auction_items_winning_bid_idTobids: bid, auction_fulfillments: delivery, ...item }) => ({

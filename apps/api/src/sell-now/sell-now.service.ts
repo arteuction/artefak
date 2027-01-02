@@ -6,7 +6,8 @@ import type { AuthenticatedUser } from '../auth/auth.types';
 import { recordAudit } from '../admin/audit';
 import { appUrl } from '../common/public-urls';
 import { MOST_CENTS, assertConsignmentRuns, assertDirectSale, sellsLot } from '../art-lot/lot-rules';
-import { euro } from '../common/input';
+import { euro, text } from '../common/input';
+import { shippingAddress, type ShippingAddressDto } from '../common/shipping-address';
 import { markLotSold } from '../art-lot/mark-lot-sold';
 import { declineUndecided, releaseOutbid } from '../auction/undecided-bids';
 import { appendDomainEvent } from '../settlement/append-domain-event';
@@ -192,13 +193,46 @@ export class SellNowService {
     });
   }
 
-  /** paid → delivered. */
+  /** The buyer may correct the address until the work is on its way. */
+  async saveAddress(offerId: number, buyerId: number, dto: ShippingAddressDto) {
+    const address = shippingAddress(dto);
+    return this.withLockedOffer(offerId, async (tx, _lot, offer, now) => {
+      if (offer.buyer_id !== BigInt(buyerId)) throw new ForbiddenException('Only the buyer gives the shipping address.');
+      await this.assertNotSent(tx, offer);
+      return tx.direct_sale_deliveries.upsert({
+        where: { sell_now_offer_id: offer.id },
+        create: { sell_now_offer_id: offer.id, ...address, created_at: now, updated_at: now }, update: { ...address, updated_at: now },
+      });
+    });
+  }
+
+  /** The offer stays 'paid', because the column has no other word for it. The date of the shipment says that the work is on its way. */
+  async ship(offerId: number, dto: { carrier?: string; tracking_number?: string }) {
+    const shipment = { carrier: text(dto?.carrier, 'carrier', 100), tracking_number: text(dto?.tracking_number, 'tracking_number', 200) };
+    return this.withLockedOffer(offerId, async (tx, _lot, offer, now) => {
+      const delivery = await this.assertNotSent(tx, offer);
+      if (!delivery) throw new UnprocessableEntityException('The buyer has not given a shipping address yet.');
+      await this.lotEvent(tx, offer, 'artwork.shipped', { channel: 'sell_now', ...shipment }, 'artwork.shipped:sell_now');
+      return tx.direct_sale_deliveries.update({ where: { id: delivery.id }, data: { ...shipment, shipped_at: now, updated_at: now } });
+    });
+  }
+
+  private async assertNotSent(tx: Prisma.TransactionClient, offer: sell_now_offers) {
+    if (offer.status !== 'paid') throw new UnprocessableEntityException(`This is possible after the payment and before the delivery (status: ${offer.status}).`);
+    await assertNotRefunded(tx, offer.stripe_payment_intent_id);
+    const delivery = await tx.direct_sale_deliveries.findUnique({ where: { sell_now_offer_id: offer.id } });
+    if (delivery?.shipped_at) throw new UnprocessableEntityException('The work is already on its way.');
+    return delivery;
+  }
+
+  /** paid → delivered, also without a shipment: a buyer can fetch the work. */
   async confirmDelivery(offerId: number) {
     return this.withLockedOffer(offerId, async (tx, _lot, offer, now) => {
       if (offer.status !== 'paid')
         throw new UnprocessableEntityException(`The offer must be paid before delivery (status: ${offer.status}).`);
       await assertNotRefunded(tx, offer.stripe_payment_intent_id);
       const updated = await tx.sell_now_offers.update({ where: { id: offer.id }, data: { status: 'delivered', updated_at: now } });
+      await tx.direct_sale_deliveries.updateMany({ where: { sell_now_offer_id: offer.id }, data: { delivered_at: now, updated_at: now } });
       await this.lotEvent(tx, offer, 'artwork.delivered', { channel: 'sell_now', buyer_id: Number(offer.buyer_id) }, 'artwork.delivered:sell_now');
       return updated;
     });

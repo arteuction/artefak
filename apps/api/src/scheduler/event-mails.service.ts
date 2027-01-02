@@ -27,6 +27,7 @@ export class EventMailsService {
       case 'artwork.shipped':                return this.shipped(event);
       case 'offer.submitted':
       case 'offer.countered':                return this.offerWaits(event, BigInt(payload.offer_id as number));
+      case 'payment.confirmed':              return this.salePaid(event, payload);
       case 'offer.accepted':                 return this.offerAccepted(event, BigInt(payload.offer_id as number));
       case 'consignment.changes_requested':  return this.changesRequested(event, String(payload.reason ?? ''));
       case 'artist_application.approved':
@@ -90,12 +91,10 @@ export class EventMailsService {
     if (item?.status !== 'sold' || !bid) return;
     const lot = { title: item.art_lots.artworks.title, cents: bid.amount_cents, currency: item.auction.currency };
     const seller = item.art_lots.users;
-    // A mailbox that refuses one of them must not keep the other from hearing it.
-    const sent = await Promise.allSettled([
+    await this.both(
       this.once(event, bid.user, (to) => this.email.sendLotWon(to, lot)),
       seller && this.once(event, seller, (to) => this.email.sendLotSold(to, lot), ':seller'),
-    ]);
-    for (const one of sent) if (one.status === 'rejected') throw one.reason;
+    );
   }
 
   private async reserveNotMet(event: StoredEvent): Promise<void> {
@@ -106,11 +105,22 @@ export class EventMailsService {
   }
 
   private async shipped(event: StoredEvent): Promise<void> {
+    const { offer_id: offer } = JSON.parse(event.payload) as { offer_id?: number };
+    if (offer) return this.directShipped(event, BigInt(offer));
     const item = await this.item(event.aggregate_id);
     const [bid, delivery] = [item?.bids_auction_items_winning_bid_idTobids, item?.auction_fulfillments];
     if (!item || !bid || !delivery?.carrier || !delivery.tracking_number) return;
     const shipment = { title: item.art_lots.artworks.title, carrier: delivery.carrier, trackingNumber: delivery.tracking_number };
     await this.once(event, bid.user, (to) => this.email.sendShipped(to, shipment));
+  }
+
+  private async directShipped(event: StoredEvent, offerId: bigint): Promise<void> {
+    const offer = await this.prisma.sell_now_offers.findUnique({
+      where: { id: offerId }, select: { users: PERSON, delivery: { select: { carrier: true, tracking_number: true } }, art_lots: { select: { artworks: { select: { title: true } } } } },
+    });
+    if (!offer?.delivery?.carrier || !offer.delivery.tracking_number) return;
+    const shipment = { title: offer.art_lots.artworks.title, carrier: offer.delivery.carrier, trackingNumber: offer.delivery.tracking_number };
+    await this.once(event, offer.users, (to) => this.email.sendShipped(to, shipment, '/offers'));
   }
 
   /** To the side that answers next, while the offer still waits for it. */
@@ -137,6 +147,27 @@ export class EventMailsService {
     const cents = offer.agreed_price_cents;
     await this.once(event, offer.users, (to) =>
       this.email.sendOfferAccepted(to, { title: offer.art_lots.artworks.title, cents, currency: offer.currency }));
+  }
+
+  /** A direct sale was paid: to the buyer and to the seller. */
+  private async salePaid(event: StoredEvent, { channel, offer_id }: Record<string, unknown>): Promise<void> {
+    if (channel !== 'sell_now' || !offer_id) return;
+    const offer = await this.prisma.sell_now_offers.findUnique({
+      where: { id: BigInt(offer_id as number) },
+      select: { status: true, agreed_price_cents: true, offered_price_cents: true, currency: true, users: PERSON, art_lots: { select: { users: PERSON, artworks: { select: { title: true } } } } },
+    });
+    if (offer?.status !== 'paid') return; // delivered meanwhile
+    const sale = { title: offer.art_lots.artworks.title, cents: offer.agreed_price_cents ?? offer.offered_price_cents, currency: offer.currency };
+    const seller = offer.art_lots.users;
+    await this.both(
+      this.once(event, offer.users, (to) => this.email.sendSalePaid(to, sale)),
+      seller && this.once(event, seller, (to) => this.email.sendSalePaidToSeller(to, sale), ':seller'),
+    );
+  }
+
+  /** A mailbox that refuses one of them must not keep the other from hearing it. */
+  private async both(...mails: (Promise<void> | null)[]): Promise<void> {
+    for (const one of await Promise.allSettled(mails)) if (one.status === 'rejected') throw one.reason;
   }
 
   private async changesRequested(event: StoredEvent, reason: string): Promise<void> {

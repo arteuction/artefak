@@ -1,9 +1,13 @@
+import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { PaginatedResponse, SellNowOffer } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
+import { day } from '@/lib/format';
 import { useAuth } from '@/context/AuthContext';
+import DeliveryAddress from '@/components/DeliveryAddress';
+import Pages from '@/components/Pages';
 import { Badge, Button, EmptyState, Spinner } from '@/components/ui';
 
 const STATUS_VARIANT: Record<string, 'default' | 'live' | 'sold' | 'draft' | 'auction'> = {
@@ -109,15 +113,25 @@ function PayNowButton({ offerId }: { offerId: number }) {
     );
 }
 
+/** What happens with a work that was bought. */
+function purchase({ status, delivery, refunded }: SellNowOffer): string | null {
+    if (!['paid', 'delivered', 'closed'].includes(status)) return null;
+    if (refunded) return 'Your payment was refunded.';
+    if (status !== 'paid') return delivery?.delivered_at ? `Delivered on ${day(delivery.delivered_at)}.` : 'Delivered.';
+    if (delivery?.shipped_at) return `Sent with ${delivery.carrier}. Tracking number: ${delivery.tracking_number}`;
+    return delivery ? 'Payment complete. We are preparing the shipment to this address.' : 'Payment complete. Where should we send the work?';
+}
+
 export default function OfferListPage() {
     const payment = useSearchParams()[0].get('payment'); // set when Stripe sends the buyer back
     const { user } = useAuth();
     const queryClient = useQueryClient();
 
-    const { data, isLoading } = useQuery({
-        queryKey: ['my-offers'],
+    const [page, setPage] = useState(1);
+    const { data, isLoading, isError } = useQuery({
+        queryKey: ['my-offers', page], placeholderData: keepPreviousData,
         queryFn: async () => {
-            const res = await api.get<PaginatedResponse<SellNowOffer>>('/my/sell-now-offers');
+            const res = await api.get<PaginatedResponse<SellNowOffer>>('/my/sell-now-offers', { params: { page } });
             return res.data;
         },
         enabled: !!user,
@@ -161,6 +175,8 @@ export default function OfferListPage() {
                     <Spinner size="lg" />
                 </div>
             )}
+
+            {isError && <p role="alert" className="mb-4 text-sm text-red-600">Your offers could not be loaded. Please try again later.</p>}
 
             {data && data.data.length === 0 && (
                 <EmptyState
@@ -212,27 +228,27 @@ export default function OfferListPage() {
                                         )}
                                     </div>
 
-                                    {offer.status === 'paid' && (
-                                        <p className="text-xs text-[var(--color-sold-text)] mt-1 font-medium">
-                                            Payment complete
-                                        </p>
-                                    )}
+                                    {purchase(offer) && <p className="text-sm mt-1">{purchase(offer)}</p>}
                                     {offer.status === 'accepted' && (
                                         <PayNowButton offerId={offer.id} />
                                     )}
                                 </div>
                                 <Badge variant={STATUS_VARIANT[offer.status] ?? 'default'}>
-                                    {STATUS_LABEL[offer.status] ?? offer.status}
+                                    {offer.refunded ? 'Refunded' : offer.status === 'paid' && offer.delivery?.shipped_at ? 'On its way' : STATUS_LABEL[offer.status] ?? offer.status}
                                 </Badge>
                             </div>
 
                             {offer.status === 'countered' && offer.counter_price_cents != null && offer.counter_price_cents > 0 && (
                                 <CounterOfferRow offer={offer} onAction={refreshOffers} />
                             )}
+                            {!offer.refunded && (offer.status === 'paid' || (offer.delivery && ['delivered', 'closed'].includes(offer.status))) && (
+                                <DeliveryAddress title={offer.artwork?.title ?? 'the work'} url={`/sell-now-offers/${offer.id}/shipping-address`} address={offer.delivery ?? null} onSaved={refreshOffers} />
+                            )}
                         </div>
                     ))}
                 </div>
             )}
+            {data && <Pages page={page} last={data.meta.last_page} onChange={setPage} />}
         </div>
     );
 }

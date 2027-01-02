@@ -67,7 +67,7 @@ Stripe shadow comparison (30 days) + post-cutover webhook monitoring (30 days) +
 
 ## Section E: Next steps
 
-1. Merge the open pull requests, #72 first.
+1. Merge the open pull requests, the lowest first.
 2. Decide about L4, and whether the pages under `/admin` replace Filament.
 3. Set up the staging server. Then P0.4 (Stripe) and the load test.
 
@@ -610,7 +610,7 @@ Open, because somebody has to decide: who bears a lost dispute and the fee of th
 The routes for shipping, delivery and closing existed, but no page used them. Admins now have two lists:
 
 - **Deliveries** (`GET /admin/deliveries`): lots that were sold in an auction, with the address that the winner gave. The staff records the carrier and the tracking number, and later the delivery. With the delivery the winner becomes the owner.
-- **Direct sales** (`GET /admin/direct-sales`): works that were sold at a fixed price or by an offer. The website does not ask these buyers for an address, so the staff agrees on it by e-mail. Then it records the delivery and closes the sale, which makes the buyer the owner.
+- **Direct sales** (`GET /admin/direct-sales`): works that were sold at a fixed price or by an offer. The staff records the delivery and closes the sale, which makes the buyer the owner. Since 2027-01-02 the buyer gives an address here as well (Section U).
 
 The server still refuses a step when the payment was given back or is disputed.
 
@@ -621,3 +621,11 @@ E-mails that go out now as well: to the winner and the seller when a lot is sold
 Galleries, venues, exhibitions and city routes have pages as well, so a place does not need a request by hand any more. Admins make and change them, choose a town, a venue or a work by its name, give roles in a gallery, and publish a route with its stops. New routes of the server: the lists and single records under `GET /admin/galleries`, `/admin/venues`, `/admin/exhibitions` and `/admin/artmetro/routes`, `GET /admin/localities`, and the labels of an exhibition (`POST /admin/exhibitions/{id}/labels`, `PATCH` and `DELETE /admin/labels/{id}`, `GET /admin/labels/{id}/code` for the QR code). The token of a label is random and never changes, because it is printed. The goals (SDG) of an exhibition have no field, because no page shows them.
 
 A venue has opening hours, a short text for each day, and its page shows them. A seller sees for a sold work the price and whether the buyer has paid, the work is on its way, or the buyer has it.
+
+## Section U: A direct sale is sent like a won lot (2027-01-02)
+
+A buyer of a direct sale gives an address on the page of their offers after the payment, and can correct it until the work is sent (`POST /sell-now-offers/{id}/shipping-address`). The staff sees it under **Direct sales** and records the carrier and the tracking number (`POST /sell-now-offers/{id}/ship`). The seller sees that the work is on its way, but never the address. A buyer can also fetch the work: then the staff records the delivery without a shipment.
+
+The address is in a table of its own, `direct_sale_deliveries` (Prisma migration `20270102000001`), which Laravel does not know. The status of the offer stays `paid` while the work is on its way, because the column has no other word for it.
+
+The buyer and the seller get an e-mail when a direct sale is paid, and the buyer one when the work is sent. They go out with the other e-mails of events, so a mail server that is down for a while loses none of them. Before, the buyer got one that named the work only by the number of the offer.
