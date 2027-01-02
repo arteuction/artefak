@@ -3,7 +3,7 @@ import type { artwork_evidence, Prisma } from '@prisma/client';
 import { recordAudit } from './audit';
 import { ARTWORK_EVIDENCE_TYPES } from '../artwork/artwork-view';
 import { oneOf } from '../common/input';
-import { containing, filterOf, paged, searchText } from '../common/paged';
+import { containing, filterOf, idOf, paged, searchText } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { unpaidSales } from '../sell-now/unpaid-sale.service';
 
@@ -17,6 +17,8 @@ const SALE_MODES = ['auction', 'sell_now', 'gallery', 'private', 'hybrid'] as co
 const AUCTION_STATUSES = ['draft', 'published', 'live', 'closed', 'canceled'] as const;
 const CONSIGNMENT_STATUSES = ['draft', 'active', 'expired', 'terminated', 'completed'] as const;
 const DISPUTE_STATUSES = ['open', 'under_review', 'resolved', 'dismissed'] as const;
+const BOOK_STATUSES = ['draft', 'pending_review', 'published', 'rejected', 'unpublished'] as const;
+const AUTHORS = { orderBy: { sort_order: 'asc' }, select: { id: true, share_bps: true, author: person } } as const;
 const EVIDENCE_STATUSES = ['pending', 'verified', 'rejected'] as const;
 
 /** A sold lot of an auction, from the payment to the new owner. */
@@ -154,6 +156,62 @@ export class PanelService {
     return { ...page, data: page.data.map(({ users: buyer, art_lots: { artworks: artwork, users: seller, galleries: gallery }, agreed_price_cents, offered_price_cents, ...sale }) => ({
       ...sale, artwork, seller, gallery, buyer, price_cents: agreed_price_cents ?? offered_price_cents,
     })) };
+  }
+
+  async books(query: Query) {
+    const q = searchText(query);
+    const where: Prisma.BookWhereInput = {
+      deleted_at: null, ...filterOf(query, 'status', BOOK_STATUSES),
+      ...(q && { OR: [{ title: containing(q) }, { isbn: containing(q) }, { authors: { some: { author: { name: containing(q) } } } }] }),
+    };
+    const page = await paged(this.prisma.book, {
+      where, orderBy: newest,
+      select: {
+        id: true, title: true, slug: true, status: true, is_free: true, price_cents: true, currency: true, created_at: true, authors: AUTHORS,
+        _count: { select: { book_files: { where: { type: 'full', status: 'published' } }, book_entitlements: { where: { revoked_at: null } } } },
+      },
+    }, query);
+    return { ...page, data: page.data.map(({ authors, _count, ...book }) => ({ ...book, authors: authors.map(({ author }: any) => author.name), files: _count.book_files, readers: _count.book_entitlements })) };
+  }
+
+  async book(id: number) {
+    const found = await this.prisma.book.findFirst({
+      where: { id: BigInt(id), deleted_at: null },
+      omit: { access_password: true, embed_code: true },
+      include: { owner: person, authors: AUTHORS, book_files: { orderBy: [{ created_at: 'desc' }, { id: 'desc' }] }, book_category_book: { select: { book_category_id: true } } },
+    });
+    if (!found) throw new NotFoundException(`Book ${id} not found`);
+    const { book_files: files, book_category_book: categories, ...book } = found;
+    return { data: { ...book, files, category_ids: categories.map(({ book_category_id }) => book_category_id) } };
+  }
+
+  async bookReviews(query: Query) {
+    const q = searchText(query);
+    const state = filterOf(query, 'state', ['waiting', 'approved'] as const).state;
+    const page = await paged(this.prisma.book_reviews, {
+      where: { deleted_at: null, books: { deleted_at: null, ...(q && { title: containing(q) }) }, ...(state && { is_approved: state === 'approved' }) } satisfies Prisma.book_reviewsWhereInput, orderBy: newest,
+      select: { id: true, rating: true, headline: true, body: true, is_approved: true, created_at: true, books: { select: { id: true, title: true } }, users_book_reviews_user_idTousers: person },
+    }, query);
+    return { ...page, data: page.data.map(({ books: book, users_book_reviews_user_idTousers: user, ...review }) => ({ ...review, book, user })) };
+  }
+
+  async bookEntitlements(query: Query) {
+    const q = searchText(query);
+    const where: Prisma.book_entitlementsWhereInput = {
+      ...idOf(query, 'book_id'), ...filterOf(query, 'source', ['paid', 'free', 'promotional', 'admin'] as const),
+      ...(q && { OR: [{ users: { name: containing(q) } }, { users: { email: containing(q) } }, { books: { title: containing(q) } }] }),
+    };
+    const page = await paged(this.prisma.book_entitlements, {
+      where, orderBy: [{ granted_at: 'desc' }, { id: 'desc' }],
+      select: { id: true, source: true, granted_at: true, revoked_at: true, books: { select: { id: true, title: true } }, users: reachable },
+    }, query);
+    return { ...page, data: page.data.map(({ books: book, users: user, ...access }) => ({ ...access, book, user })) };
+  }
+
+  /** A short list, so it has no pages. */
+  async bookCategories() {
+    const data = await this.prisma.book_categories.findMany({ orderBy: [{ sort_order: 'asc' }, { name: 'asc' }], include: { _count: { select: { book_category_book: true } } } });
+    return { data: data.map(({ _count, ...category }) => ({ ...category, books: _count.book_category_book })) };
   }
 
   async consignments(query: Query) {

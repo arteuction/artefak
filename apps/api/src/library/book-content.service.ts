@@ -23,20 +23,37 @@ export class BookContentService {
     const ownerId = BigInt(whole(dto?.owner_id, 'owner_id', 1));
     const title = text(dto.title, 'title', 255);
     const data = bookFields(dto);
+    const categories = await this.categoryIds(dto);
     const currency = euro(dto.currency || undefined);
     if (!(await this.prisma.user.findUnique({ where: { id: ownerId }, select: { id: true } })))
       throw new UnprocessableEntityException('owner_id does not exist.');
     const now = new Date();
     return { data: await this.prisma.book.create({
-      data: { ...data, title, owner_id: ownerId, currency, slug: freshSlug(title, 'book'), status: 'draft', created_at: now, updated_at: now },
+      data: { ...data, title, owner_id: ownerId, currency, slug: freshSlug(title, 'book'), status: 'draft', created_at: now, updated_at: now,
+        ...(categories && { book_category_book: { create: categories.map((id) => ({ book_category_id: id })) } }) },
     }) };
   }
 
   async updateBook(key: string, dto: Json) {
     // A book from before the rule can have another currency. Look at its price too when you change it.
     const data = { ...bookFields(dto), ...(dto?.title === undefined ? {} : { title: text(dto.title, 'title', 255) }), ...(dto?.currency == null ? {} : { currency: euro(dto.currency) }) };
+    const categories = await this.categoryIds(dto);
     const book = await findBook(this.prisma, key);
-    return { data: await this.prisma.book.update({ where: { id: book.id }, data: { ...data, updated_at: new Date() } }) };
+    if (book.status === 'published' && !(data.is_free ?? book.is_free) && !(data.price_cents ?? book.price_cents)) throw new UnprocessableEntityException('Set a price, or mark the book as free.');
+    return { data: await this.prisma.book.update({
+      where: { id: book.id },
+      data: { ...data, updated_at: new Date(), ...(categories && { book_category_book: { deleteMany: {}, create: categories.map((id) => ({ book_category_id: id })) } }) },
+    }) };
+  }
+
+  /** All categories of the book. Without `category_ids` they stay as they are. */
+  private async categoryIds(dto: Json): Promise<bigint[] | undefined> {
+    const given = dto?.category_ids;
+    if (given === undefined) return undefined;
+    if (!Array.isArray(given) || given.length > 50) throw new UnprocessableEntityException('category_ids must be a list of at most 50 numbers.');
+    const ids = [...new Set(given.map((id) => whole(id, 'category_ids', 1)))].map(BigInt);
+    if (await this.prisma.book_categories.count({ where: { id: { in: ids } } }) !== ids.length) throw new UnprocessableEntityException('category_ids has a category that does not exist.');
+    return ids;
   }
 
   // ── Authors ────────────────────────────────────────────────────────────────
@@ -191,5 +208,5 @@ function bookFields(dto: Json = {}) {
   set('preview_pages', (v) => optionalWhole(v, 'preview_pages', 0, 65_535) ?? 0);
   set('is_free', (v) => flag(v, 'is_free'));
   set('is_featured', (v) => flag(v, 'is_featured'));
-  return data as Pick<Prisma.BookUncheckedUpdateInput, never>;
+  return data as { price_cents?: number; is_free?: boolean };
 }

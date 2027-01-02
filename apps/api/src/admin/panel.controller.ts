@@ -42,6 +42,21 @@ export class PanelController {
   @Get('direct-sales') @ApiOperation({ summary: 'Works sold at a fixed price or by an offer' })
   directSales(@Query() query: Json) { return this.panel.directSales(query); }
 
+  @Get('books') @ApiOperation({ summary: 'All books, also drafts' })
+  books(@Query() query: Json) { return this.panel.books(query); }
+
+  @Get('books/:book') @ApiOperation({ summary: 'A book with its authors, files and categories' })
+  book(@Param('book', ParseIntPipe) id: number) { return this.panel.book(id); }
+
+  @Get('book-reviews') @ApiOperation({ summary: 'Reviews of books, also those that wait' })
+  bookReviews(@Query() query: Json) { return this.panel.bookReviews(query); }
+
+  @Get('book-entitlements') @ApiOperation({ summary: 'Who can read which book' })
+  bookEntitlements(@Query() query: Json) { return this.panel.bookEntitlements(query); }
+
+  @Get('book-categories') @ApiOperation({ summary: 'All categories of books, also hidden ones' })
+  bookCategories() { return this.panel.bookCategories(); }
+
   @Get('consignments') @ApiOperation({ summary: 'All consignments' })
   consignments(@Query() query: Json) { return this.panel.consignments(query); }
 
