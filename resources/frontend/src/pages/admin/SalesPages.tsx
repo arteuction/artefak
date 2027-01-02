@@ -6,7 +6,7 @@ import AdminList, { Facts } from '@/components/admin/AdminList';
 import Status from '@/components/admin/Status';
 import When from '@/components/admin/When';
 import { Button } from '@/components/ui';
-import { api } from '@/lib/api';
+import { api, type Delivery as Address } from '@/lib/api';
 import { countryName } from '@/lib/countries';
 import { errorMessage } from '@/lib/errors';
 import { price, time } from '@/lib/format';
@@ -16,15 +16,15 @@ type Person = { id: number; name: string; email: string } | null;
 type Sale = {
     id: number; currency: string; price_cents: number | null; updated_at: string | null;
     artwork: { id: number; title: string; slug: string }; seller: Person; gallery: Named; buyer: Person;
+    /** Why nothing may be sent any more. */
+    stopped?: 'refunded' | 'disputed' | null;
 };
+type Shipment = Address & { notes: string | null };
 type Delivery = Sale & {
     lot_number: number; fulfillment_status: string; payment_deadline: string | null; auction: { id: number; title: string };
-    delivery: {
-        shipping_name: string; shipping_line1: string; shipping_line2: string | null; shipping_city: string; shipping_postal_code: string; shipping_country: string;
-        carrier: string | null; tracking_number: string | null; shipped_at: string | null; delivered_at: string | null; notes: string | null;
-    } | null;
+    delivery: Shipment | null;
 };
-type DirectSale = Sale & { status: string; notes: string | null; created_at: string | null };
+type DirectSale = Sale & { delivery: Shipment | null; status: string; notes: string | null; created_at: string | null };
 
 const LINK = 'underline underline-offset-2';
 const FIELD = 'w-full rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-bg)] px-2 py-1 text-sm';
@@ -36,16 +36,22 @@ const cost = { head: 'Price', cell: (row: Sale) => row.price_cents !== null && p
 const changed = { head: 'Changed', cell: (row: Sale) => <When at={row.updated_at} /> };
 const write = (person: Person) => person && <>{person.name}, <a href={`mailto:${person.email}`} className={LINK}>{person.email}</a></>;
 const people = (row: Sale) => ({
-    Number: row.id, Buyer: write(row.buyer), Seller: write(row.seller), Gallery: row.gallery?.name,
+    Number: row.id, Stopped: row.stopped && (row.stopped === 'refunded' ? 'The payment was given back. Do not send the work.' : 'The buyer disputes the payment at the bank. Do not send the work.'), Buyer: write(row.buyer), Seller: write(row.seller), Gallery: row.gallery?.name,
+});
+
+const shipment = (to: Shipment | null, waits: boolean) => ({
+    Address: to ? [to.shipping_name, to.shipping_line1, to.shipping_line2, `${to.shipping_postal_code} ${to.shipping_city}`, countryName(to.shipping_country)].filter(Boolean).join('\n')
+        : waits && 'The buyer has not given it yet.',
+    'Note of the buyer': to?.notes, Carrier: to?.carrier, 'Tracking number': to?.tracking_number, Shipped: to?.shipped_at && time(to.shipped_at), Delivered: to?.delivered_at && time(to.delivered_at),
 });
 
 /** Who carries the work and under which number. */
-function Ship({ row }: { row: Delivery }) {
+function Ship({ row, url }: { row: Sale; url: string }) {
     const queryClient = useQueryClient();
     const [open, setOpen] = useState(false);
     const ship = useMutation({
         networkMode: 'always',
-        mutationFn: (body: object) => api.post(`/auction-items/${row.id}/ship`, body),
+        mutationFn: (body: object) => api.post(url, body),
         onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin'] }),
     });
     const name = `Record the shipment: ${row.artwork.title}`;
@@ -75,20 +81,18 @@ export function DeliveriesPage() {
             filters={[{ param: 'fulfillment_status', label: 'Status', values: ['awaiting_payment', 'paid', 'preparing', 'shipped', 'delivered', 'payment_failed', 'returned'] }]}
             columns={[
                 work, { head: 'Auction', cell: (row) => <Link to={`/admin/auctions/${row.auction.id}`} className={LINK}>{row.auction.title}, lot {row.lot_number}</Link> },
-                buyer, cost, { head: 'Status', cell: (row) => <Status value={row.fulfillment_status} /> }, changed,
+                buyer, cost, { head: 'Status', cell: (row) => <Status value={row.stopped ?? row.fulfillment_status} /> }, changed,
             ]}
             details={(row) => {
-                const to = row.delivery;
                 return <Facts items={{
                     ...people(row),
                     'Pay before': row.fulfillment_status === 'awaiting_payment' && row.payment_deadline && time(row.payment_deadline),
-                    Address: to ? [to.shipping_name, to.shipping_line1, to.shipping_line2, `${to.shipping_postal_code} ${to.shipping_city}`, countryName(to.shipping_country)].filter(Boolean).join('\n')
-                        : row.fulfillment_status === 'paid' && 'The buyer has not given it yet.',
-                    'Note of the buyer': to?.notes, Carrier: to?.carrier, 'Tracking number': to?.tracking_number, Shipped: to?.shipped_at && time(to.shipped_at), Delivered: to?.delivered_at && time(to.delivered_at),
+                    ...shipment(row.delivery, row.fulfillment_status === 'paid' && !row.stopped),
                 }} />;
             }}
             actions={(row) => {
-                if (row.delivery && ['paid', 'preparing'].includes(row.fulfillment_status)) return <Ship row={row} />;
+                if (row.stopped) return null;
+                if (row.delivery && ['paid', 'preparing'].includes(row.fulfillment_status)) return <Ship row={row} url={`/auction-items/${row.id}/ship`} />;
                 return row.fulfillment_status === 'shipped' && <Action label="Delivered" about={row.artwork.title} question={OWNER} run={() => api.post(`/auction-items/${row.id}/confirm-delivery`)} />;
             }} />
     );
@@ -96,13 +100,21 @@ export function DeliveriesPage() {
 
 export function DirectSalesPage() {
     return (
-        <AdminList<DirectSale> title="Direct sales" url="/admin/direct-sales" search="Artwork or buyer"
+        <AdminList<DirectSale> title="Direct sales" url="/admin/direct-sales" search="Artwork, buyer or tracking number"
             filters={[{ param: 'status', label: 'Status', values: ['accepted', 'paid', 'delivered', 'closed'] }]}
-            columns={[work, buyer, cost, { head: 'Status', cell: (row) => <Status value={row.status} /> }, changed]}
-            details={(row) => <Facts items={{ ...people(row), 'Offered or bought': row.created_at && time(row.created_at), Notes: row.notes }} />}
+            columns={[work, buyer, cost, { head: 'Status', cell: (row) => <Status value={row.stopped ?? (row.status === 'paid' && row.delivery?.shipped_at ? 'shipped' : row.status)} /> }, changed]}
+            details={(row) => <Facts items={{ ...people(row), 'Offered or bought': row.created_at && time(row.created_at), ...shipment(row.delivery, row.status === 'paid' && !row.stopped), Notes: row.notes }} />}
             actions={(row) => {
-                if (row.status === 'paid') return <Action label="Delivered" about={row.artwork.title} question="The buyer has the work. Agree with them by e-mail where it goes: the website does not ask for an address here." run={() => api.post(`/sell-now-offers/${row.id}/confirm-delivery`)} />;
-                return row.status === 'delivered' && <Action label="Close the sale" about={row.artwork.title} question={OWNER} run={() => api.post(`/sell-now-offers/${row.id}/close`)} />;
+                if (row.stopped) return null;
+                if (row.status === 'delivered') return <Action label="Close the sale" about={row.artwork.title} question={OWNER} run={() => api.post(`/sell-now-offers/${row.id}/close`)} />;
+                if (row.status !== 'paid') return null;
+                const sent = !!row.delivery?.shipped_at;
+                return (
+                    <>
+                        {row.delivery && !sent && <Ship row={row} url={`/sell-now-offers/${row.id}/ship`} />}
+                        <Action label="Delivered" about={row.artwork.title} question={sent ? 'The buyer has the work.' : 'The buyer has the work, although no shipment was recorded. They may have fetched it.'} run={() => api.post(`/sell-now-offers/${row.id}/confirm-delivery`)} />
+                    </>
+                );
             }} />
     );
 }

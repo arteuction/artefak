@@ -146,6 +146,29 @@ describe('OfferListPage — offer list', () => {
         expect(screen.getByText('Paid')).toBeInTheDocument();
     });
 
+    it('a buyer who has paid says where the work goes, and then sees how it is sent', async () => {
+        mockPost.mockResolvedValue({ data: {} });
+        mockGet.mockResolvedValue({ data: makePaginatedResponse([makeOffer(7, 'paid', { delivery: null, refunded: false })]) });
+        render(<Wrapper><OfferListPage /></Wrapper>);
+        expect(await screen.findByText('Payment complete. Where should we send the work?')).toBeInTheDocument();
+        const values = { Name: 'B. Buyer', 'Street and number': 'Main St 1', 'Postal code': '3700', City: 'Vidin', Country: 'BG' };
+        for (const [label, value] of Object.entries(values)) fireEvent.change(screen.getByLabelText(new RegExp(`^${label}`)), { target: { value } });
+        const sent = { shipping_name: 'B. Buyer', shipping_line1: 'Main St 1', shipping_line2: null, shipping_city: 'Vidin', shipping_postal_code: '3700', shipping_country: 'BG', carrier: 'Speedy', tracking_number: 'T-1', shipped_at: '2027-01-02T10:00:00Z', delivered_at: null };
+        mockGet.mockResolvedValue({ data: makePaginatedResponse([makeOffer(7, 'paid', { delivery: sent, refunded: false })]) });
+        fireEvent.click(screen.getByRole('button', { name: 'Save address' }));
+        await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/sell-now-offers/7/shipping-address', { name: 'B. Buyer', line1: 'Main St 1', line2: '', postal_code: '3700', city: 'Vidin', country: 'BG' }));
+        expect(await screen.findByText('Sent with Speedy. Tracking number: T-1')).toBeInTheDocument();
+        expect(screen.getByText('On its way')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Change the address' })).not.toBeInTheDocument();
+    });
+
+    it('asks for no address when the payment was given back', async () => {
+        mockGet.mockResolvedValue({ data: makePaginatedResponse([makeOffer(7, 'paid', { delivery: null, refunded: true })]) });
+        render(<Wrapper><OfferListPage /></Wrapper>);
+        expect(await screen.findByText('Your payment was refunded.')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Save address' })).not.toBeInTheDocument();
+    });
+
     it('shows "Payment complete" text for paid offer', async () => {
         mockGet.mockResolvedValue({ data: makePaginatedResponse([makeOffer(1, 'paid')]) });
         render(<Wrapper><OfferListPage /></Wrapper>);

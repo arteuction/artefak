@@ -110,7 +110,7 @@ describe('WonLotsPage', () => {
         expect(await screen.findByText('Your payment was refunded.')).toBeInTheDocument();
         expect(screen.getByText('Refunded')).toBeInTheDocument();
         expect(screen.queryByRole('form')).not.toBeInTheDocument();
-        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^(?!Report a problem)/ })).not.toBeInTheDocument();
     });
 
     it('lets the winner correct the address until the work is sent', async () => {

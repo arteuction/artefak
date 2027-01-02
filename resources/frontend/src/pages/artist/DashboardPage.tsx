@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import type { Artwork, PaginatedResponse } from '@/lib/api';
 import { Badge, EmptyState, Spinner } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 const STATUS_VARIANT: Record<string, 'default' | 'live' | 'sold' | 'draft' | 'auction'> = {
     draft:      'draft',
@@ -24,6 +25,7 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export default function DashboardPage() {
+    useDocTitle('My works');
     const { user } = useAuth();
     const [page, setPage] = useState(1);
 

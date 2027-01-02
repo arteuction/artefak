@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { PaginatedResponse, Publication } from '@/lib/api';
 import { Badge, EmptyState, Spinner } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 function formatEur(cents: number, currency = 'EUR'): string {
     return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
@@ -98,6 +99,7 @@ function PublicationRow({ pub }: { pub: Publication }) {
 }
 
 export default function LibraryHomePage() {
+    useDocTitle('Library');
     const [searchInput, setSearchInput] = useState('');
     const [searchQ, setSearchQ] = useState('');
 

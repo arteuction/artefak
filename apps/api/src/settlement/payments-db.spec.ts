@@ -31,7 +31,8 @@ describeWithDb('Payment webhooks on MariaDB', () => {
   let artist: bigint; let coAuthor: bigint; let buyer: bigint; let artworkId: bigint;
   const capture = jest.fn<(id: string, amountCents: number) => Promise<{ amount_received: number }>>();
   const listRefunds = jest.fn<(charge: string) => Promise<object[]>>();
-  const email   = { sendPaymentConfirmation: jest.fn(async () => undefined) };
+  /** Each of them becomes one e-mail to the buyer and one to the seller. */
+  const told = (offer: { id: bigint }) => db.domain_events.count({ where: { idempotency_key: `payment.confirmed:sell_now:${offer.id}` } });
 
   beforeAll(async () => {
     db = new PrismaService();
@@ -42,7 +43,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
 
     writer = new CreateSettlement(db);
     handler = new WebhookHandlerService(
-      db, email as any, new RefundService(db), new SettleSellNowService(db, writer),
+      db, new RefundService(db), new SettleSellNowService(db, writer),
       new SettleAuctionService(db, { capturePaymentIntent: capture } as any, writer),
       new FinalizeBookPurchaseService(db, writer), new ConnectedPayoutService(db), { listRefunds } as any,
     );
@@ -56,7 +57,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     })).id;
   }, 60_000);
 
-  beforeEach(() => { capture.mockReset(); listRefunds.mockReset(); email.sendPaymentConfirmation.mockClear(); });
+  beforeEach(() => { capture.mockReset(); listRefunds.mockReset(); });
 
   afterAll(async () => { await cleanup(); await db.$disconnect(); }, 60_000);
 
@@ -162,16 +163,15 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     expect(s.status).toBe('completed');
     expect(lines(s)).toEqual([['artist', 14999, artist], ['fund', 14999, null], ['ops', 3335, null]]);
     expect(await db.sell_now_offers.findUnique({ where: { id: row.id } })).toMatchObject({ status: 'paid', stripe_payment_intent_id: pi });
-    expect(await db.domain_events.count({ where: { idempotency_key: `payment.confirmed:sell_now:${row.id}` } })).toBe(1);
-    expect(email.sendPaymentConfirmation).toHaveBeenCalledTimes(1);
+    expect(await told(row)).toBe(1);
   });
 
   it('sell-now: two events for one sale, at the same time, settle it once', async () => {
-    const { session, pi } = await offer();
+    const { row, session, pi } = await offer();
     const ids = [await store('checkout.session.completed', session), await store('checkout.session.completed', session)];
     await Promise.all(ids.map((id) => handler.processWebhookEvent(id)));
     await settled(pi);
-    expect(email.sendPaymentConfirmation).toHaveBeenCalledTimes(1);
+    expect(await told(row)).toBe(1);
   });
 
   it('sell-now: a paid offer without a settlement is settled', async () => {
@@ -180,7 +180,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
     await settled(pi);
     // it was confirmed by hand, and a refund finds the sale by this number
     expect((await db.sell_now_offers.findUnique({ where: { id: row.id } }))!.stripe_payment_intent_id).toBe(pi);
-    expect(email.sendPaymentConfirmation).not.toHaveBeenCalled();
+    expect(await told(row)).toBe(0);
   });
 
   it('sell-now: an event from months ago that counts as processed gives the settlement, and its refund too', async () => {
@@ -534,11 +534,11 @@ describeWithDb('Payment webhooks on MariaDB', () => {
   });
 
   it('one event claimed twice at the same time is processed once', async () => {
-    const { session } = await offer();
+    const { row, session } = await offer();
     const id = await store('checkout.session.completed', session);
     const results = await Promise.all([handler.processWebhookEvent(id), handler.processWebhookEvent(id)]);
     expect(results).toContain(true);
-    expect(email.sendPaymentConfirmation).toHaveBeenCalledTimes(1);
+    expect(await told(row)).toBe(1);
   });
 
   // ── books ──────────────────────────────────────────────────────────────────

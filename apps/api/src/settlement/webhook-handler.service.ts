@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { adoptCheckout } from './adopt-checkout';
 import { StripeService } from '../stripe/stripe.service';
-import { EmailService } from '../email/email.service';
 import { ConnectedPayoutService } from './connected-payout.service';
 import { FinalizeBookPurchaseService } from './finalize-book-purchase.service';
 import { recordPaymentDispute } from './payment-disputes';
@@ -38,7 +37,6 @@ export class WebhookHandlerService {
 
   constructor(
     private readonly prisma:   PrismaService,
-    private readonly email:    EmailService,
     private readonly refunds:  RefundService,
     private readonly sellNow:  SettleSellNowService,
     private readonly auctions: SettleAuctionService,
@@ -144,11 +142,10 @@ export class WebhookHandlerService {
     const { sell_now_offer_id: offerId, book_purchase_id: purchaseId, auction_item_id: itemId } = session.metadata ?? {};
 
     if (offerId) {
-      const sale = await this.sellNow.execute({
+      await this.sellNow.execute({
         offerId: Number(offerId), sessionId: session.id, paymentIntentId: piId,
         stripeEventId: event.id, amountCents, currency: session.currency ?? null,
       });
-      if (sale) await this.sendConfirmation(sale.buyerId, `Artwork #${offerId}`, sale.grossCents, sale.currency);
       return;
     }
 
@@ -284,15 +281,5 @@ export class WebhookHandlerService {
       failureMessage: payout.failure_message ?? null,
       arrivalDate:    payout.arrival_date ?? null,
     });
-  }
-
-  /** Best effort: the sale is already committed. */
-  private async sendConfirmation(buyerId: bigint, title: string, cents: number, currency: string): Promise<void> {
-    try {
-      const buyer = await this.prisma.user.findUnique({ where: { id: buyerId }, select: { email: true } });
-      if (buyer?.email) await this.email.sendPaymentConfirmation(buyer.email, title, cents, currency);
-    } catch (err: any) {
-      this.logger.warn(`Payment email for ${title} failed: ${err?.message}`);
-    }
   }
 }

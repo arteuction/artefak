@@ -75,7 +75,7 @@ export async function openProblems(prisma: PrismaService): Promise<Problem[]> {
   const old = new Date(now - 10 * MINUTE);
   const abandoned = new Date(now - 5 * MINUTE);
 
-  const [transfers, reversals, stuck, failed, transferLeases, reversalLeases, unknownRefunds, policies, complaints, winners, [{ days }], [{ disputed }]] = await Promise.all([
+  const [transfers, reversals, stuck, failed, transferLeases, reversalLeases, unknownRefunds, policies, complaints, reports, winners, [{ days }], [{ disputed }]] = await Promise.all([
     prisma.transfer_outbox.count({ where: { status: 'failed' } }),
     prisma.transfer_reversal_orders.count({ where: { status: 'failed' } }),
     prisma.domain_events.count({ where: { status: { in: ['pending', 'processing'] }, created_at: { lt: old } } }),
@@ -90,6 +90,7 @@ export async function openProblems(prisma: PrismaService): Promise<Problem[]> {
     prisma.webhook_events.count({ where: { status: 'failed', updated_at: { gt: new Date(now - 7 * 24 * 60 * MINUTE) } } }), // nobody can close one
     prisma.governance_policies.findMany({ where: { is_active: true, type: { in: ['terms_of_service', 'privacy_policy'] } }, distinct: ['type'], select: { type: true } }),
     prisma.dispute_escalations.count({ where: { outcome: 'pending', created_at: { lt: new Date(now - 7 * 24 * 60 * MINUTE) } } }),
+    prisma.disputes.count({ where: { status: 'open', created_at: { lt: new Date(now - 24 * 60 * MINUTE) } } }),
     prisma.auctionItem.count({ where: { fulfillment_status: 'awaiting_payment', bids_auction_items_winning_bid_idTobids: { status: 'won', payment_status: 'authorization_expired' } } }),
     // The last nightly comparison of each day. Nobody can close one, so it counts for 30 days or until a
     // later comparison of the same day matches, also one that a person started.
@@ -114,6 +115,7 @@ export async function openProblems(prisma: PrismaService): Promise<Problem[]> {
     ['refund_without_sale', unknownRefunds, 'event(s) from Stripe about a refund of a payment that has no sale here.'],
     ['policy_missing', 2 - policies.length, 'of the terms of service and the privacy policy have no active version, so nobody can accept them.'],
     ['escalation_waiting', complaints, 'escalated dispute(s) are waiting for over 7 days.'],
+    ['report_waiting', reports, 'reported problem(s) are waiting for over a day, and nobody looks at them yet.'],
     ['winner_must_renew', winners, 'won lot(s) have no card reservation any more. The winner has to confirm the payment again.'],
     ['reconciliation_open', Number(days), 'day(s) of the last 30 differ from Stripe or were not compared with it.'],
     ['payment_disputed', Number(disputed), 'payment(s) are disputed at the bank, or were lost there in the last 30 days. Answer in Stripe before the last day.'],

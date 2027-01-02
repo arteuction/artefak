@@ -9,6 +9,7 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
+import type { ShippingAddressDto } from '../common/shipping-address';
 import { SellNowService, CreateSellNowOfferDto } from './sell-now.service';
 import { UnpaidSaleService } from './unpaid-sale.service';
 
@@ -119,7 +120,23 @@ export class SellNowController {
     throw new NotImplementedException('Payments are confirmed by Stripe.');
   }
 
-  // Staff only, until it is decided who else may do the next two (L5).
+  @Post('sell-now-offers/:id/shipping-address')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'The buyer gives the shipping address of a paid work' })
+  shippingAddress(@Param('id', ParseIntPipe) offerId: number, @CurrentUser() user: AuthenticatedUser, @Body() body: ShippingAddressDto) {
+    return this.sellNowService.saveAddress(offerId, user.id, body);
+  }
+
+  // Staff only, until it is decided who else may do the next three (L5).
+  @Post('sell-now-offers/:id/ship')
+  @HttpCode(200)
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'operator')
+  @ApiOperation({ summary: 'Record the shipment of a work that was sold directly' })
+  ship(@Param('id', ParseIntPipe) offerId: number, @Body() body: { carrier?: string; tracking_number?: string }) {
+    return this.sellNowService.ship(offerId, body);
+  }
+
   @Post('sell-now-offers/:id/confirm-delivery')
   @HttpCode(200)
   @UseGuards(RolesGuard)

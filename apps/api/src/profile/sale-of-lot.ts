@@ -20,7 +20,7 @@ export async function salesOfLots(db: PrismaService, lotIds: bigint[]): Promise<
     where: { id: { in: lotIds } },
     select: {
       id: true,
-      sell_now_offers: { where: { status: { in: ['accepted', 'paid', 'delivered', 'closed'] } }, orderBy: { id: 'desc' }, select: { id: true, status: true, agreed_price_cents: true, stripe_payment_intent_id: true } },
+      sell_now_offers: { where: { status: { in: ['accepted', 'paid', 'delivered', 'closed'] } }, orderBy: { id: 'desc' }, select: { id: true, status: true, agreed_price_cents: true, stripe_payment_intent_id: true, delivery: { select: { shipped_at: true } } } },
       auction_items: {
         where: { status: 'sold' }, orderBy: { id: 'desc' },
         select: { id: true, fulfillment_status: true, bids_auction_items_winning_bid_idTobids: { select: { amount_cents: true, stripe_payment_intent_id: true } } },
@@ -30,7 +30,7 @@ export async function salesOfLots(db: PrismaService, lotIds: bigint[]): Promise<
   });
   const chosen = lots.map((lot) => {
     const sales: Sale[] = [
-      ...lot.sell_now_offers.map((offer) => ({ offer: offer.id, price: offer.agreed_price_cents, progress: PROGRESS[offer.status] ?? null, payment: offer.stripe_payment_intent_id })),
+      ...lot.sell_now_offers.map((offer) => ({ offer: offer.id, price: offer.agreed_price_cents, progress: offer.status === 'paid' && offer.delivery?.shipped_at ? 'shipped' as const : PROGRESS[offer.status] ?? null, payment: offer.stripe_payment_intent_id })),
       ...lot.auction_items.map(({ id, fulfillment_status, bids_auction_items_winning_bid_idTobids: bid }) =>
         ({ item: id, price: bid?.amount_cents ?? null, progress: PROGRESS[fulfillment_status ?? ''] ?? null, payment: bid?.stripe_payment_intent_id ?? null })),
     ];

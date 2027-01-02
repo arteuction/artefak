@@ -3,8 +3,10 @@ import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { Spinner } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 export default function QrScanPage() {
+    useDocTitle('Scan a code');
     const [params] = useSearchParams();
     const navigate = useNavigate();
     const token = params.get('token');

@@ -170,7 +170,7 @@ export class GalleryService {
         published_at: true, closed_at: true,
         artworks: { select: { id: true, title: true, slug: true, medium: true } },
       },
-      orderBy: [{ created_at: 'desc' }],
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
     });
   }
 

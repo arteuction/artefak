@@ -16,6 +16,7 @@ import RegisterPage from './pages/RegisterPage';
 import VerifyEmailPage from './pages/VerifyEmailPage';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
+import ReportsPage from './pages/ReportsPage';
 import DashboardPage from './pages/artist/DashboardPage';
 import ArtworkCreatePage from './pages/artist/ArtworkCreatePage';
 import ArtworkEditPage from './pages/artist/ArtworkEditPage';
@@ -66,6 +67,7 @@ export default function App() {
                     <Route path="dashboard/artworks/:slug/sell" element={<SellPage />} />
                     <Route path="dashboard/profile" element={<MyProfilePage />} />
                     <Route path="dashboard/sales" element={<SalesPage />} />
+                    <Route path="reports" element={<ReportsPage />} />
                     <Route path="offers" element={<OfferListPage />} />
                     <Route path="wins" element={<WonLotsPage />} />
                     <Route path="library" element={<LibraryHomePage />} />

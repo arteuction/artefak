@@ -18,7 +18,6 @@ import { releaseOutbid } from '../auction/undecided-bids';
 import { logged } from '../common/activity-log';
 import { moneyText } from '../common/money-text';
 import { appUrl } from '../common/public-urls';
-import { EmailService } from '../email/email.service';
 import { PrismaService } from '../prisma.service';
 import { adoptCheckout } from '../settlement/adopt-checkout';
 import { CreateSettlement } from '../settlement/create-settlement';
@@ -267,7 +266,7 @@ async function main(): Promise<void> {
       if (!newest?.created_at || newest.created_at.getTime() < Date.now() - DAYS * DAY)
         say(`The newest event from Stripe in this backup is older than ${DAYS} days, or there is none. Stripe does not give older ones: compare the payments and the transfers by hand.`);
       const auctions = new SettleAuctionService(prisma, takesNothing(stripe) as StripeService, new CreateSettlement(prisma));
-      const missed = await missedEvents(prisma, stripe, eventHandler(prisma, stripe, new EmailService()), auctions).catch((error: Error) => {
+      const missed = await missedEvents(prisma, stripe, eventHandler(prisma, stripe), auctions).catch((error: Error) => {
         throw new Error(`NOT FINISHED: ${error.message} Use this command again. Until it ends well, keep the website closed and the background jobs off.`);
       });
       ({ ended } = missed);

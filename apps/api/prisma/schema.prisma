@@ -1617,6 +1617,7 @@ model sell_now_offers {
   stripe_payment_intent_id   String?                @unique(map: "sell_now_offers_stripe_payment_intent_id_unique") @db.VarChar(100)
   created_at                 DateTime?              @db.Timestamp(0)
   updated_at                 DateTime?              @db.Timestamp(0)
+  delivery                   direct_sale_deliveries?
   donations                  donations[]
   impact_events              impact_events[]
   ownership_transfers        ownership_transfers[]
@@ -2439,4 +2440,24 @@ enum refund_lines_recipient_type {
   ops
   author
   co_author
+}
+
+/// Made by NestJS (20270102000001): the delivery of a work that was sold at a fixed price or by an offer.
+model direct_sale_deliveries {
+  id                   BigInt          @id @default(autoincrement()) @db.UnsignedBigInt
+  sell_now_offer_id    BigInt          @unique @db.UnsignedBigInt
+  shipping_name        String          @db.VarChar(200)
+  shipping_line1       String          @db.VarChar(255)
+  shipping_line2       String?         @db.VarChar(255)
+  shipping_city        String          @db.VarChar(100)
+  shipping_postal_code String          @db.VarChar(20)
+  shipping_country     String          @db.Char(2)
+  carrier              String?         @db.VarChar(100)
+  tracking_number      String?         @db.VarChar(200)
+  shipped_at           DateTime?       @db.Timestamp(0)
+  delivered_at         DateTime?       @db.Timestamp(0)
+  notes                String?         @db.Text
+  created_at           DateTime?       @db.Timestamp(0)
+  updated_at           DateTime?       @db.Timestamp(0)
+  sell_now_offers      sell_now_offers @relation(fields: [sell_now_offer_id], references: [id], onDelete: Cascade)
 }

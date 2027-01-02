@@ -1,6 +1,6 @@
 import { AxiosError, type AxiosResponse } from 'axios';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthContext } from '@/context/AuthContext';
@@ -71,6 +71,35 @@ describe('deliveries', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Details of number 5' }));
         expect(screen.getByText('The buyer has not given it yet.')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Record the shipment|Delivered/ })).not.toBeInTheDocument();
+    });
+
+    it.each(['/admin/deliveries', '/admin/direct-sales'])('%s: nothing is sent when the payment was given back', async (page) => {
+        mockGet.mockResolvedValue(list([{ ...LOT, fulfillment_status: 'preparing', status: 'paid', notes: null, created_at: DATE, stopped: 'refunded' }]));
+        show(page);
+        fireEvent.click(await screen.findByRole('button', { name: 'Details of number 5' }));
+        expect(screen.getByText('The payment was given back. Do not send the work.')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Record the shipment|Delivered/ })).not.toBeInTheDocument();
+    });
+
+    it('a direct sale is sent to the address of the buyer, or fetched without a shipment', async () => {
+        const sale = { ...SALE, status: 'paid', notes: null, created_at: DATE };
+        mockGet.mockResolvedValue(list([{ ...sale, delivery: null }]));
+        show('/admin/direct-sales');
+        fireEvent.click(await screen.findByRole('button', { name: 'Details of number 5' }));
+        expect(screen.getByText('The buyer has not given it yet.')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /Record the shipment/ })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Delivered: Sea' }));
+        expect(screen.getByText(/no shipment was recorded/)).toBeInTheDocument();
+        cleanup();
+
+        mockGet.mockResolvedValue(list([{ ...sale, delivery: LOT.delivery }]));
+        show('/admin/direct-sales');
+        fireEvent.click(await screen.findByRole('button', { name: 'Record the shipment: Sea' }));
+        const shipment = form('Record the shipment: Sea');
+        fireEvent.change(shipment.getByLabelText('Carrier'), { target: { value: ' DHL ' } });
+        fireEvent.change(shipment.getByLabelText('Tracking number'), { target: { value: 'X1' } });
+        fireEvent.click(shipment.getByRole('button', { name: 'It was shipped' }));
+        await waitFor(() => expect(mockPost).toHaveBeenLastCalledWith('/sell-now-offers/5/ship', { carrier: 'DHL', tracking_number: 'X1' }));
     });
 
     it.each([['paid', 'Delivered', 'confirm-delivery'], ['delivered', 'Close the sale', 'close']])('a direct sale that is %s: %s', async (status, label, path) => {

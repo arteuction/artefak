@@ -3,8 +3,10 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { PaginatedResponse, Venue } from '@/lib/api';
 import { Badge, EmptyState, Spinner } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 export default function VenueListPage() {
+    useDocTitle('ArtMetro');
     const { data, isLoading } = useQuery({
         queryKey: ['venues'],
         queryFn: async () => {

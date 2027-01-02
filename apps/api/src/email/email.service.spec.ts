@@ -5,7 +5,7 @@
  * EM2  send — calls transport.sendMail when configured
  * EM3  user text is escaped in HTML
  * EM4  sendOutbidNotification — formats amount correctly
- * EM5  sendPaymentConfirmation — formats amount correctly
+ * EM5  sendSalePaid — formats amount correctly
  * EM6  sendBookPurchaseConfirmation — delegates to send
  * EM7  sendEmailVerification — includes token link in email body
  */
@@ -49,7 +49,7 @@ describe('Phase 0.6 — EmailService', () => {
 
   it('EM3: names and titles stay text in a message', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendPaymentConfirmation('user@example.com', '<a href="https://evil.test">Win</a>', 100, 'EUR');
+    await svc.sendSalePaid('user@example.com', { title: '<a href="https://evil.test">Win</a>', cents: 100n, currency: 'EUR' });
     await svc.sendOutbidNotification('user@example.com', { ...LOT, title: '<img src=x>' });
     await svc.sendConsignmentChanges('user@example.com', { title: 'A', gallery: null, reason: '<img src=x>' });
     for (const [message] of sendSpy.mock.calls as any) expect(message.html).not.toMatch(/evil\.test">|<img/);
@@ -74,9 +74,9 @@ describe('Phase 0.6 — EmailService', () => {
     expect(moneyText(5, 'eur')).toBe('EUR 0.05');
   });
 
-  it('EM5: sendPaymentConfirmation — formats amount in text', async () => {
+  it('EM5: sendSalePaid — formats amount in text', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendPaymentConfirmation('buyer@example.com', 'Mona Lisa', 250000, 'EUR');
+    await svc.sendSalePaid('buyer@example.com', { title: 'Mona Lisa', cents: 250000n, currency: 'EUR' });
     const call = (sendSpy.mock.calls[0] as any)[0];
     expect(call.text).toContain('2500.00');
     sendSpy.mockRestore();

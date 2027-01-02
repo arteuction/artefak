@@ -189,13 +189,13 @@ describe('what can be done with a row', () => {
         press('Dismiss: Dispute 9');
         const send = form('Dismiss: Dispute 9').getByRole('button', { name: 'Dismiss' });
         expect(send).toBeDisabled();
-        fireEvent.change(screen.getByRole('textbox', { name: 'Why it is dismissed' }), { target: { value: ' No damage. ' } });
+        fireEvent.change(screen.getByRole('textbox', { name: /^Why it is dismissed/ }), { target: { value: ' No damage. ' } });
         mockPost.mockRejectedValue(refused(422, { message: 'The dispute is already resolved.' })); // a colleague was faster
         mockGet.mockResolvedValue(list([{ ...dispute, status: 'resolved' }]));
         fireEvent.click(send);
         expect(await screen.findByRole('alert')).toHaveTextContent('The dispute is already resolved.');
         expect(mockPost).toHaveBeenLastCalledWith('/disputes/9/resolve', { outcome: 'dismissed', resolution: 'No damage.' });
-        expect(screen.getByRole('textbox', { name: 'Why it is dismissed' })).toHaveValue(' No damage. '); // not lost
+        expect(screen.getByRole('textbox', { name: /^Why it is dismissed/ })).toHaveValue(' No damage. '); // not lost
         press('Show how it is now');
         expect(await screen.findByText('Resolved', { selector: 'span' })).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Dispute 9/ })).not.toBeInTheDocument();

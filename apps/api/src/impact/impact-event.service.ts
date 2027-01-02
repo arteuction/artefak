@@ -38,7 +38,7 @@ export class ImpactEventService {
     return this.prisma.impact_evidence.findMany({
       where: { impact_event_id: event.id, deleted_at: null },
       select: { id: true, type: true, url: true, description: true, created_at: true },
-      orderBy: [{ created_at: 'desc' }],
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
     });
   }
 

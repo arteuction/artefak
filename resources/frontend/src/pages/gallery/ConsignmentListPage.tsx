@@ -5,6 +5,7 @@ import type { GalleryConsignment, PaginatedResponse } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
 import { useAuth } from '@/context/AuthContext';
 import { Badge, Button, EmptyState, Spinner } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 const STATUS_VARIANT: Record<string, 'default' | 'live' | 'sold' | 'draft' | 'auction'> = {
     draft:      'auction',
@@ -23,6 +24,7 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 export default function ConsignmentListPage() {
+    useDocTitle('Consignments');
     const { user } = useAuth();
     const queryClient = useQueryClient();
 

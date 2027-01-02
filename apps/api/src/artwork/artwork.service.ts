@@ -180,7 +180,7 @@ export class ArtworkService {
     return this.prisma.artwork_sdg_claims.findMany({
       where: { artwork_id: artwork.id, ...(canEdit(artwork, user) ? {} : { status: 'approved' }) },
       select: { id: true, sdg_number: true, status: true, created_at: true },
-      orderBy: [{ created_at: 'desc' }],
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
     });
   }
 
@@ -346,7 +346,7 @@ export class ArtworkService {
         id: true, transfer_price_cents: true, currency: true, channel: true,
         transferred_at: true, created_at: true,
       },
-      orderBy: [{ transferred_at: 'desc' }],
+      orderBy: [{ transferred_at: 'desc' }, { id: 'desc' }],
     });
     return { data };
   }
@@ -361,7 +361,7 @@ export class ArtworkService {
         id: true, sale_mode: true, status: true, starting_bid_cents: true, buy_now_price_cents: true, currency: true,
         estimate_low_cents: true, estimate_high_cents: true, published_at: true, closed_at: true,
       },
-      orderBy: [{ created_at: 'desc' }],
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
     });
     return { data };
   }

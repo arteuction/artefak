@@ -42,7 +42,7 @@ export class BookCategoryService {
     if (!category) throw new NotFoundException(`Category ${key} not found`);
     const result = await paged(this.prisma.book, {
       where: { ...PUBLISHED, book_category_book: { some: { book_category_id: category.id } } },
-      include: WITH_AUTHORS, orderBy: [{ is_featured: 'desc' }, { created_at: 'desc' }],
+      include: WITH_AUTHORS, orderBy: [{ is_featured: 'desc' }, { created_at: 'desc' }, { id: 'desc' }],
     }, { page, per_page: perPage });
     return { ...result, data: result.data.map(publicBook) };
   }

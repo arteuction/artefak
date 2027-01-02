@@ -5,6 +5,7 @@ import { api, imageUrl, type Artwork } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
 import { Button, Input, Spinner, Badge } from '@/components/ui';
 import ArtworkImageUpload from '@/components/ArtworkImageUpload';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 const SELECT_CLASS =
     'w-full rounded-[var(--radius-sm)] border border-[var(--color-border)] px-3 py-2 text-sm bg-[var(--color-bg)] text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]';
@@ -31,6 +32,7 @@ const STATUS_LABEL: Record<string, string> = {
 type EditPayload = Pick<Artwork, 'title' | 'medium' | 'dimensions' | 'year_created' | 'description' | 'is_original' | 'edition_number' | 'edition_total'>;
 
 export default function ArtworkEditPage() {
+    useDocTitle('Edit the artwork');
     const { slug } = useParams<{ slug: string }>();
     const queryClient = useQueryClient();
     const [uploadDone, setUploadDone] = useState(false);

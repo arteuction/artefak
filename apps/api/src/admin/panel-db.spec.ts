@@ -167,10 +167,18 @@ describeWithDb('Admin pages on MariaDB', () => {
     await expect(panel.deliveries({ fulfillment_status: 'none' })).rejects.toThrow('must be one of');
 
     const offer = { art_lot_id: lot.id, buyer_id: boss, offered_price_cents: 900n, currency: 'EUR' };
-    const sale = await db.sell_now_offers.create({ data: { ...offer, agreed_price_cents: 950n, status: 'paid' } });
+    const sale = await db.sell_now_offers.create({ data: { ...offer, agreed_price_cents: 950n, status: 'paid', delivery: { create: { shipping_name: `${P} Neighbour`, shipping_line1: 'Street 2', shipping_city: 'Vidin', shipping_postal_code: '3700', shipping_country: 'BG' } } } });
     await db.sell_now_offers.create({ data: { ...offer, status: 'rejected' } });
-    expect((await panel.directSales({ q: `${P} stone` })).data).toEqual([expect.objectContaining({ ...people, id: sale.id, status: 'paid', price_cents: 950n })]);
+    for (const q of [`${P} stone`, `${P} neighbour`])
+      expect((await panel.directSales({ q })).data).toEqual([expect.objectContaining({ ...people, id: sale.id, status: 'paid', price_cents: 950n, delivery: expect.objectContaining({ shipping_city: 'Vidin' }) })]);
     expect((await panel.directSales({ q: `${P} boss`, status: 'closed' })).data).toEqual([]);
+    const payment = `pi_${P}_sale`;
+    await db.sell_now_offers.update({ where: { id: sale.id }, data: { stripe_payment_intent_id: payment } });
+    await db.bid.update({ where: { id: bid.id }, data: { stripe_payment_intent_id: payment } });
+    const stopped = async () => [...(await panel.directSales({ q: `${P} stone` })).data, ...(await panel.deliveries({ q: `${P} stone` })).data].map((row) => row.stopped);
+    expect(await stopped()).toEqual([null, null]);
+    const dispute = await db.payment_disputes.create({ data: { stripe_dispute_id: `du_${P}`, stripe_payment_intent_id: payment, amount_cents: 1n, currency: 'EUR', status: 'lost' } });
+    try { expect(await stopped()).toEqual(['disputed', 'disputed']); } finally { await db.payment_disputes.delete({ where: { id: dispute.id } }); }
     await expect(panel.directSales({ status: 'submitted' })).rejects.toThrow('must be one of');
   });
 

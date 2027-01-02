@@ -100,7 +100,11 @@ function Account({ user }: { user: AuthUser }) {
                 <Form button="Sign out everywhere" run={async () => { await logoutEverywhere(); await leave(); }} />
             </Part>
 
-            <Part title="Your data" text="What we keep about you, as one file: your account and profile, works, sales, offers, bids, purchases, deliveries, donations and consents. Write to us if you need more.">
+            <Part title="Problems with a purchase or a sale" text="Report them beside the work, under My offers, Won lots or My sales.">
+                <Link to="/reports" className="text-sm underline underline-offset-2">See your reports and our answers</Link>
+            </Part>
+
+            <Part title="Your data" text="What we keep about you, as one file: your account and profile, works, sales, offers, bids, purchases, deliveries, donations, consents and reports. Write to us if you need more.">
                 <Form button="Download my data" done="The file is in your downloads." run={async () => {
                     const { data } = await api.get<Blob>('/me/export', { responseType: 'blob' });
                     saveFile(data, 'arteuction-export.json');

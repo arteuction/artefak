@@ -5,8 +5,10 @@ import { login } from '@/lib/auth';
 import { isStatus } from '@/lib/session';
 import { useAuth } from '@/context/AuthContext';
 import { Button, Input } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 export default function LoginPage() {
+    useDocTitle('Sign in');
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');

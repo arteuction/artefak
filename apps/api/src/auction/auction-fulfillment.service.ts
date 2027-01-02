@@ -1,13 +1,10 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { optionalText, text } from '../common/input';
+import { shippingAddress, type ShippingAddressDto } from '../common/shipping-address';
 import { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 import { assertNotRefunded } from '../settlement/assert-not-refunded';
-
-export interface ShippingAddressDto {
-  name?: string; line1?: string; line2?: string | null; city?: string; postal_code?: string; country?: string; notes?: string | null;
-}
 
 /** From a paid auction item to its new owner: paid → preparing → shipped → delivered. */
 @Injectable()
@@ -16,13 +13,7 @@ export class AuctionFulfillmentService {
 
   /** Port of Laravel FulfillAuctionItem::createRecord. The winner may correct the address until shipment. */
   async saveAddress(itemId: number, userId: number, dto: ShippingAddressDto) {
-    const address = {
-      shipping_name: text(dto?.name, 'name', 200), shipping_line1: text(dto?.line1, 'line1', 255),
-      shipping_line2: optionalText(dto?.line2, 'line2', 255), shipping_city: text(dto?.city, 'city', 100),
-      shipping_postal_code: text(dto?.postal_code, 'postal_code', 20), shipping_country: text(dto?.country, 'country', 2).toUpperCase(),
-    };
-    if (!/^[A-Z]{2}$/.test(address.shipping_country)) throw new UnprocessableEntityException('country must be a two-letter code.');
-    const notes = optionalText(dto.notes, 'notes', 2000);
+    const address = shippingAddress(dto);
 
     return this.withLockedItem(itemId, async (tx, item, now) => {
       const winnerId = item.winner_user_id ?? item.bids_auction_items_winning_bid_idTobids?.user_id; // lots that were closed elsewhere have only the bid
@@ -33,8 +24,8 @@ export class AuctionFulfillmentService {
       await this.setStatus(tx, item.id, 'preparing', now);
       return tx.auction_fulfillments.upsert({
         where:  { auction_item_id: item.id },
-        create: { auction_item_id: item.id, winner_user_id: winnerId, ...address, notes, created_at: now, updated_at: now },
-        update: { ...address, notes, updated_at: now },
+        create: { auction_item_id: item.id, winner_user_id: winnerId, ...address, created_at: now, updated_at: now },
+        update: { ...address, updated_at: now },
       });
     });
   }

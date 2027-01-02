@@ -8,6 +8,7 @@ import { SIGN_INS } from '../auth/auth.types';
 import { ERASED_DOMAIN, isErased } from '../auth/erased-user';
 import { endSessions } from '../auth/replace-password';
 import { logged } from '../common/activity-log';
+import { DELIVERY } from '../common/shipping-address';
 import { PrismaService } from '../prisma.service';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 
@@ -24,7 +25,7 @@ export class GovernanceService {
     return this.prisma.governance_policies.findMany({
       where: { is_active: true },
       select: { id: true, type: true, version: true, effective_from: true, content_url: true, created_at: true },
-      orderBy: [{ effective_from: 'desc' }],
+      orderBy: [{ effective_from: 'desc' }, { id: 'desc' }],
     });
   }
 
@@ -146,7 +147,7 @@ export class GovernanceService {
   async exportData(userId: number) {
     const id = BigInt(userId);
     const lots = { artworks: { user_id: id, deleted_at: null } };
-    const [subject, artworks, offers, bids, donations, impact, watchlist, sales, wins, artist_profile, consignments, deliveries, book_purchases, books, book_reviews, consents, lots_for_sale] = await Promise.all([
+    const [subject, artworks, offers, bids, donations, impact, watchlist, sales, wins, artist_profile, consignments, deliveries, direct_deliveries, book_purchases, books, book_reviews, consents, reports, lots_for_sale] = await Promise.all([
       this.prisma.user.findUniqueOrThrow({ where: { id }, select: { id: true, name: true, email: true, role: true, created_at: true } }),
       this.prisma.artworks.findMany({ where: lots.artworks, select: { id: true, title: true, medium: true, year_created: true, status: true, created_at: true } }),
       this.prisma.sell_now_offers.findMany({ where: { buyer_id: id }, select: {
@@ -163,14 +164,13 @@ export class GovernanceService {
         artist_applications: { select: { status: true, portfolio_url: true, motivation: true, review_note: true, reviewed_at: true, created_at: true }, orderBy: { id: 'asc' } },
       } }),
       this.prisma.consignments.findMany({ where: { OR: [{ owner_id: id }, { consignor_id: id }] }, select: { id: true, artwork_id: true, gallery_id: true, commission_bps: true, status: true, starts_at: true, ends_at: true, created_at: true } }),
-      this.prisma.auction_fulfillments.findMany({ where: { winner_user_id: id }, select: {
-        auction_item_id: true, shipping_name: true, shipping_line1: true, shipping_line2: true, shipping_city: true, shipping_postal_code: true, shipping_country: true,
-        carrier: true, tracking_number: true, shipped_at: true, delivered_at: true,
-      } }),
+      this.prisma.auction_fulfillments.findMany({ where: { winner_user_id: id }, select: { auction_item_id: true, ...DELIVERY.select } }),
+      this.prisma.direct_sale_deliveries.findMany({ where: { sell_now_offers: { buyer_id: id } }, select: { sell_now_offer_id: true, ...DELIVERY.select, notes: true } }),
       this.prisma.book_purchases.findMany({ where: { buyer_id: id }, select: { id: true, book_id: true, status: true, price_cents: true, refunded_cents: true, currency: true, paid_at: true, created_at: true } }),
       this.prisma.book_entitlements.findMany({ where: { user_id: id }, select: { book_id: true, source: true, granted_at: true, revoked_at: true } }),
       this.prisma.book_reviews.findMany({ where: { user_id: id, deleted_at: null }, select: { book_id: true, rating: true, headline: true, body: true, is_approved: true, created_at: true } }),
       this.prisma.user_consents.findMany({ where: { user_id: id }, select: { consented_at: true, withdrawn_at: true, ip_address: true, user_agent: true, governance_policies: { select: { type: true, version: true } } } }),
+      this.prisma.disputes.findMany({ where: { opened_by: id }, select: { id: true, type: true, description: true, status: true, resolution: true, created_at: true, resolved_at: true } }),
       this.prisma.art_lots.findMany({ where: lotsOf(id), select: {
         id: true, artwork_id: true, sale_mode: true, status: true, starting_bid_cents: true, reserve_price_cents: true, currency: true, created_at: true, closed_at: true,
         sell_now_offers: { where: { status: { in: ['accepted', 'paid', 'delivered', 'closed'] } }, select: { status: true, agreed_price_cents: true } },
@@ -186,7 +186,7 @@ export class GovernanceService {
     return {
       exported_at: new Date().toISOString(), schema_version: '1.0',
       subject, artworks, sell_now_offers: offers, bids, donations, ledger_entries: ledger, impact_events: impact, watchlist,
-      artist_profile, consignments, deliveries, book_purchases, books, book_reviews, consents,
+      artist_profile, consignments, deliveries: [...deliveries, ...direct_deliveries], book_purchases, books, book_reviews, consents, reports,
       sales: lots_for_sale.map(({ auction_items, ...lot }) => ({
         ...lot, auction_items: auction_items.map((item) => ({ fulfillment_status: item.fulfillment_status, price_cents: item.bids_auction_items_winning_bid_idTobids?.amount_cents ?? null })),
       })),

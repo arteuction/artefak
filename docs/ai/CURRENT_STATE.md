@@ -10,16 +10,16 @@ Items not verified again on this date are marked **carried over**; do not treat 
 | Laravel monolith (repo root) | **Production writer** for every domain | PHP 8.4 + 8.5 (CI matrix), MariaDB 11, Scramble OpenAPI 3.1.2 — *carried over from 2026-10-15* |
 | NestJS 12 + Prisma 7 (`apps/api`) | Migration target, **not serving production traffic** | 110 test files. In CI they run on a real MariaDB, and 12 of them (`*-db.spec.ts`) test nothing else. It has every route of Laravel; `/login`, `/logout` and `/register` moved under `/auth` |
 
-Laravel owns the schema (116 migrations). Prisma has five migrations: `0_laravel_baseline` (the same tables, for a new database without Laravel; CI compares both), `20261103000001_add_outbox_lease_columns`, `20261230000001_add_refresh_tokens` and `20270101000001_add_list_indexes`, `20270101000002_add_payment_disputes`.
+Laravel owns the schema (116 migrations). Prisma has six migrations: `0_laravel_baseline` (the same tables, for a new database without Laravel; CI compares both), `20261103000001_add_outbox_lease_columns`, `20261230000001_add_refresh_tokens` `20270101000001_add_list_indexes`, `20270101000002_add_payment_disputes` and `20270102000001_add_direct_sale_deliveries`.
 Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and gates: `LARAVEL_EXIT_PLAN.md`. Remaining work: `REMAINING_LARAVEL_DEPENDENCIES.md`.
 
-## Git facts (2026-12-31)
+## Git facts (2027-01-02)
 
 | Field | Value |
 |---|---|
-| `origin/main` | `3d2f30bc`: PRs #50, #41, #34 and #32 were merged on 2026-12-31. No deployment was started in GitHub since |
-| Open pull requests, in this order | #72, #35 to #40, #42 to #49, #51 to #71, and all from #73 on. Each is stacked on the one before. #72 is #33 again, which was merged into an old branch and not into `main` |
-| How to merge | From the lowest up. "Delete branch" after each merge, so that GitHub points the next pull request to `main` |
+| `origin/main` | `5ba188b2`: #92 was merged on 2027-01-02 and brought the whole stack (#35 to #92) with it. CI, security audit and staging integration passed on this commit. No deployment was started in GitHub |
+| Older pull requests | Merged into their own base branches, so that none is open. Their commits are in `main` through #92 |
+| New pull requests | Each is stacked on the one before. Merge from the lowest up, with "Delete branch" after each merge |
 | Workflows | `ci.yml`, `deploy.yml`, `security.yml`, `staging.yml` |
 
 ## NestJS implementation (2026-12-30)

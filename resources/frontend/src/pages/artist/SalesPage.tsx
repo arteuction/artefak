@@ -5,6 +5,7 @@ import Action from '@/components/admin/Action';
 import { LIVE } from '@/components/admin/live';
 import Status from '@/components/admin/Status';
 import Pages from '@/components/Pages';
+import ReportProblem from '@/components/ReportProblem';
 import SaleForm from '@/components/SaleForm';
 import { Button, EmptyState, Spinner } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
@@ -117,6 +118,7 @@ export default function SalesPage() {
                                 <p className="mt-1">{news(lot)}</p>
                                 {lot.open_offers > 0 && <p className="mt-1"><Link to="/gallery/offers" className={LINK}>{lot.open_offers === 1 ? 'One offer waits' : `${lot.open_offers} offers wait`} for your answer</Link></p>}
                                 <div className="mt-3 flex flex-wrap items-start gap-2"><Steps lot={lot} /></div>
+                                {lot.status === 'sold' && <ReportProblem as="seller" title={lot.artwork.title} about={{ art_lot_id: lot.id }} />}
                             </div>
                         </li>
                     );
