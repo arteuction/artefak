@@ -54,7 +54,7 @@ The website for NestJS is `resources/frontend`. It is not deployed. The live web
 - [ ] Real Stripe in test mode, the storage of a cloud provider, a real mail server: never tried with NestJS. CI uploads an image to an S3 server of its own.
 - [ ] Staging/production deployed commit — not verified from this machine.
 - [ ] Backup restoration and rollback of production — not rehearsed and recorded. For a new installation CI does it for every pull request (`apps/api/scripts/check-backup.mjs`).
-- [ ] Playwright buyer-journey against a live stack — needs SPA + backend running.
+- [x] Playwright buyer-journey against a live stack — CI does it for every pull request with the whole platform in containers (`resources/frontend/e2e/README.md`). Stripe is a stand-in: the same way with the test mode of the real Stripe has not been tried.
 - [ ] 1 GB VPS memory benchmark (Phase 158) — reported, not independently re-verified.
 - [ ] Laravel-side PHP/MariaDB/OpenAPI facts in the table above — carried over.
 
