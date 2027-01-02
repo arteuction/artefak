@@ -16,6 +16,8 @@ export interface CreateCheckoutParams {
   clientReferenceId?: string;
   customerEmail?: string;
   metadata?: Record<string, string>;
+  /** Copied to the PaymentIntent, which does not inherit the session's metadata. */
+  paymentIntentMetadata?: Record<string, string>;
 }
 
 @Injectable()
@@ -51,6 +53,7 @@ export class StripeService {
       client_reference_id: params.clientReferenceId,
       customer_email: params.customerEmail,
       metadata: params.metadata,
+      payment_intent_data: params.paymentIntentMetadata ? { metadata: params.paymentIntentMetadata } : undefined,
     });
 
     return { checkout_url: session.url, session_id: session.id };
@@ -137,6 +140,23 @@ export class StripeService {
   }
 
   /** Reverses (part of) a prior transfer to a connected account. Idempotent on the supplied key. */
+  /**
+   * Captures an authorized PaymentIntent. One that Stripe reports as already captured counts as
+   * success. Throws when it was not captured, and when Stripe is not configured.
+   */
+  async capturePaymentIntent(paymentIntentId: string): Promise<{ amount_received: number }> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot capture a payment');
+    try {
+      const pi = await this.stripe.paymentIntents.capture(paymentIntentId);
+      return { amount_received: pi.amount_received };
+    } catch (err: any) {
+      if (err?.code !== 'payment_intent_unexpected_state') throw err;
+      const pi = await this.stripe.paymentIntents.retrieve(paymentIntentId);
+      if (pi.status !== 'succeeded') throw err;
+      return { amount_received: pi.amount_received };
+    }
+  }
+
   async createTransferReversal(params: {
     transfer_id: string;
     amount_cents: number;

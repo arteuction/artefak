@@ -37,29 +37,20 @@ export class Money {
    * Parts always sum exactly to this.cents.
    */
   allocate(weights: number[]): Money[] {
-    const sumW = weights.reduce((a, b) => a + b, 0);
-    if (sumW === 0) return weights.map(() => new Money(0, this.currency));
+    // BigInt: cents * weight can exceed 2^53, and remainders must be compared exactly.
+    const total = BigInt(this.cents);
+    const w     = weights.map((x) => BigInt(x));
+    const sumW  = w.reduce((a, b) => a + b, 0n);
+    if (sumW === 0n) return weights.map(() => new Money(0, this.currency));
 
-    const floors: number[] = [];
-    const remainders: number[] = [];
+    const result     = w.map((x) => Number((total * x) / sumW));
+    const remainders = w.map((x) => (total * x) % sumW);
+    const leftover   = this.cents - result.reduce((a, b) => a + b, 0);
 
-    for (const w of weights) {
-      const exact = (this.cents * w) / sumW;
-      floors.push(Math.floor(exact));
-      remainders.push(exact - Math.floor(exact));
-    }
-
-    let leftover = this.cents - floors.reduce((a, b) => a + b, 0);
-
-    const indices = weights.map((_, i) => i);
-    indices.sort((a, b) => {
-      const diff = remainders[b] - remainders[a];
-      if (Math.abs(diff) > 1e-12) return diff > 0 ? 1 : -1;
-      return a - b; // tie-break: earliest index
-    });
-
-    const result = [...floors];
-    for (let i = 0; i < leftover; i++) result[indices[i]]++;
+    // Largest remainder first; ties go to the earliest index.
+    const order = w.map((_, i) => i).sort((a, b) =>
+      remainders[a] === remainders[b] ? a - b : remainders[b] > remainders[a] ? 1 : -1);
+    for (let i = 0; i < leftover; i++) result[order[i]]++;
 
     return result.map((c) => new Money(c, this.currency));
   }

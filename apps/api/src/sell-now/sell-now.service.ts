@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { art_lots_status } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { StripeService } from '../stripe/stripe.service';
@@ -118,8 +118,17 @@ export class SellNowService {
     });
     if (!offer) throw new NotFoundException(`Accepted offer ${offerId} not found`);
 
+    // Reuse an open session, so that one offer cannot be paid twice.
+    if (offer.stripe_checkout_session_id) {
+      const open = await this.stripe.retrieveSession(offer.stripe_checkout_session_id);
+      if (open?.status === 'open') return { checkout_url: open.url, session_id: open.id };
+      if (open?.status === 'complete') throw new ConflictException('This offer is already being paid');
+    }
+
+    // The webhook finds the offer by this metadata key and by the stored session id.
+    const metadata = { sell_now_offer_id: String(offerId) };
     const baseUrl = process.env.APP_URL ?? 'https://arteuction.com';
-    return this.stripe.createCheckoutSession({
+    const session = await this.stripe.createCheckoutSession({
       lineItems: [{
         name: offer.art_lots.artworks?.title ?? 'Artwork Purchase',
         amount_cents: Number(offer.agreed_price_cents ?? offer.offered_price_cents),
@@ -128,8 +137,16 @@ export class SellNowService {
       successUrl: `${baseUrl}/purchases?session_id={CHECKOUT_SESSION_ID}`,
       cancelUrl: `${baseUrl}/offers/${offerId}`,
       clientReferenceId: `sell_now_offer_${offerId}`,
-      metadata: { offer_id: String(offerId), buyer_id: String(buyerId) },
+      metadata,
+      paymentIntentMetadata: { ...metadata, art_lot_id: String(offer.art_lot_id) },
     });
+    if (session.session_id) {
+      await this.prisma.sell_now_offers.update({
+        where: { id: offer.id },
+        data:  { stripe_checkout_session_id: session.session_id, updated_at: new Date() },
+      });
+    }
+    return session;
   }
 
   async getOffer(offerId: number, buyerId: number) {

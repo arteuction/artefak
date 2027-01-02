@@ -1,0 +1,332 @@
+/**
+ * Payment webhooks end to end on a real MariaDB: event row → handler → money tables.
+ * Mocks cannot catch what this suite is for: enum values, NOT NULL columns, unique keys, locks.
+ * Only Stripe's API (capture) and email are faked.
+ *
+ * Requires DATABASE_URL pointing to a migrated database named exactly arteuction_test.
+ */
+import { jest } from '@jest/globals';
+import { PrismaService } from '../prisma.service';
+import { ConnectedPayoutService } from './connected-payout.service';
+import { CreateSettlement } from './create-settlement';
+import { FinalizeBookPurchaseService } from './finalize-book-purchase.service';
+import { RefundService } from './refund.service';
+import { SettleAuctionService } from './settle-auction.service';
+import { SettleSellNowService } from './settle-sell-now.service';
+import { WebhookHandlerService } from './webhook-handler.service';
+
+const describeWithDb = process.env.DATABASE_URL ? describe : describe.skip;
+const P = 'paydb'; // prefix of every row this suite creates
+
+describeWithDb('Payment webhooks on MariaDB', () => {
+  let db: PrismaService;
+  let handler: WebhookHandlerService;
+  let n = 0;
+  let artist: bigint; let coAuthor: bigint; let buyer: bigint; let artworkId: bigint;
+  const capture = jest.fn<(id: string) => Promise<{ amount_received: number }>>();
+  const email   = { sendPaymentConfirmation: jest.fn(async () => undefined) };
+
+  beforeAll(async () => {
+    db = new PrismaService();
+    await db.$connect();
+    const [{ name }] = await db.$queryRaw<[{ name: string }]>`SELECT DATABASE() AS name`;
+    if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
+    await cleanup();
+
+    const writer = new CreateSettlement(db);
+    handler = new WebhookHandlerService(
+      db, email as any, new RefundService(db), new SettleSellNowService(db, writer),
+      new SettleAuctionService(db, { capturePaymentIntent: capture } as any, writer),
+      new FinalizeBookPurchaseService(db, writer), new ConnectedPayoutService(db),
+    );
+
+    const user = async (key: string) => (await db.user.create({
+      data: { name: `Pay ${key}`, email: `${P}_${key}@test.invalid`, password: 'x' } as any,
+    })).id;
+    artist = await user('artist'); coAuthor = await user('coauthor'); buyer = await user('buyer');
+    artworkId = (await db.artworks.create({
+      data: { user_id: artist, title: 'Pay artwork', slug: `${P}-artwork`, medium: 'painting', status: 'listed' } as any,
+    })).id;
+  }, 60_000);
+
+  beforeEach(() => { capture.mockReset(); email.sendPaymentConfirmation.mockClear(); });
+
+  afterAll(async () => { await cleanup(); await db.$disconnect(); }, 60_000);
+
+  async function cleanup() {
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 0');
+      const mine = `IN (SELECT id FROM settlements WHERE stripe_payment_intent_id LIKE 'pi_${P}%')`;
+      for (const sql of [
+        `DELETE rl FROM refund_lines rl JOIN refunds r ON r.id = rl.refund_id WHERE r.settlement_id ${mine}`,
+        `DELETE FROM refunds WHERE settlement_id ${mine}`,
+        `DELETE FROM ledger_entries WHERE settlement_id ${mine}`,
+        `DELETE FROM settlement_lines WHERE settlement_id ${mine}`,
+        `DELETE FROM settlements WHERE stripe_payment_intent_id LIKE 'pi_${P}%'`,
+        `DELETE FROM webhook_events WHERE stripe_event_id LIKE 'evt_${P}%'`,
+        `DELETE FROM connected_account_payouts WHERE stripe_payout_id LIKE 'po_${P}%'`,
+        `DELETE d FROM domain_events d JOIN art_lots l ON l.id = d.aggregate_id AND d.aggregate_type = 'ArtLot'
+           JOIN artworks a ON a.id = l.artwork_id WHERE a.slug = '${P}-artwork'`,
+        `DELETE o FROM sell_now_offers o JOIN users u ON u.id = o.buyer_id WHERE u.email LIKE '${P}_%'`,
+        `DELETE b FROM bids b JOIN users u ON u.id = b.user_id WHERE u.email LIKE '${P}_%'`,
+        `DELETE i FROM auction_items i JOIN auctions a ON a.id = i.auction_id WHERE a.slug LIKE '${P}-%'`,
+        `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
+        `DELETE l FROM art_lots l JOIN artworks a ON a.id = l.artwork_id WHERE a.slug = '${P}-artwork'`,
+        `DELETE FROM artworks WHERE slug = '${P}-artwork'`,
+        `DELETE e FROM book_entitlements e JOIN books b ON b.id = e.book_id WHERE b.slug LIKE '${P}-%'`,
+        `DELETE p FROM book_purchases p JOIN books b ON b.id = p.book_id WHERE b.slug LIKE '${P}-%'`,
+        `DELETE a FROM book_authors a JOIN books b ON b.id = a.book_id WHERE b.slug LIKE '${P}-%'`,
+        `DELETE FROM books WHERE slug LIKE '${P}-%'`,
+        `DELETE FROM users WHERE email LIKE '${P}_%'`,
+      ]) await tx.$executeRawUnsafe(sql);
+      await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 1');
+    }, { timeout: 30_000 });
+  }
+
+  // ── helpers ────────────────────────────────────────────────────────────────
+
+  async function store(type: string, object: object, extra: object = {}): Promise<number> {
+    const id = `evt_${P}_${++n}`;
+    const row = await db.webhook_events.create({
+      data: { stripe_event_id: id, type, payload: JSON.stringify({ id, type, data: { object }, ...extra }),
+              status: 'received', created_at: new Date(), updated_at: new Date() },
+    });
+    return Number(row.id);
+  }
+  const deliver = async (type: string, object: object, extra?: object) =>
+    handler.processWebhookEvent(await store(type, object, extra));
+
+  /** The settlement with its lines, after checking that ledger credits equal lines and gross. */
+  async function settled(pi: string) {
+    const s = await db.settlements.findUniqueOrThrow({
+      where: { stripe_payment_intent_id: pi },
+      include: { settlement_lines: { orderBy: { id: 'asc' } }, ledger_entries: { where: { type: 'credit' } } },
+    });
+    const sum = (rows: { amount_cents: number }[]) => rows.reduce((t, r) => t + r.amount_cents, 0);
+    expect(sum(s.settlement_lines)).toBe(s.gross_cents);
+    expect(sum(s.ledger_entries)).toBe(s.gross_cents);
+    expect(s.ledger_entries).toHaveLength(s.settlement_lines.length);
+    return s;
+  }
+  const lines = (s: Awaited<ReturnType<typeof settled>>) =>
+    s.settlement_lines.map((l) => [l.recipient_type, l.amount_cents, l.legal_entity_id]);
+
+  async function lot(status = 'active') {
+    return db.art_lots.create({ data: { artwork_id: artworkId, sale_mode: 'hybrid', status, currency: 'EUR' } as any });
+  }
+  async function offer(status = 'accepted', extra: object = {}) {
+    const k = ++n;
+    const row = await db.sell_now_offers.create({
+      data: { art_lot_id: (await lot()).id, buyer_id: buyer, offered_price_cents: 40000n, agreed_price_cents: 33333n,
+              currency: 'EUR', status, stripe_checkout_session_id: `cs_${P}_${k}`, ...extra } as any,
+    });
+    const session = { id: `cs_${P}_${k}`, payment_intent: `pi_${P}_${k}`, payment_status: 'paid', amount_total: 33333,
+                      metadata: { sell_now_offer_id: String(row.id) } };
+    return { row, session, pi: session.payment_intent };
+  }
+  async function purchase(authors: [bigint, number][], base = 1001, extra: object = {}) {
+    const k = ++n;
+    const book = await db.book.create({
+      data: { owner_id: artist, title: 'Pay book', slug: `${P}-book-${k}`, status: 'published', price_cents: 1200 } as any,
+    });
+    for (const [author_id, share_bps] of authors) await db.bookAuthor.create({ data: { book_id: book.id, author_id, share_bps } });
+    const row = await db.book_purchases.create({
+      data: { buyer_id: buyer, book_id: book.id, price_cents: 1200, gross_cents: 1200, tax_cents: 1200 - base,
+              split_base_cents: base, profile_key: 'library_80_10_10', profile_version: 1, author_bps: 0, fund_bps: 0,
+              ops_bps: 0, idempotency_key: `${P}-${k}`, stripe_checkout_session_id: `cs_${P}_${k}`, ...extra } as any,
+    });
+    const pi = `pi_${P}_${k}`;
+    return { row, pi, session: { id: `cs_${P}_${k}`, payment_intent: pi, payment_status: 'paid', amount_total: 1200,
+                                 currency: 'eur', metadata: { book_purchase_id: String(row.id) } } };
+  }
+
+  // ── sell now ───────────────────────────────────────────────────────────────
+
+  it('sell-now: pays the offer, settles it and queues payment.confirmed', async () => {
+    const { row, session, pi } = await offer();
+    expect(await deliver('checkout.session.completed', session)).toBe(true);
+
+    const s = await settled(pi);
+    expect(s.status).toBe('completed');
+    expect(lines(s)).toEqual([['artist', 14999, artist], ['fund', 14999, null], ['ops', 3335, null]]);
+    expect(await db.sell_now_offers.findUnique({ where: { id: row.id } })).toMatchObject({ status: 'paid', stripe_payment_intent_id: pi });
+    expect(await db.domain_events.count({ where: { idempotency_key: `payment.confirmed:sell_now:${row.id}` } })).toBe(1);
+    expect(email.sendPaymentConfirmation).toHaveBeenCalledTimes(1);
+  });
+
+  it('sell-now: two events for one sale, at the same time, settle it once', async () => {
+    const { session, pi } = await offer();
+    const ids = [await store('checkout.session.completed', session), await store('checkout.session.completed', session)];
+    await Promise.all(ids.map((id) => handler.processWebhookEvent(id)));
+    await settled(pi);
+    expect(email.sendPaymentConfirmation).toHaveBeenCalledTimes(1);
+  });
+
+  it('sell-now: a paid offer without a settlement is settled', async () => {
+    const { row, session, pi } = await offer('paid');
+    await deliver('checkout.session.completed', session);
+    await settled(pi);
+    expect(row.status).toBe('paid');
+  });
+
+  it('sell-now: a different amount books nothing and the event can be retried', async () => {
+    const { row, session, pi } = await offer();
+    const id = await store('checkout.session.completed', { ...session, amount_total: 100 });
+    await expect(handler.processWebhookEvent(id)).rejects.toThrow('expected 33333 cents');
+    expect(await db.settlements.count({ where: { stripe_payment_intent_id: pi } })).toBe(0);
+    expect((await db.sell_now_offers.findUnique({ where: { id: row.id } }))!.status).toBe('accepted');
+    expect((await db.webhook_events.findUnique({ where: { id: BigInt(id) } }))!.status).toBe('received');
+  });
+
+  it('sell-now: a full refund debits every recipient', async () => {
+    const { session, pi } = await offer();
+    await deliver('checkout.session.completed', session);
+    await deliver('charge.refunded', {
+      id: 'ch_1', payment_intent: pi, refunds: { data: [{ id: `re_${pi}`, amount: 33333, currency: 'eur', status: 'succeeded' }] },
+    });
+    const s = await settled(pi);
+    const debits = await db.ledger_entries.aggregate({ _sum: { amount_cents: true }, where: { settlement_id: s.id, type: 'debit' } });
+    expect(debits._sum.amount_cents).toBe(33333);
+    expect(s.status).toBe('refunded');
+  });
+
+  it('one event claimed twice at the same time is processed once', async () => {
+    const { session } = await offer();
+    const id = await store('checkout.session.completed', session);
+    const results = await Promise.all([handler.processWebhookEvent(id), handler.processWebhookEvent(id)]);
+    expect(results).toContain(true);
+    expect(email.sendPaymentConfirmation).toHaveBeenCalledTimes(1);
+  });
+
+  // ── books ──────────────────────────────────────────────────────────────────
+
+  it('book: splits split_base, not gross, between co-authors and grants access', async () => {
+    const { row, session, pi } = await purchase([[coAuthor, 5000], [artist, 5000]]);
+    await deliver('checkout.session.completed', session);
+
+    // base 1001: authors 800, fund 100, ops 101
+    expect(lines(await settled(pi))).toEqual([['author', 400, coAuthor], ['author', 400, artist], ['fund', 100, null], ['ops', 101, null]]);
+    expect(await db.book_purchases.findUnique({ where: { id: row.id } }))
+      .toMatchObject({ status: 'paid', author_bps: 8000, fund_bps: 1000, ops_bps: 1000, stripe_payment_intent_id: pi });
+    expect(await db.book_entitlements.findFirst({ where: { book_purchase_id: row.id } }))
+      .toMatchObject({ user_id: buyer, source: 'paid', revoked_at: null });
+  });
+
+  it('book: the rounding cent goes to the first author by position, not by lowest id', async () => {
+    expect(coAuthor > artist).toBe(true);
+    const { session, pi } = await purchase([[coAuthor, 5000], [artist, 5000]], 1002); // author pool 801
+    await deliver('checkout.session.completed', session);
+    expect(lines(await settled(pi)).slice(0, 2)).toEqual([['author', 401, coAuthor], ['author', 400, artist]]);
+  });
+
+  it('book: payment_intent.succeeded before the session, then after it, settles once', async () => {
+    const { session, pi } = await purchase([]);
+    const succeeded = { id: pi, amount: 1200, amount_received: 1200, currency: 'eur' };
+    await deliver('payment_intent.succeeded', succeeded); // purchase not linked to the PI yet
+    await deliver('checkout.session.completed', session);
+    await deliver('payment_intent.succeeded', succeeded);
+    expect(lines(await settled(pi))[0]).toEqual(['author', 800, artist]); // no authors: the owner
+  });
+
+  it('book: buying again after a refund restores the revoked access', async () => {
+    const first = await purchase([]);
+    await deliver('checkout.session.completed', first.session);
+    await db.book_entitlements.updateMany({ where: { book_purchase_id: first.row.id }, data: { revoked_at: new Date() } });
+
+    const second = await purchase([], 1001, { book_id: first.row.book_id });
+    await deliver('checkout.session.completed', second.session);
+    expect(await db.book_entitlements.findMany({ where: { user_id: buyer, book_id: first.row.book_id } }))
+      .toEqual([expect.objectContaining({ revoked_at: null, book_purchase_id: second.row.id })]);
+  });
+
+  it('book: an unknown split profile grants nothing', async () => {
+    const { row, session } = await purchase([], 1001, { profile_key: 'book_default' });
+    await expect(deliver('checkout.session.completed', session)).rejects.toThrow('Unknown split profile');
+    expect((await db.book_purchases.findUnique({ where: { id: row.id } }))!.status).toBe('pending');
+    expect(await db.book_entitlements.count({ where: { book_purchase_id: row.id } })).toBe(0);
+  });
+
+  // ── auctions ───────────────────────────────────────────────────────────────
+
+  async function soldAuction(bids: { cents: number; payment?: string }[]) {
+    const k = ++n;
+    const auction = await db.auction.create({
+      data: { title: 'Pay auction', slug: `${P}-auction-${k}`, starts_at: new Date(), ends_at: new Date(), status: 'closed' },
+    });
+    const items: { id: bigint; pi: string }[] = [];
+    for (const [i, b] of bids.entries()) {
+      const pi = `pi_${P}_${k}_${i}`;
+      const item = await db.auctionItem.create({
+        data: { auction_id: auction.id, art_lot_id: (await lot('sold')).id, lot_number: i + 1, status: 'sold',
+                fulfillment_status: 'awaiting_payment', payment_deadline: new Date() },
+      });
+      const bid = await db.bid.create({
+        data: { auction_item_id: item.id, user_id: buyer, amount_cents: BigInt(b.cents), status: 'won',
+                stripe_payment_intent_id: pi, payment_status: (b.payment ?? 'authorized') as any },
+      });
+      await db.auctionItem.update({ where: { id: item.id }, data: { winning_bid_id: bid.id } });
+      items.push({ id: item.id, pi });
+    }
+    return { auction, items };
+  }
+  const capturable = (pi: string) => deliver('payment_intent.amount_capturable_updated', { id: pi });
+
+  it('auction: captures and settles every sold lot; a second event captures nothing', async () => {
+    const { auction, items } = await soldAuction([{ cents: 10001 }, { cents: 20000 }]);
+    capture.mockImplementation(async (pi) => ({ amount_received: pi === items[0].pi ? 10001 : 20000 }));
+
+    await capturable(items[0].pi);
+    await capturable(items[1].pi);
+
+    expect(capture).toHaveBeenCalledTimes(2);
+    const s = await settled(items[0].pi);
+    expect(s.auction_id).toBe(auction.id);
+    expect(lines(s)).toEqual([['artist', 4500, artist], ['fund', 4500, null], ['ops', 1001, null]]);
+    await settled(items[1].pi);
+    expect(await db.auctionItem.findUnique({ where: { id: items[0].id } }))
+      .toMatchObject({ status: 'sold', fulfillment_status: 'paid', payment_deadline: null });
+    expect(await db.bid.count({ where: { payment_status: 'captured', stripe_payment_intent_id: { in: items.map((i) => i.pi) } } })).toBe(2);
+  });
+
+  it('auction: a failed capture does not block other lots and is retried', async () => {
+    const { items } = await soldAuction([{ cents: 5000 }, { cents: 6000 }]);
+    capture.mockImplementation(async (pi) => {
+      if (pi === items[0].pi) throw new Error('card declined');
+      return { amount_received: 6000 };
+    });
+    const id = await store('payment_intent.amount_capturable_updated', { id: items[1].pi });
+    await expect(handler.processWebhookEvent(id)).rejects.toThrow('card declined');
+    await settled(items[1].pi);
+    expect(await db.settlements.count({ where: { stripe_payment_intent_id: items[0].pi } })).toBe(0);
+
+    capture.mockReset().mockResolvedValueOnce({ amount_received: 5000 });
+    expect(await handler.processWebhookEvent(id)).toBe(true);
+    await settled(items[0].pi);
+  });
+
+  it('auction: an expired authorization is not captured', async () => {
+    const { items } = await soldAuction([{ cents: 5000, payment: 'authorization_expired' }]);
+    await capturable(items[0].pi);
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  // ── payouts ────────────────────────────────────────────────────────────────
+
+  it('payout: recorded once; failed replaces paid, paid never replaces failed; no ledger entry', async () => {
+    const before = await db.ledger_entries.count();
+    const payout = { id: `po_${P}_1`, amount: 12345, currency: 'eur', arrival_date: 1790000000 };
+    const account = { account: 'acct_1' };
+    const row = () => db.connected_account_payouts.findMany({ where: { stripe_payout_id: payout.id } });
+
+    await deliver('payout.paid', payout, account);
+    await deliver('payout.paid', payout, account);
+    expect(await row()).toEqual([expect.objectContaining({
+      status: 'paid', amount_cents: 12345n, currency: 'EUR', stripe_account_id: 'acct_1', arrival_date: new Date(1790000000 * 1000),
+    })]);
+
+    await deliver('payout.failed', { ...payout, failure_code: 'account_closed' }, account);
+    await deliver('payout.paid', payout, account);
+    expect(await row()).toEqual([expect.objectContaining({ status: 'failed', failure_code: 'account_closed' })]);
+    expect(await db.ledger_entries.count()).toBe(before);
+  });
+});
