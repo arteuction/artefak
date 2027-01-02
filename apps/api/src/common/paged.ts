@@ -1,4 +1,4 @@
-import { oneOf } from './input';
+import { oneOf, whole } from './input';
 
 export interface PageQuery { page?: number | string; per_page?: number | string }
 
@@ -19,6 +19,12 @@ export async function paged<T = any>(table: Delegate, args: Record<string, unkno
 export function filterOf<F extends string, T extends string>(query: Record<string, unknown>, field: F, allowed: readonly T[]): { [K in F]?: T } {
   const value = query[field];
   return (value === undefined || value === '' ? {} : { [field]: oneOf(value, field, allowed) }) as { [K in F]?: T };
+}
+
+/** A filter by the number of another row. */
+export function idOf<F extends string>(query: Record<string, unknown>, field: F): { [K in F]?: bigint } {
+  const value = query[field];
+  return (value === undefined || value === '' ? {} : { [field]: BigInt(whole(typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value, field, 1)) }) as { [K in F]?: bigint };
 }
 
 /** What somebody typed into the search field `q`, or null. */

@@ -1,6 +1,6 @@
 import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { oneOf, text } from '../common/input';
-import { containing, filterOf, paged, searchText } from '../common/paged';
+import { containing, filterOf, idOf, paged, searchText } from '../common/paged';
 import { recordAudit } from './audit';
 import { settlementStatementPdf } from '../settlement/settlement-statement';
 import type { Prisma } from '@prisma/client';
@@ -10,43 +10,71 @@ const ROLES = ['buyer', 'artist', 'curator', 'operator', 'admin'] as const;
 const TRANSFER_STATUSES = ['pending', 'processing', 'dispatched', 'canceled', 'failed'] as const;
 type Query = Record<string, unknown>;
 
+const newest = [{ created_at: 'desc' }, { id: 'desc' }];
+const SETTLEMENT_STATUSES = ['pending', 'completed', 'refunded', 'partially_refunded'] as const;
+const LINE_STATUSES = ['pending', 'processing', 'transferred', 'reversal_pending', 'reversed', 'canceled'] as const;
+const RECIPIENTS = ['artist', 'fund', 'ops', 'author', 'co_author'] as const;
+const REFUND_STATUSES = ['pending', 'succeeded', 'failed', 'canceled'] as const;
+
+/** A share that has to come back. One that was never paid out is only canceled. */
+const BACK_OPEN = { status: 'pending', settlement_lines: { status: { not: 'canceled' } } } satisfies Prisma.refund_linesWhereInput;
+const BACK_FAILED = { OR: [{ status: 'failed' }, { transfer_reversal_orders: { is: { status: 'failed' } } }] } satisfies Prisma.refund_linesWhereInput;
+/** The same as the two conditions above, for rows that were read already. */
+function takeBack(lines: { status: string; settlement_lines: { status: string }; transfer_reversal_orders: { status: string } | null }[]): 'pending' | 'completed' | 'failed' | null {
+  if (lines.length === 0) return null;
+  if (lines.some((line) => line.status === 'failed' || line.transfer_reversal_orders?.status === 'failed')) return 'failed';
+  return lines.some((line) => line.status === 'pending' && line.settlement_lines.status !== 'canceled') ? 'pending' : 'completed';
+}
+
 @Injectable()
 export class AdminService {
   constructor(private readonly prisma: PrismaService) {}
 
   // ── Settlements ──────────────────────────────────────────────────────────────
 
-  async listSettlements(page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.settlements.findMany({
-        orderBy: [{ created_at: 'desc' }],
-        select: {
-          id: true, profile_key: true, gross_cents: true, currency: true,
-          status: true, stripe_payment_intent_id: true, created_at: true,
-        },
-        skip,
-        take: perPage,
-      }),
-      this.prisma.settlements.count(),
-    ]);
-    return { data, meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
+  async listSettlements(query: Query = {}) {
+    const payment = searchText(query);
+    const page = await paged(this.prisma.settlements, {
+      where: { ...filterOf(query, 'status', SETTLEMENT_STATUSES), ...idOf(query, 'auction_id'), ...(payment && { stripe_payment_intent_id: payment }) } satisfies Prisma.settlementsWhereInput,
+      orderBy: newest,
+      select: {
+        id: true, stripe_payment_intent_id: true, auction_id: true, book_purchase_id: true, gross_cents: true, currency: true, status: true,
+        profile_key: true, artist_bps: true, fund_bps: true, ops_bps: true, artist_cents: true, fund_cents: true, ops_cents: true, created_at: true,
+      },
+    }, query);
+    // A direct sale is known only by its payment.
+    const direct = page.data.filter((row) => row.auction_id === null && row.book_purchase_id === null).map((row) => row.stripe_payment_intent_id);
+    const offers = direct.length === 0 ? [] : await this.prisma.sell_now_offers.findMany({
+      where: { stripe_payment_intent_id: { in: direct } },
+      select: { id: true, stripe_payment_intent_id: true, art_lots: { select: { artworks: { select: { title: true, slug: true } } } } },
+    });
+    const sold = new Map(offers.map((offer) => [offer.stripe_payment_intent_id, { id: offer.id, artwork: offer.art_lots.artworks }]));
+    return { ...page, data: page.data.map((row) => ({ ...row, offer: sold.get(row.stripe_payment_intent_id) ?? null })) };
   }
 
   async getSettlement(id: number) {
-    const s = await this.prisma.settlements.findUnique({
+    const settlement = await this.prisma.settlements.findUnique({
       where: { id: BigInt(id) },
       include: {
         settlement_lines: {
+          orderBy: { id: 'asc' },
           select: {
-            id: true, recipient_type: true, amount_cents: true, currency: true,
-            user_id: true, stripe_account_id: true,
+            id: true, recipient_type: true, amount_cents: true, currency: true, user_id: true, stripe_account_id: true,
+            status: true, stripe_transfer_id: true, entity_name: true, legal_entity_id: true, users: { select: { name: true } },
+            refund_lines: { where: { refunds: { refund_status: 'succeeded' } }, select: { amount_cents: true } },
           },
         },
+        refunds: { orderBy: { id: 'asc' }, select: { id: true, amount_cents: true, currency: true, refund_status: true, created_at: true } },
       },
     });
-    if (!s) throw new NotFoundException(`Settlement ${id} not found`);
-    return s;
+    if (!settlement) throw new NotFoundException(`Settlement ${id} not found`);
+    const nameOf = await this.recipientNames(settlement.settlement_lines);
+    return {
+      ...settlement,
+      // The amount of a line stays as it was sold. What was refunded of it is counted apart.
+      settlement_lines: settlement.settlement_lines.map(({ entity_name: _1, users: _2, legal_entity_id: _3, refund_lines, ...line }, i) =>
+        ({ ...line, name: nameOf[i], refunded_cents: refund_lines.reduce((sum, { amount_cents }) => sum + amount_cents, 0) })),
+    };
   }
 
   /** The statement of one settlement as PDF, for accounting. */
@@ -59,46 +87,58 @@ export class AdminService {
       },
     });
     if (!s) throw new NotFoundException(`Settlement ${id} not found`);
-    const settlement_lines = s.settlement_lines.map((line) => ({ ...line, name: line.entity_name ?? line.users?.name ?? null }));
+    const nameOf = await this.recipientNames(s.settlement_lines);
+    const settlement_lines = s.settlement_lines.map((line, i) => ({ ...line, name: nameOf[i] }));
     return { name: `settlement-${s.stripe_payment_intent_id}.pdf`, pdf: await settlementStatementPdf({ ...s, settlement_lines }) };
+  }
+
+  /** The line of an author has no name of its own, only the number of the user. */
+  private async recipientNames(lines: { recipient_type: string; entity_name: string | null; legal_entity_id: bigint | null; users: { name: string } | null }[]): Promise<(string | null)[]> {
+    const author = (line: typeof lines[number]) => (line.recipient_type === 'author' || line.recipient_type === 'co_author' ? line.legal_entity_id : null);
+    const ids = lines.flatMap((line) => author(line) ?? []);
+    const names = new Map(ids.length === 0 ? [] : (await this.prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map((user) => [user.id, user.name]));
+    return lines.map((line) => line.entity_name ?? line.users?.name ?? names.get(author(line) ?? 0n) ?? null);
   }
 
   // ── Ledger ───────────────────────────────────────────────────────────────────
 
-  async listLedger(page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.ledger_entries.findMany({
-        orderBy: [{ created_at: 'desc' }],
-        select: {
-          id: true, type: true, amount_cents: true, currency: true,
-          idempotency_key: true, note: true, created_at: true,
-        },
-        skip,
-        take: perPage,
-      }),
-      this.prisma.ledger_entries.count(),
+  /**
+   * Credits are the shares of sales, debits are refunds. Payouts are not in the ledger. The sums are those of
+   * everything, or of one settlement. Different currencies are never added together.
+   */
+  async listLedger(query: Query = {}) {
+    const settlement = idOf(query, 'settlement_id');
+    const [page, sums] = await Promise.all([
+      paged(this.prisma.ledger_entries, {
+        where: { ...filterOf(query, 'type', ['credit', 'debit']), ...settlement }, orderBy: newest,
+        select: { id: true, settlement_id: true, type: true, amount_cents: true, currency: true, idempotency_key: true, note: true, created_at: true },
+      }, query),
+      this.prisma.$queryRaw<{ currency: string; credit_cents: bigint; debit_cents: bigint }[]>`
+        SELECT currency, CAST(SUM(IF(type = 'credit', amount_cents, 0)) AS SIGNED) AS credit_cents, CAST(SUM(IF(type = 'debit', amount_cents, 0)) AS SIGNED) AS debit_cents
+        FROM ledger_entries WHERE ${settlement.settlement_id ?? null} IS NULL OR settlement_id = ${settlement.settlement_id ?? null} GROUP BY currency ORDER BY currency`,
     ]);
-    return { data, meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
+    return { ...page, balances: sums.map((row) => ({ ...row, balance_cents: row.credit_cents - row.debit_cents })) };
   }
 
   // ── Refunds ──────────────────────────────────────────────────────────────────
 
-  async listRefunds(page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.refunds.findMany({
-        orderBy: [{ created_at: 'desc' }],
-        select: {
-          id: true, stripe_refund_id: true, amount_cents: true, currency: true,
-          reason: true, refund_status: true, settlement_id: true, created_at: true,
-        },
-        skip,
-        take: perPage,
-      }),
-      this.prisma.refunds.count(),
-    ]);
-    return { data, meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
+  /** `take_back` says whether the shares that were paid out already have come back. `refunds.reconciliation_status` does not: nobody updates it. */
+  async listRefunds(query: Query = {}) {
+    const { take_back } = filterOf(query, 'take_back', ['pending', 'completed', 'failed']);
+    const page = await paged(this.prisma.refunds, {
+      where: {
+        ...filterOf(query, 'refund_status', REFUND_STATUSES), ...idOf(query, 'settlement_id'),
+        ...(take_back === 'failed' && { refund_lines: { some: BACK_FAILED } }),
+        ...(take_back === 'pending' && { refund_lines: { some: BACK_OPEN, none: BACK_FAILED } }),
+        ...(take_back === 'completed' && { refund_lines: { some: {}, none: { OR: [BACK_OPEN, BACK_FAILED] } } }),
+      } satisfies Prisma.refundsWhereInput,
+      orderBy: newest,
+      select: {
+        id: true, stripe_refund_id: true, amount_cents: true, currency: true, is_partial: true, reason: true, refund_status: true, settlement_id: true, created_at: true,
+        refund_lines: { select: { status: true, settlement_lines: { select: { status: true } }, transfer_reversal_orders: { select: { status: true } } } },
+      },
+    }, query);
+    return { ...page, data: page.data.map(({ refund_lines, ...refund }) => ({ ...refund, take_back: takeBack(refund_lines) })) };
   }
 
   // ── Users ────────────────────────────────────────────────────────────────────
@@ -169,18 +209,11 @@ export class AdminService {
 
   // ── Settlement lines / disburse ──────────────────────────────────────────────
 
-  async listSettlementLines(page = 1, perPage = 20) {
-    const skip = (page - 1) * perPage;
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.settlement_lines.findMany({
-        orderBy: [{ id: 'desc' }],
-        include: { settlements: { select: { id: true, status: true, currency: true } } },
-        skip,
-        take: perPage,
-      }),
-      this.prisma.settlement_lines.count(),
-    ]);
-    return { data, meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
+  async listSettlementLines(query: Query = {}) {
+    return paged(this.prisma.settlement_lines, {
+      where: { ...filterOf(query, 'status', LINE_STATUSES), ...filterOf(query, 'recipient_type', RECIPIENTS), ...idOf(query, 'settlement_id') },
+      orderBy: { id: 'desc' }, include: { settlements: { select: { id: true, status: true, currency: true } } },
+    }, query);
   }
 
   /**

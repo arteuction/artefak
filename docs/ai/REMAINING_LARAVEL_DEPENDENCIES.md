@@ -50,14 +50,14 @@ Updated 2026-12-30. Most of the routes that were listed here now work (Section K
 | Staging server | 5–8 | Hosting decision |
 | Rehearsal with Stripe in test mode, and what it finds | 5–10 | Staging server |
 | Real bucket and mail server | 2–4 | Accounts there |
-| Admin panel: pages for money, and what the first users miss | 2–5 | Staging server |
+| Admin panel: what the first users miss | 1–4 | Staging server |
 | Taking the money of winning bids | 2–4 | Decision L4 |
 | Comparing answers of Laravel and NestJS | 5–8 | Staging server |
 | Load test on server hardware, and what it finds | 2–5 | Staging server |
 | Stripe in shadow mode | 5–10 | Production events |
 | Moving the domains one by one, with the new website | 15–25 | Everything above |
 | Monitoring | 3–5 | Staging server |
-| **Together** | **49–89** | |
+| **Together** | **48–88** | |
 
 ### Calendar floor (independent of headcount)
 
