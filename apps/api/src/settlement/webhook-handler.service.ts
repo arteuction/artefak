@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
+import { adoptCheckout } from './adopt-checkout';
 import { StripeService } from '../stripe/stripe.service';
 import { EmailService } from '../email/email.service';
 import { ConnectedPayoutService } from './connected-payout.service';
@@ -15,6 +16,14 @@ import { SettleSellNowService } from './settle-sell-now.service';
  * A failed event goes back to 'received' and the error is rethrown, so it can be retried.
  * A refund of a payment that we still do not know after a day ends as 'failed'. Operators are told about it.
  */
+/** The events that `route` does something with. The endpoint at Stripe has to send these. */
+export const HANDLED_EVENTS = [
+  'checkout.session.completed', 'checkout.session.async_payment_succeeded',
+  'payment_intent.succeeded', 'payment_intent.amount_capturable_updated', 'payment_intent.payment_failed',
+  'charge.refunded', 'refund.created', 'refund.updated', 'refund.failed',
+  'payout.paid', 'payout.failed', 'payout.canceled',
+] as const;
+
 @Injectable()
 export class WebhookHandlerService {
   private readonly logger = new Logger(WebhookHandlerService.name);
@@ -112,6 +121,7 @@ export class WebhookHandlerService {
   private async handleCheckoutSession(event: any): Promise<void> {
     const session = event.data?.object ?? {};
     if (!session.id) return;
+    await adoptCheckout(this.prisma, session);
 
     // Delayed payment methods complete the session first and pay later
     // (checkout.session.async_payment_succeeded).

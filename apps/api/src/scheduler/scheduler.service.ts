@@ -354,19 +354,21 @@ export class SchedulerService {
   }
 
   /**
-   * The reversal that this order has made already. One without our mark was made by Laravel or by a
-   * person: it counts when the amount is right and no other order has it.
+   * The reversal that this order has made already. One without our mark was made by Laravel or by a person. One with the
+   * mark of an order that is not here was made before a restore from a backup, when this refund had another order. Both
+   * count when the amount is right and no other order has it.
    */
   private async findReversal(order: { id: bigint; stripe_transfer_id: string; amount_cents: number }): Promise<{ reversal_id: string } | null> {
     const made = await this.stripe.listReversals(order.stripe_transfer_id);
     const own = made.find((reversal) => reversal.order_id === String(order.id));
     if (own) return own;
-    const unmarked = made.filter((reversal) => reversal.order_id === null && reversal.amount_cents === Number(order.amount_cents));
-    if (unmarked.length === 0) return null;
+    const same = made.filter((reversal) => reversal.amount_cents === Number(order.amount_cents));
+    if (same.length === 0) return null;
+    const marks = same.flatMap(({ order_id: mark }) => (/^\d{1,18}$/.test(mark ?? '') ? [BigInt(mark!)] : []));
     const taken = await this.prisma.transfer_reversal_orders.findMany({
-      where: { stripe_reversal_id: { in: unmarked.map((reversal) => reversal.reversal_id) } }, select: { stripe_reversal_id: true },
+      where: { OR: [{ stripe_reversal_id: { in: same.map((reversal) => reversal.reversal_id) } }, { id: { in: marks } }] }, select: { id: true, stripe_reversal_id: true },
     });
-    return unmarked.find((reversal) => !taken.some((other) => other.stripe_reversal_id === reversal.reversal_id)) ?? null;
+    return same.find((reversal) => !taken.some((other) => other.stripe_reversal_id === reversal.reversal_id || String(other.id) === reversal.order_id)) ?? null;
   }
 
   /**

@@ -564,6 +564,9 @@ jobs:
       - name: Use it from outside
         run: node apps/api/scripts/check-installation.mjs
 
+      - name: Lose it and get it back from a backup
+        run: node apps/api/scripts/check-backup.mjs --delete-everything
+
       - name: What the containers said
         if: failure()
         run: docker compose -f docker-compose.nestjs.yml ps -a; docker compose -f docker-compose.nestjs.yml logs --tail 100

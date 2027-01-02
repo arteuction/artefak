@@ -32,6 +32,18 @@ node apps/api/scripts/check-installation.mjs
 
 Stop it with `docker compose -f docker-compose.nestjs.yml down`. The data stays. Adding `--volumes` deletes the database, the files and the secrets of this installation.
 
+### A backup
+
+```bash
+deploy/nestjs/backup.sh save ../backups/2027-01-31
+deploy/nestjs/backup.sh restore ../backups/2027-01-31
+deploy/nestjs/backup.sh start-jobs
+```
+
+`save` writes the database and the files while everything runs. It does not stop anything. `restore` checks the backup, puts it into an empty installation (or with `--replace` in the place of this one) and makes the tables that are newer than the backup. A backup has everything about people and payments: keep it on another computer, where only you can read it. The secrets of the installation are not in it, so after a restore on a new computer everybody has to sign in again.
+
+**After a restore the background jobs are off.** What happened after the backup is not in the database: a lot could close with old bids, and somebody could buy a work that is paid already. `restore` therefore asks Stripe what happened, opens the website only when that went well, and says what to look at. When it says that something failed, put that right and use `backup.sh catch-up`. Use `start-jobs` when you have read everything. Until then the jobs stay off, also after a new start of the computer. Section Q of `docs/ai/REMAINING_LARAVEL_DEPENDENCIES.md` says what is done and what nobody can bring back.
+
 ### Payments
 
 Everything works without Stripe except payments. For payments, add the **test** keys to the file `.env` next to `docker-compose.nestjs.yml`. Git ignores that file. The names begin with `TEST_`, so the keys of Laravel in the same file are never used here.
@@ -71,6 +83,7 @@ The publishable key becomes a part of the website when it is built, so `--build`
 3. **`TRUST_PROXY`:** the address of the website container. Without it all visitors share one limit for requests.
 4. **Stripe:** a webhook to `/api/v1/stripe/webhook`. Its secret goes into `STRIPE_WEBHOOK_SECRET`. A staging server uses test keys.
 5. **Only one of the two applications does the timed work** on the same database. `SCHEDULER_ENABLED=false` turns it off in the API.
+6. **Backups:** of the database and of the bucket, every day, on another computer. `deploy/nestjs/backup.sh` is only for `docker-compose.nestjs.yml`. With any other backup: keep the website closed and start the API with `SCHEDULER_ENABLED=false`, run `node dist/commands/after-restore.js` in its image, and read what it says. Open the website when it ended without an error, and turn the timed work on last.
 
 ## 3. Back
 

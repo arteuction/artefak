@@ -550,3 +550,32 @@ What it found, on a slow computer with 256 MB for the database:
 Not fast yet: the number of all works under the list of `/artworks` is counted each time. With 30,000 works and 20 visitors at once, one process gives about 27 such pages a second, and 30 to 260 of the other public pages. That is enough for now.
 
 Not measured: placing a bid on a lot with thousands of bids, because it needs Stripe, and the pages of the website.
+
+## Section Q: A backup, and what a restore cannot bring back (2027-01-01)
+
+`deploy/nestjs/backup.sh` saves and restores the database and the files of `docker-compose.nestjs.yml`. CI deletes the whole installation for every pull request and gets it back: the sum of every table and of every file is the same, the same person signs in, and the pictures are there (`apps/api/scripts/check-backup.mjs`). It also puts a backup in place of an installation that is in use, and repeats a restore that was interrupted. Then it stops the database for a while: the API says that it is not well, and goes on by itself when the database is back.
+
+A restore goes through these steps, and a note in the volume of the secrets says where it is, also after a new start of the computer:
+
+| The note | The API | What ends it |
+|---|---|---|
+| `restoring` | does not start, because the data is not complete | the same `restore` once more |
+| `restored` | works without background jobs; the website is closed | `backup.sh catch-up`, which `restore` uses by itself |
+| `caught-up` | works without background jobs; the website is open | `backup.sh start-jobs`, after somebody has read what `catch-up` said |
+
+A backup of last night does not know what happened today, but Stripe and the buyers do. `catch-up` uses `node dist/commands/after-restore.js`. It never takes money, and it can be used again when it stops in the middle:
+
+- **Numbers.** New rows get numbers that are higher by 10,000. Otherwise a new offer would have the number of a lost one, and Stripe would take it for the old one.
+- **Payments.** It asks Stripe for the events of the last 30 days and processes those that are not finished here: first sales, then refunds and payouts. An offer that was paid on a page that is newer than the backup is found too, when the price is the same and the offer is older than the page. The same holds for a page that is paid only after the restore.
+- **Payments without a sale.** The offer, purchase or bid was made after the backup, so nothing here belongs to the money. It names the payment, the amount and the work, and takes the work off sale ("approved"), so that nobody buys it a second time.
+- **Transfers.** One that waits here may have been sent after the backup. Stripe keeps the number of our row with each transfer: such a row gets the mark of its transfer, and the background job finds it and sends nothing. When only the recipient and the amount are the same, the row becomes "failed" and a person decides. All of this is before the refunds, because a refund has to take back what was sent.
+- **Auctions.** It says how many bids are lost and which auctions run. `--auctions-until=<moment>` gives them a new end, so that people can bid again; an auction gets none when somebody has paid for a lot of it. A winner who has reserved the money again after the backup is not asked once more.
+
+Nobody can bring these back, so somebody has to think of them:
+
+- People who registered after the backup, and everything that was written in that time. A password that was changed is the old one again.
+- **People who were erased after the backup are there again.** Keep the numbers of erased accounts outside the database, and erase them once more.
+- Payouts of connected accounts: their events belong to those accounts, and the command asks only for our own.
+- Some messages are sent a second time, such as the confirmation of a payment.
+
+Tried with a database and events that the tests make. Never tried with the real Stripe, nor with a backup of the production database.

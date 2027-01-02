@@ -29,6 +29,8 @@ export interface PaymentAuthorization {
   createdAt: Date;
 }
 
+export interface SentTransfer { id: string; amountCents: number; currency: string; destination: string | null; outboxId: string | null; externalRef: string | null }
+
 const authorization = (intent: Stripe.PaymentIntent): PaymentAuthorization => ({
   id: intent.id, status: intent.status, amountCents: intent.amount, currency: intent.currency.toUpperCase(),
   metadata: intent.metadata, clientSecret: intent.client_secret, createdAt: new Date(intent.created * 1000),
@@ -210,6 +212,22 @@ export class StripeService {
       return total;
     };
     return { received: (await sum('charge')) + (await sum('payment')), transferred: -(await sum('transfer')) };
+  }
+
+  /** Events of this account since a moment, the newest first. Stripe keeps them for 30 days. At most 20 types. */
+  async *events(types: readonly string[], since: Date): AsyncGenerator<Stripe.Event> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read events');
+    yield* this.stripe.events.list({ types: [...types], created: { gte: Math.floor(since.getTime() / 1000) }, limit: 100 });
+  }
+
+  /** Transfers since a moment, the newest first. Ours name the row of transfer_outbox and the mark of the attempt. */
+  async *transfers(since: Date): AsyncGenerator<SentTransfer> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read transfers');
+    for await (const { id, amount, currency, destination, metadata } of this.stripe.transfers.list({ created: { gte: Math.floor(since.getTime() / 1000) }, limit: 100 }))
+      yield {
+        id, amountCents: amount, currency: currency.toUpperCase(), destination: typeof destination === 'string' ? destination : destination?.id ?? null,
+        outboxId: metadata?.['outbox_id'] ?? null, externalRef: metadata?.['external_ref'] ?? null,
+      };
   }
 
   async listRefunds(chargeId: string): Promise<Stripe.Refund[]> {

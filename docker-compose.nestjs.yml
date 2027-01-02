@@ -8,6 +8,7 @@
 #   docker compose -f docker-compose.nestjs.yml exec api node dist/commands/first-admin.js <e-mail>
 #
 # Payments need test keys of Stripe. See STAGING_DEPLOYMENT_GUIDE.md.
+# A backup, and how to put it back: deploy/nestjs/backup.sh.
 #
 # For trying out only. The passwords below are public, so everything listens on this computer alone (127.0.0.1).
 name: arteuction-nestjs
@@ -40,6 +41,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
+    restart: unless-stopped
 
   # Creates the tables, or updates them, loads the places of Bulgaria into a new database, and ends.
   migrate:
@@ -79,6 +81,11 @@ services:
       - |
         export JWT_SECRET="$$(cat /secrets/jwt)"
         export STRIPE_WEBHOOK_SECRET="$${STRIPE_WEBHOOK_SECRET:-$$(cat /secrets/webhook)}"
+        # A note of deploy/nestjs/backup.sh. It outlives every new start.
+        case "$$(cat /secrets/state 2> /dev/null)" in
+          restoring) echo 'A restore from a backup did not end, so the data is not complete. Restore it again.' >&2; exit 1 ;;
+          restored | caught-up) export SCHEDULER_ENABLED=false ;;
+        esac
         exec node dist/main.js
     environment:
       <<: [*database, *storage]
@@ -126,6 +133,7 @@ services:
       MP_SMTP_AUTH_ACCEPT_ANY: "1"
       MP_SMTP_AUTH_ALLOW_INSECURE: "1"
     ports: ["127.0.0.1:8025:8025"]
+    restart: unless-stopped
 
   website:
     build:
@@ -143,6 +151,13 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
+
+  # Only for deploy/nestjs/backup.sh. This image has a tar that keeps what the storage notes about a file.
+  backup:
+    image: mariadb:11
+    profiles: [backup]
+    entrypoint: [bash, -euc]
+    volumes: [files:/data, secrets:/secrets]
 
   # Passes the events of Stripe on: docker compose -f docker-compose.nestjs.yml --profile stripe up -d
   stripe:
