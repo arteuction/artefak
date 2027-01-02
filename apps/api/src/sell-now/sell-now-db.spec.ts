@@ -1,0 +1,175 @@
+/**
+ * Sell-now offers and fixed-price purchases on a real MariaDB: who may act, and that a lot is sold once.
+ *
+ * Requires DATABASE_URL pointing to a migrated database named exactly arteuction_test.
+ */
+import { ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import type { AuthenticatedUser } from '../auth/auth.types';
+import { PrismaService } from '../prisma.service';
+import { SellNowService } from './sell-now.service';
+
+const describeWithDb = process.env.DATABASE_URL ? describe : describe.skip;
+const P = 'selldb'; // prefix of every row this suite creates
+
+describeWithDb('Sell-now on MariaDB', () => {
+  let db: PrismaService;
+  let svc: SellNowService;
+  let seller: AuthenticatedUser; let buyer: AuthenticatedUser; let other: AuthenticatedUser; let admin: AuthenticatedUser;
+  let n = 0;
+
+  beforeAll(async () => {
+    db = new PrismaService();
+    await db.$connect();
+    const [{ name }] = await db.$queryRaw<[{ name: string }]>`SELECT DATABASE() AS name`;
+    if (name !== 'arteuction_test') throw new Error(`Refusing to write to database "${name}"`);
+    await cleanup();
+    svc = new SellNowService(db, { enabled: false } as any);
+    const user = async (key: string, role: string) => {
+      const row = await db.user.create({ data: { name: key, email: `${P}_${key}@test.invalid`, password: 'x', role } as any });
+      return { id: Number(row.id), email: row.email, role, emailVerifiedAt: null } as AuthenticatedUser;
+    };
+    seller = await user('seller', 'artist'); buyer = await user('buyer', 'buyer');
+    other = await user('other', 'buyer'); admin = await user('admin', 'admin');
+  }, 60_000);
+  afterAll(async () => { await cleanup(); await db.$disconnect(); }, 60_000);
+
+  async function cleanup() {
+    await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 0');
+      const lots = `SELECT l.id FROM art_lots l JOIN artworks a ON a.id = l.artwork_id WHERE a.slug LIKE '${P}-%'`;
+      for (const sql of [
+        `DELETE FROM domain_events WHERE aggregate_type = 'ArtLot' AND aggregate_id IN (${lots})`,
+        `DELETE FROM ownership_transfers WHERE art_lot_id IN (${lots})`,
+        `DELETE FROM sell_now_offers WHERE art_lot_id IN (${lots})`,
+        `DELETE b FROM bids b JOIN auction_items i ON i.id = b.auction_item_id WHERE i.art_lot_id IN (${lots})`,
+        `DELETE FROM auction_items WHERE art_lot_id IN (${lots})`,
+        `DELETE FROM auctions WHERE slug LIKE '${P}-%'`,
+        `DELETE FROM auction_rulesets WHERE name LIKE '${P}-%'`,
+        `DELETE l FROM art_lots l JOIN artworks a ON a.id = l.artwork_id WHERE a.slug LIKE '${P}-%'`,
+        `DELETE FROM artworks WHERE slug LIKE '${P}-%'`,
+        `DELETE FROM users WHERE email LIKE '${P}\\_%'`,
+      ]) await tx.$executeRawUnsafe(sql);
+      await tx.$executeRawUnsafe('SET FOREIGN_KEY_CHECKS = 1');
+    }, { timeout: 30_000 });
+  }
+
+  async function newLot(data: Record<string, unknown> = {}) {
+    const artwork = await db.artworks.create({
+      data: { user_id: BigInt(seller.id), title: 'Work', slug: `${P}-${++n}`, medium: 'painting', status: 'listed' } as any,
+    });
+    return db.art_lots.create({
+      data: { artwork_id: artwork.id, consignor_id: BigInt(seller.id), sale_mode: 'sell_now', status: 'active', ...data } as any,
+    });
+  }
+  const offerOn = async (lot: { id: bigint }, by = buyer, cents = 5000) =>
+    Number((await svc.createOffer(Number(lot.id), by.id, { offered_price_cents: cents })).id);
+  const offerRow = (id: number) => db.sell_now_offers.findUniqueOrThrow({ where: { id: BigInt(id) } });
+  const lotRow = (id: bigint) => db.art_lots.findUniqueOrThrow({ where: { id }, include: { artworks: true } });
+  const events = async (lotId: bigint) =>
+    (await db.domain_events.findMany({ where: { aggregate_type: 'ArtLot', aggregate_id: lotId }, orderBy: { id: 'asc' } })).map((e) => e.event_type);
+
+  it('the seller accepts an offer: the lot and the artwork are sold at the offered price', async () => {
+    const lot = await newLot();
+    const id = await offerOn(lot);
+    await svc.acceptOffer(id, seller);
+    expect(await offerRow(id)).toMatchObject({ status: 'accepted', agreed_price_cents: 5000n });
+    expect(await lotRow(lot.id)).toMatchObject({ status: 'sold', artworks: { status: 'sold' } });
+    expect(await events(lot.id)).toEqual(['offer.submitted', 'offer.accepted', 'art_lot.sold']);
+    await svc.acceptOffer(id, seller); // a repeated request changes nothing
+    expect(await events(lot.id)).toHaveLength(3);
+  });
+
+  it('a buyer cannot accept their own offer, and strangers can do nothing', async () => {
+    const lot = await newLot();
+    const id = await offerOn(lot, buyer, 1);
+    await expect(svc.acceptOffer(id, buyer)).rejects.toThrow(ForbiddenException);
+    await expect(svc.acceptOffer(id, other)).rejects.toThrow(ForbiddenException);
+    await expect(svc.rejectOffer(id, other)).rejects.toThrow(ForbiddenException);
+    await expect(svc.counterOffer(id, buyer, 9000)).rejects.toThrow(ForbiddenException);
+    expect(await offerRow(id)).toMatchObject({ status: 'submitted' });
+    expect(await lotRow(lot.id)).toMatchObject({ status: 'active' });
+  });
+
+  it('a counter-offer is accepted by the buyer, at the countered price', async () => {
+    const lot = await newLot();
+    const id = await offerOn(lot);
+    await svc.counterOffer(id, seller, 9000);
+    await expect(svc.counterOffer(id, seller, 8000)).rejects.toThrow(UnprocessableEntityException);
+    await expect(svc.acceptOffer(id, seller)).rejects.toThrow(ForbiddenException);
+    await svc.acceptOffer(id, buyer);
+    expect(await offerRow(id)).toMatchObject({ status: 'accepted', agreed_price_cents: 9000n });
+  });
+
+  it('a buyer has one active offer per lot, and may offer again after a rejection', async () => {
+    const lot = await newLot();
+    const id = await offerOn(lot);
+    await expect(offerOn(lot)).rejects.toThrow(UnprocessableEntityException);
+    await svc.rejectOffer(id, seller);
+    await expect(svc.acceptOffer(id, seller)).rejects.toThrow(UnprocessableEntityException);
+    await offerOn(lot);
+  });
+
+  it('two offers accepted at the same time sell the lot once', async () => {
+    const lot = await newLot();
+    const ids = [await offerOn(lot, buyer), await offerOn(lot, other)];
+    const results = await Promise.allSettled(ids.map((id) => svc.acceptOffer(id, seller)));
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(await db.sell_now_offers.count({ where: { art_lot_id: lot.id, status: 'accepted' } })).toBe(1);
+  });
+
+  it('five buyers buy at the fixed price at the same time: one gets the lot', async () => {
+    const lot = await newLot({ buy_now_price_cents: 7000n });
+    const results = await Promise.allSettled(
+      [buyer, other, admin, buyer, other].map((u) => svc.purchaseAtFixedPrice(Number(lot.id), u.id)));
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    for (const r of results) if (r.status === 'rejected') expect(r.reason).toBeInstanceOf(UnprocessableEntityException);
+    const offers = await db.sell_now_offers.findMany({ where: { art_lot_id: lot.id } });
+    expect(offers).toMatchObject([{ status: 'accepted', agreed_price_cents: 7000n }]);
+    expect(await lotRow(lot.id)).toMatchObject({ status: 'sold' });
+  });
+
+  it('refuses a purchase without a price, after the window, or of a missing lot', async () => {
+    const free = await newLot();
+    const late = await newLot({ buy_now_price_cents: 7000n, buy_now_expires_at: new Date(Date.now() - 864e5) });
+    await expect(svc.purchaseAtFixedPrice(Number(free.id), buyer.id)).rejects.toThrow(UnprocessableEntityException);
+    await expect(svc.purchaseAtFixedPrice(Number(late.id), buyer.id)).rejects.toThrow(UnprocessableEntityException);
+    await expect(svc.purchaseAtFixedPrice(999_999_999, buyer.id)).rejects.toThrow(NotFoundException);
+  });
+
+  it('buying a hybrid lot ends its auction, unless somebody has already bid', async () => {
+    const inAuction = async (withBid: boolean) => {
+      const lot = await newLot({ sale_mode: 'hybrid', buy_now_price_cents: 7000n });
+      const ruleset = await db.auction_rulesets.create({ data: { name: `${P}-${n}` } });
+      const auction = await db.auction.create({
+        data: { title: 'A', slug: `${P}-a${n}`, ruleset_id: ruleset.id, status: 'live', starts_at: new Date(), ends_at: new Date(Date.now() + 864e5) },
+      });
+      const item = await db.auctionItem.create({ data: { auction_id: auction.id, art_lot_id: lot.id, lot_number: 1, status: 'open' } });
+      if (withBid) await db.bid.create({ data: { auction_item_id: item.id, user_id: BigInt(other.id), amount_cents: 100n, status: 'accepted' } as any });
+      return { lot, item };
+    };
+    const quiet = await inAuction(false);
+    await svc.purchaseAtFixedPrice(Number(quiet.lot.id), buyer.id);
+    expect((await db.auctionItem.findUniqueOrThrow({ where: { id: quiet.item.id } })).status).toBe('canceled');
+
+    const contested = await inAuction(true);
+    await expect(svc.purchaseAtFixedPrice(Number(contested.lot.id), buyer.id)).rejects.toThrow(UnprocessableEntityException);
+    expect(await lotRow(contested.lot.id)).toMatchObject({ status: 'active' });
+    expect(await db.sell_now_offers.count({ where: { art_lot_id: contested.lot.id } })).toBe(0);
+  });
+
+  it('paid → delivered → closed, and closing records the new owner once', async () => {
+    const lot = await newLot();
+    const id = await offerOn(lot);
+    await svc.acceptOffer(id, seller);
+    await expect(svc.confirmDelivery(id)).rejects.toThrow(UnprocessableEntityException);
+    await db.sell_now_offers.update({ where: { id: BigInt(id) }, data: { status: 'paid' } });
+    await expect(svc.closeSale(id)).rejects.toThrow(UnprocessableEntityException);
+    await svc.confirmDelivery(id);
+    const results = await Promise.allSettled([svc.closeSale(id, 'Handed over'), svc.closeSale(id)]);
+    expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(await db.ownership_transfers.findMany({ where: { art_lot_id: lot.id } })).toMatchObject([{
+      from_user_id: BigInt(seller.id), to_user_id: BigInt(buyer.id), transfer_price_cents: 5000n, channel: 'sell_now',
+    }]);
+    expect((await offerRow(id)).status).toBe('closed');
+  });
+});

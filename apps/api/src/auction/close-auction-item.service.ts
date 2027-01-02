@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { BidGateway } from '../realtime/bid.gateway';
 import { appendDomainEvent } from '../settlement/append-domain-event';
+import { markLotSold } from '../art-lot/mark-lot-sold';
 import { StripeService } from '../stripe/stripe.service';
 
 export interface LockedItem {
@@ -138,26 +139,10 @@ export class CloseAuctionItemService {
   private async sellArtLot(
     tx: Prisma.TransactionClient, item: LockedItem, best: { user_id: bigint; amount_cents: bigint }, now: Date,
   ) {
-    const lot = await tx.art_lots.findUniqueOrThrow({
-      where: { id: item.art_lot_id }, select: { id: true, status: true, artwork_id: true },
-    });
-    if (lot.status === 'sold') return;
-    if (!CLOSABLE_LOT_STATUSES.includes(lot.status))
-      throw new Error(`ArtLot ${lot.id} cannot be sold from status '${lot.status}'`);
-
-    await tx.art_lots.update({ where: { id: lot.id }, data: { status: 'sold', closed_at: now, updated_at: now } });
-    await appendDomainEvent(tx, {
-      aggregateType: 'ArtLot', aggregateId: lot.id, eventType: 'art_lot.sold',
-      payload: { sold_price_cents: Number(best.amount_cents), buyer_id: Number(best.user_id) },
-      idempotencyKey: `art_lot.sold.auction:${lot.id}:${item.id}`,
-    });
-
-    // The artwork is sold only when none of its other lots is still for sale.
-    const others = await tx.art_lots.count({
-      where: { artwork_id: lot.artwork_id, id: { not: lot.id }, status: { in: CLOSABLE_LOT_STATUSES as any[] } },
-    });
-    if (others === 0)
-      await tx.artworks.update({ where: { id: lot.artwork_id }, data: { status: 'sold', updated_at: now } });
+    await markLotSold(tx, item.art_lot_id, {
+      priceCents: best.amount_cents, buyerId: best.user_id,
+      idempotencyKey: `art_lot.sold.auction:${item.art_lot_id}:${item.id}`,
+    }, now);
   }
 
   private async releaseOutbidAuthorizations(itemId: bigint): Promise<void> {

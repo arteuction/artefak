@@ -9,7 +9,6 @@
  * AL6  GET  /art-lots/:artLot/sell-now-offers   — 200 auth (list offers)
  * AL7  POST /art-lots                           — 201 create art lot
  * AL8  PATCH /art-lots/:artLot                  — 200 update art lot
- * AL9  POST /art-lots/:artLot/purchase-now      — 200 purchase at buy-now price
  * AL10 POST /art-lots/:artLot/transitions/:t    — 200 state transition
  */
 
@@ -70,7 +69,6 @@ const mockArtLotService = {
   listSellNowOffers: async () => ({ data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } }),
   createArtLot: async () => ({ ...STUB_LOT, id: 2, status: 'draft' }),
   updateArtLot: async (id: string) => ({ ...STUB_LOT, id: Number(id), buy_now_price_cents: 200000 }),
-  purchaseNow: async (id: string) => ({ ...STUB_LOT, id: Number(id), status: 'sold' }),
   transition: async (id: string, transition: string) => ({ ...STUB_LOT, id: Number(id), status: transition === 'publish' ? 'active' : transition }),
 };
 
@@ -156,16 +154,6 @@ describe('Phase 0.3L — ArtLot controller', () => {
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
     expect(body).toHaveProperty('buy_now_price_cents', 200000);
-  });
-
-  it('AL9: POST /art-lots/:artLot/purchase-now returns 200 with sold status', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/art-lots/1/purchase-now',
-      headers: { authorization: `Bearer ${makeToken('buyer')}` },
-    });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.status).toBe('sold');
   });
 
   it('AL10: POST /art-lots/:artLot/transitions/publish returns 200', async () => {
