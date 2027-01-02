@@ -23,7 +23,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
   let handler: WebhookHandlerService;
   let n = 0;
   let artist: bigint; let coAuthor: bigint; let buyer: bigint; let artworkId: bigint;
-  const capture = jest.fn<(id: string) => Promise<{ amount_received: number }>>();
+  const capture = jest.fn<(id: string, amountCents: number) => Promise<{ amount_received: number }>>();
   const email   = { sendPaymentConfirmation: jest.fn(async () => undefined) };
 
   beforeAll(async () => {
@@ -273,7 +273,7 @@ describeWithDb('Payment webhooks on MariaDB', () => {
 
   it('auction: captures and settles every sold lot; a second event captures nothing', async () => {
     const { auction, items } = await soldAuction([{ cents: 10001 }, { cents: 20000 }]);
-    capture.mockImplementation(async (pi) => ({ amount_received: pi === items[0].pi ? 10001 : 20000 }));
+    capture.mockImplementation(async (_pi, amount) => ({ amount_received: amount })); // not more than the bid, also if the card has reserved more
 
     await capturable(items[0].pi);
     await capturable(items[1].pi);

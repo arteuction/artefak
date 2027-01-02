@@ -170,9 +170,9 @@ describeWithDb('What the website reads, on MariaDB', () => {
     await db.bid.create({ data: { auction_item_id: id.item, user_id: id.rival, amount_cents: 6000n, status: 'accepted', stripe_payment_intent_id: `${P}-pi` } });
     const lot = await room();
     expect(lot).toMatchObject({ current_bid_cents: 6000n, bid_count: 2, next_bid_cents: 6300n });
-    const check = (amount: bigint) => (bids as any).check(db, n('item'), amount, false);
+    const check = (amountCents: bigint) => bids.assertAcceptable({ auctionItemId: n('item'), bidderId: n('buyer'), amountCents });
     await expect(check(lot.next_bid_cents - 1n)).rejects.toThrow('below the minimum');
-    await expect(check(lot.next_bid_cents)).resolves.toBeDefined();
+    await expect(check(lot.next_bid_cents)).resolves.toBeUndefined();
 
     const text = JSON.stringify([await auctions.showAuction(`${P}-live`), await auctions.getAuctionItem(`${P}-live`, n('item'))], (_, v) => (typeof v === 'bigint' ? Number(v) : v));
     for (const secret of ['777777', 'reserve', `${P}-pi`, 'winner', 'user_id']) expect(text).not.toContain(secret);

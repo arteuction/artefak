@@ -70,7 +70,7 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 | Auth | AuthController | 4 | COMPLETE |
 | Artwork | ArtworkController, PublicArtworkController, ArtistPortfolioController, RightsController | 18 | PARTIAL (missing presign/confirm/derivatives S3) |
 | ArtLot | ArtLotController | 7 | PARTIAL |
-| Auction | V1AuctionController, BidController, BidReAuthorizationController | 8 | PARTIAL (max-bid, re-auth stubs) |
+| Auction | V1AuctionController, BidController, BidReAuthorizationController | 8 | Implemented; not tried with real Stripe |
 | Sell Now | SellNowOfferController, SellNowCheckoutController | 8 | PARTIAL (checkout-session = Stripe, stub) |
 | Library | LibraryController, BookAuthorController, BookFileController, BookFileUploadController, BookCategoryController, BookReviewController | 22 | PARTIAL (download-url = S3 stub; checkout-session = Stripe stub) |
 | Galleries | GalleryController, GalleryStaffController | 8 | PARTIAL |

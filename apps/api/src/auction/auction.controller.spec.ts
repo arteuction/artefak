@@ -12,7 +12,7 @@
  * AC6  GET  /auctions/:a/items/:i         — show item
  * AC7  GET  /health                       — health
  * AC8  GET  /auctions/:a/items/:i/bids    — bid history
- * AC9  POST /auctions/:a/items/:i/max-bid — 501 (auth)
+ * AC9  GET  /auctions/:a/my-bids      — own bids (auth)
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
@@ -90,6 +90,7 @@ const mockAuctionService = {
   },
   getAuctionItem: async (_auction: string, _item: number) => STUB_ITEM,
   listBidsForItem: async (_auction: string, _item: number) => [STUB_BID],
+  myBids: async (_auction: string, user: number) => ({ data: user === 1 ? [{ auction_item_id: 1, leading: true, maximum_cents: null }] : [] }),
   health: async () => ({ status: 'ok', db: 'connected', timestamp: new Date().toISOString() }),
 };
 
@@ -180,14 +181,12 @@ describe('Phase 0.3C — Auction controller', () => {
     expect(body).toHaveProperty('timestamp');
   });
 
-  // ── AC9: max-bid ────────────────────────────────────────────
+  // ── AC9: my-bids ────────────────────────────────────────────
 
-  it('AC9: POST /auctions/:a/items/:i/max-bid is refused with 501', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/auctions/1/items/1/max-bid',
-      headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' },
-      payload: JSON.stringify({ max_amount_cents: 200000 }),
-    });
-    expect(res.statusCode).toBe(501);
+  it('AC9: GET /auctions/:a/my-bids answers only a signed-in user, about their own bids', async () => {
+    expect((await app.inject({ method: 'GET', url: '/api/v1/auctions/1/my-bids' })).statusCode).toBe(401);
+    const res = await app.inject({ method: 'GET', url: '/api/v1/auctions/1/my-bids', headers: { authorization: `Bearer ${makeToken()}` } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ data: [{ auction_item_id: 1 }] });
   });
 });

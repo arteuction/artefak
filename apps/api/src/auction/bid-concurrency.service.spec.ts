@@ -87,7 +87,7 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
           id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: BigInt(500),
           auction_ended: 0, currency: 'EUR', starting_bid_cents: BigInt(1000), ruleset_increment: null,
         }]);
-      mockTx.$queryRaw.mockResolvedValueOnce([{ max_amount: BigInt(2000) }]); // current best = 2000, min = 2500
+      mockTx.$queryRaw.mockResolvedValueOnce([{ id: 1n, user_id: 7n, amount_cents: 2000n, ceiling_cents: null }]); // min = 2500
       return fn(mockTx);
     });
     await expect(svc.placeBid({ auctionItemId: 1, bidderId: 1, amountCents: BigInt(2100) }))
@@ -102,7 +102,7 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
           id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: BigInt(500),
           auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null,
         }]);
-      mockTx.$queryRaw.mockResolvedValueOnce([{ max_amount: null }]); // no prior bids
+      mockTx.$queryRaw.mockResolvedValueOnce([]); // no prior bids
       mockTx.bid.create.mockResolvedValueOnce(STUB_BID);
       return fn(mockTx);
     });
@@ -119,7 +119,7 @@ describe('Phase 0.3V — BidConcurrencyService', () => {
           id: 1, status: 'open', auction_status: 'live', auction_id: 1n, bid_increment_cents: BigInt(500),
           auction_ended: 0, starting_bid_cents: BigInt(1000), ruleset_increment: null,
         }]);
-      mockTx.$queryRaw.mockResolvedValueOnce([{ max_amount: BigInt(2000) }]); // existing best = 2000, min = 2500
+      mockTx.$queryRaw.mockResolvedValueOnce([{ id: 1n, user_id: 7n, amount_cents: 2000n, ceiling_cents: null }]); // min = 2500
       mockTx.bid.updateMany.mockResolvedValueOnce({ count: 1 });
       mockTx.bid.create.mockResolvedValueOnce(STUB_BID);
       return fn(mockTx);

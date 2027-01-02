@@ -1,5 +1,7 @@
-import { Controller, Get, Post, Param, Query, ParseIntPipe, DefaultValuePipe, UseGuards, NotImplementedException } from '@nestjs/common';
+import { Controller, Get, Param, Query, ParseIntPipe, DefaultValuePipe, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiQuery, ApiTags, ApiBearerAuth } from '@nestjs/swagger';
+import { AuthenticatedUser } from '../auth/auth.types';
+import { CurrentUser } from '../auth/current-user.decorator';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuctionService } from './auction.service';
 
@@ -49,12 +51,12 @@ export class AuctionController {
     return this.auctionService.listBidsForItem(auction, item);
   }
 
-  /** Laravel stores the maximum, but nothing ever bids for the user. Better to refuse than to promise (L13). */
-  @Post(':auction/items/:item/max-bid')
+  /** GET /api/v1/auctions/:auction/my-bids — on which lots the user leads, and with which maximum */
+  @Get(':auction/my-bids')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Maximum bid: not available' })
-  maxBid() {
-    throw new NotImplementedException('Automatic bidding up to a maximum is not available.');
+  @ApiOperation({ summary: 'The lots of an auction on which the user has bid' })
+  async myBids(@Param('auction') auction: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.auctionService.myBids(auction, user.id);
   }
 }

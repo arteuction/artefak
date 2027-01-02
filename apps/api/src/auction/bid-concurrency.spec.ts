@@ -167,13 +167,13 @@ describeWithDb('BidConcurrencyService — Phase 0.2 expanded', () => {
     service = sharedModule.get(BidConcurrencyService);
     await sharedPrisma.onModuleInit();
     await seedAll(sharedPrisma);
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await cleanAll(sharedPrisma);
     await sharedPrisma.onModuleDestroy();
     await sharedModule.close();
-  });
+  }, 60_000);
 
   beforeEach(async () => {
     await resetItem(sharedPrisma, itemAId);

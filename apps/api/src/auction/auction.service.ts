@@ -4,7 +4,7 @@ import { PrismaService } from '../prisma.service';
 import { imageCopies } from '../artwork/artwork-view';
 import { oneOf } from '../common/input';
 import { StripeService } from '../stripe/stripe.service';
-import { nextBidCents } from './next-bid';
+import { automaticBidding, nextBidCents } from './next-bid';
 
 export interface AuctionsQuery {
   status?: string;
@@ -64,7 +64,29 @@ export class AuctionService {
   /** The auction room: the auction with its lots and their bids. */
   async showAuction(idOrSlug: string) {
     const auction = await this.getAuction(idOrSlug);
-    return { ...auction, items: await this.publicItems({ auction_id: auction.id }, auction.currency) };
+    const ruleset = auction.ruleset_id === null ? null : await this.prisma.auction_rulesets.findUnique({
+      where: { id: auction.ruleset_id }, select: { proxy_bid_enabled: true, max_bid_policy: true, tie_policy: true },
+    });
+    return {
+      ...auction, automatic_bidding: automaticBidding(ruleset),
+      items: await this.publicItems({ auction_id: auction.id }, auction.currency),
+    };
+  }
+
+  /** The lots on which the user has bid. Only the user sees the maximum. */
+  async myBids(idOrSlug: string, userId: number) {
+    const auction = await this.getAuction(idOrSlug);
+    const bids = await this.prisma.bid.findMany({
+      where: { user_id: BigInt(userId), auction_item: { auction_id: auction.id }, status: { in: ['accepted', 'outbid', 'won'] } },
+      select: { auction_item_id: true, status: true, amount_cents: true, max_bids: { select: { ceiling_cents: true, status: true } } },
+    });
+    const lots = new Map<bigint, { auction_item_id: bigint; leading: boolean; amount_cents: bigint; maximum_cents: bigint | null }>();
+    for (const { auction_item_id, status, amount_cents, max_bids: maximum } of bids) {
+      const leading = status !== 'outbid'; const other = lots.get(auction_item_id);
+      if (leading || !other || (!other.leading && amount_cents > other.amount_cents))
+        lots.set(auction_item_id, { auction_item_id, leading, amount_cents, maximum_cents: leading && maximum?.status === 'active' ? maximum.ceiling_cents : null });
+    }
+    return { data: [...lots.values()] };
   }
 
   /** What everybody may see of a lot in an auction. The reserve price and the bidders stay secret. */

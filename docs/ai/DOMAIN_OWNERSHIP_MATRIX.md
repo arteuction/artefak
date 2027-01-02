@@ -29,7 +29,7 @@ _Generated: 2026-11-03. **Statuses rebased 2026-11-11** against `apps/api/src` (
 | **ArtLot** | Laravel (primary) | NestJS | IN PROGRESS | Purchase-now flow tested end-to-end | Core CRUD done; purchase-now needs Stripe |
 | **Auction (read)** | Laravel (primary) | NestJS | IN PROGRESS | Parallel read comparison for 7 days | Prisma reads implemented |
 | **Auction (admin: create/publish/open/close)** | Laravel (primary) | NestJS | NOT STARTED | Admin panel decision; settlement engine | Admin routes are stubs |
-| **Bidding (place bid, max-bid, re-authorize)** | Laravel (primary) | NestJS | IN PROGRESS | Load test (50 concurrent, P95<200ms); BidConcurrencyService SELECT FOR UPDATE | Core bid placement done; max-bid/re-auth stubs |
+| **Bidding (place bid, max-bid, re-authorize)** | Laravel (primary) | NestJS | IN PROGRESS | Load test (50 concurrent, P95<200ms); BidConcurrencyService SELECT FOR UPDATE | Bids, automatic bids and renewed payments work on MariaDB. Not tried with real Stripe |
 | **Sell Now (offers, counter, accept, reject)** | Laravel (primary) | NestJS | IN PROGRESS | Checkout-session Stripe integration | Offer CRUD done; Stripe checkout stub |
 | **Fulfillment (ship, confirm-delivery, close)** | Laravel (primary) | NestJS | IN PROGRESS | Close step + settlement trigger; settlement engine parity | Ship/deliver status flips exist in `auction.service.ts`; no close/settlement trigger |
 | **Settlement (calculate, disburse, statement)** | Laravel (primary) | NestJS | IN PROGRESS | Cent-for-cent parity vs Laravel vectors; statement PDF | `SettlementService.settle/preview` + `SplitProfile` exist; parity not demonstrated; statement missing — highest financial risk |

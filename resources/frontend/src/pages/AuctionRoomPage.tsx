@@ -1,10 +1,10 @@
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { onBidPlaced, onLotClosed, onRealtimeStatus, subscribeLot, unsubscribeLot } from '@/lib/echo';
 import type { BidPlacedEvent, LotClosedEvent, RealtimeStatus } from '@/lib/echo';
-import type { Auction, AuctionItem } from '@/lib/api';
+import type { Auction, AuctionItem, AutomaticBidding, MyLot } from '@/lib/api';
 import { CardProblem, payWithCard, type CardFormHandle } from '@/lib/card-payment';
 import { errorMessage } from '@/lib/errors';
 import { useAuth } from '@/context/AuthContext';
@@ -18,7 +18,7 @@ import type { BidResult, OutbidEvent as BidControlOutbidEvent } from '@/componen
 /** Events can be missed, so a live auction is also re-read from the API. */
 const RECONCILE_MS = 15_000;
 
-type AuctionWithItems = Auction & { items?: AuctionItem[] };
+type AuctionWithItems = Auction & { items?: AuctionItem[]; automatic_bidding?: AutomaticBidding };
 
 const LOT_STATUS_LABEL: Record<string, string> = {
     pending:         'Not open yet',
@@ -43,8 +43,7 @@ export default function AuctionRoomPage() {
     const [outbidByLot, setOutbidByLot] = useState<Record<number, BidControlOutbidEvent>>({});
     const [closedLots, setClosedLots] = useState<Record<number, LotClosedEvent>>({});
     const [connStatus, setConnStatus] = useState<RealtimeStatus>('connecting');
-    // Highest bid of ours the server accepted, per lot, and lots with a bid in flight.
-    const [myBids, setMyBids] = useState<Record<number, number>>({});
+    // Lots with a bid of ours in flight.
     const [pendingLots, setPendingLots] = useState<Record<number, boolean>>({});
 
     const { data: auction, isLoading } = useQuery({
@@ -56,6 +55,15 @@ export default function AuctionRoomPage() {
         enabled: !!id,
         refetchInterval: (query) => (query.state.data?.status === 'live' ? RECONCILE_MS : false),
     });
+
+    // Only the API knows who leads: events hide the bidder, and an automatic bid of ours raises the amount.
+    const { data: myLots } = useQuery({
+        queryKey: ['auction', id, 'my-bids'],
+        queryFn: async () => (await api.get<{ data: MyLot[] }>(`/auctions/${id}/my-bids`)).data.data,
+        enabled: !!id && !!user,
+        refetchInterval: auction?.status === 'live' ? RECONCILE_MS : false,
+    });
+    const mine = useMemo(() => new Map((myLots ?? []).map((lot) => [lot.auction_item_id, lot])), [myLots]);
 
     useDocTitle(auction?.title ?? null);
 
@@ -98,30 +106,34 @@ export default function AuctionRoomPage() {
         };
     }, [id, lotKey, queryClient]);
 
-    // The gateway sends no outbid event and hides bidder identity, so compare our
-    // last accepted bid with the leading one. Skipped while a bid is in flight:
-    // its own broadcast can arrive before the HTTP response.
+    // Skipped while a bid is in flight: its own broadcast can arrive before the HTTP response.
     useEffect(() => {
         setOutbidByLot((prev) => {
             const next: Record<number, BidControlOutbidEvent> = {};
             for (const lot of auction?.items ?? []) {
-                const mine = myBids[lot.id];
+                const own = mine.get(lot.id);
                 const leading = Math.max(lot.current_bid_cents ?? 0, liveBids[lot.id]?.amount_cents ?? 0);
-                if (mine === undefined || pendingLots[lot.id] || leading <= mine) continue;
+                if (!own || own.leading || pendingLots[lot.id] || leading < own.amount_cents) continue;
                 // BidControl reacts to identity, so keep the object while nothing changed.
                 next[lot.id] = prev[lot.id]?.newLeadingBidCents === leading
                     ? prev[lot.id]
-                    : { auctionItemId: lot.id, newLeadingBidCents: leading, currency: lot.currency };
+                    : { auctionItemId: lot.id, newLeadingBidCents: leading, currency: lot.currency, tie: leading === own.amount_cents };
             }
             return next;
         });
-    }, [auction, liveBids, myBids, pendingLots]);
+    }, [auction, liveBids, mine, pendingLots]);
 
     const bidMutation = useMutation({
-        mutationFn: ({ lotId, amountCents }: { lotId: number; amountCents: number }) =>
-            payWithCard(card.current, async (payment) => (await api.post<{ bid_id: string; amount_cents: string }>(
-                `/auctions/${id}/items/${lotId}/bids`, { amount_cents: amountCents, ...payment },
+        mutationFn: ({ lotId, amountCents, automatic }: { lotId: number; amountCents: number; automatic: boolean }) =>
+            payWithCard(card.current, async (payment) => (await api.post<{ bid_id: string; amount_cents: string; status: string }>(
+                `/auctions/${id}/items/${lotId}/${automatic ? 'max-bid' : 'bids'}`,
+                { [automatic ? 'ceiling_cents' : 'amount_cents']: amountCents, ...payment },
             )).data),
+        onSuccess: (placed, { lotId, amountCents, automatic }) => {
+            const leading = placed.status === 'accepted';
+            const now: MyLot = { auction_item_id: lotId, leading, amount_cents: Number(placed.amount_cents), maximum_cents: leading && automatic ? amountCents : null };
+            queryClient.setQueryData<MyLot[]>(['auction', id, 'my-bids'], (lots = []) => [...lots.filter((lot) => lot.auction_item_id !== lotId), now]);
+        },
         // Also after a failure: somebody else may have been faster, or only the answer was lost.
         onSettled: () => {
             void queryClient.invalidateQueries({ queryKey: ['auction', id] });
@@ -130,13 +142,12 @@ export default function AuctionRoomPage() {
 
     const handleBid = useCallback(
         (lotId: number) =>
-            async (amountCents: number): Promise<BidResult> => {
+            async (amountCents: number, automatic: boolean): Promise<BidResult> => {
                 setPendingLots((prev) => ({ ...prev, [lotId]: true }));
                 try {
-                    const data = await bidMutation.mutateAsync({ lotId, amountCents });
-                    const accepted = Number(data.amount_cents);
-                    setMyBids((prev) => ({ ...prev, [lotId]: accepted }));
-                    return { status: 'accepted', amountCents: accepted };
+                    const data = await bidMutation.mutateAsync({ lotId, amountCents, automatic });
+                    if (data.status !== 'accepted') return { status: 'rejected', message: 'Somebody else has a maximum that is at least as high.' };
+                    return { status: 'accepted', amountCents: Number(data.amount_cents) };
                 } catch (err: unknown) {
                     if (err instanceof CardProblem) return { status: 'rejected', message: err.message };
                     return {
@@ -229,6 +240,8 @@ export default function AuctionRoomPage() {
                         <CardForm ref={card} title="Your card for bids">
                             You pay only if you win. Until then your bank reserves the amount of every bid you make, so two bids on
                             one lot reserve both amounts. When the lot closes, the bids that did not win are released.
+                            {auction.automatic_bidding !== undefined && auction.automatic_bidding !== 'disabled'
+                                && ' For a maximum it reserves the whole maximum, and you pay only the price of the lot.'}
                         </CardForm>
                     )}
                     {(auction.items ?? []).map((lot) => {
@@ -245,6 +258,7 @@ export default function AuctionRoomPage() {
                         const minNextCents = Math.max(lot.next_bid_cents, (currentBidCents ?? 0) + step);
 
                         const lotOutbidEvent = outbidByLot[lot.id] ?? null;
+                        const own = mine.get(lot.id);
 
                         return (
                             <div
@@ -279,7 +293,7 @@ export default function AuctionRoomPage() {
                                     </Badge>
                                 </div>
 
-                                {effectiveStatus === 'sold' && myBids[lot.id] !== undefined && myBids[lot.id] === currentBidCents && (
+                                {effectiveStatus === 'sold' && own?.leading && own.amount_cents === currentBidCents && (
                                     <p role="status" className="mt-3 text-sm text-green-700">
                                         You won this lot. <Link to="/wins" className="underline">See your won lots</Link>
                                     </p>
@@ -295,6 +309,8 @@ export default function AuctionRoomPage() {
                                             connectionStatus={connStatus}
                                             outbidEvent={lotOutbidEvent}
                                             onBid={handleBid(lot.id)}
+                                            automaticBidding={auction.automatic_bidding}
+                                            maximumCents={own?.maximum_cents}
                                         />
                                     </div>
                                 )}

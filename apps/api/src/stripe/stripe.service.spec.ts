@@ -154,6 +154,14 @@ describe('Phase 0.6A — StripeService', () => {
       );
     });
 
+    it('ST14: capturePaymentIntent takes only the given amount, although more can be reserved', async () => {
+      const capture = jest.fn(async (_id: string, params: any) => ({ amount_received: params.amount_to_capture }));
+      const own = new StripeService();
+      (own as any).stripe = { paymentIntents: { capture } };
+      expect(await own.capturePaymentIntent('pi_1', 3100)).toEqual({ amount_received: 3100 });
+      expect(capture).toHaveBeenCalledWith('pi_1', { amount_to_capture: 3100 });
+    });
+
     it('ST8: createTransfer passes idempotency_key as request option', async () => {
       mockStripeClient.transfers.create.mockResolvedValueOnce(mockTransfer);
       const result = await svc.createTransfer({

@@ -70,7 +70,7 @@ export class SettleAuctionService {
         );
 
         // Stripe I/O stays outside the transaction.
-        const captured = await this.stripe.capturePaymentIntent(piId);
+        const captured = await this.stripe.capturePaymentIntent(piId, grossCents);
         if (captured.amount_received !== grossCents)
           throw new Error(`captured ${captured.amount_received} cents, bid is ${grossCents}`);
 
