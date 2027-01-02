@@ -87,18 +87,25 @@ export class VenueService {
   async createVenue(dto: Json) {
     const name = text(dto?.name, 'name', 200);
     const type = dto.type == null || dto.type === '' ? 'private' : oneOf(dto.type, 'type', TYPES);
-    const geo_locality_id = BigInt(whole(dto.geo_locality_id, 'geo_locality_id', 1));
+    const geo_locality_id = await this.locality(dto.geo_locality_id);
     const fields = venueFields(dto);
-    if (!await this.prisma.geo_localities.findUnique({ where: { id: geo_locality_id }, select: { id: true } }))
-      throw new UnprocessableEntityException('geo_locality_id: this place does not exist.');
     const now = new Date();
     return venuePage(await this.prisma.venues.create({
       data: { ...fields, name, type, geo_locality_id, slug: freshSlug(name, 'venue'), created_at: now, updated_at: now }, select: PAGE_FIELDS,
     }));
   }
 
+  private async locality(given: unknown): Promise<bigint> {
+    const id = BigInt(whole(given, 'geo_locality_id', 1));
+    if (!await this.prisma.geo_localities.findUnique({ where: { id }, select: { id: true } })) throw new UnprocessableEntityException('geo_locality_id: this place does not exist.');
+    return id;
+  }
+
   async updateVenue(key: string, dto: Json) {
-    const data = { ...venueFields(dto), ...(dto?.name !== undefined && { name: text(dto.name, 'name', 200) }) };
+    const data = {
+      ...venueFields(dto), ...(dto?.name !== undefined && { name: text(dto.name, 'name', 200) }), ...(dto?.type !== undefined && { type: oneOf(dto.type, 'type', TYPES) }),
+      ...(dto?.geo_locality_id !== undefined && { geo_locality_id: await this.locality(dto.geo_locality_id) }),
+    };
     const { id } = await this.getVenue(key);
     return venuePage(await this.prisma.venues.update({ where: { id }, data: { ...data, updated_at: new Date() }, select: PAGE_FIELDS }));
   }

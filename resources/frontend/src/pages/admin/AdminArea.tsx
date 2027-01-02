@@ -7,6 +7,7 @@ import { AuctionPage, NewAuctionPage } from './AuctionPages';
 import { BookAccessPage, BookCategoriesPage, BookPage, BookReviewsPage, BooksPage, NewBookPage } from './LibraryPages';
 import { MismatchesPage, TransfersPage } from './MoneyPages';
 import OperationsPage from './OperationsPage';
+import { ExhibitionPage, ExhibitionsPage, GalleriesPage, GalleryPage, NewExhibitionPage, NewGalleryPage, NewRoutePage, NewVenuePage, RoutePage, RoutesPage, VenuePage, VenuesPage } from './PlacesPages';
 import RulesPage from './RulesPage';
 import { DeliveriesPage, DirectSalesPage } from './SalesPages';
 import { AuditPage, LedgerPage, PayoutsPage, RefundsPage, SettlementsPage } from './SettlementPages';
@@ -26,6 +27,10 @@ const PAGES = [
     ['books', 'Books', BooksPage],
     ['book-reviews', 'Book reviews', BookReviewsPage, '?state=waiting'],
     ['book-access', 'Readers', BookAccessPage],
+    ['galleries', 'Galleries', GalleriesPage],
+    ['venues', 'Venues', VenuesPage],
+    ['exhibitions', 'Exhibitions', ExhibitionsPage],
+    ['routes', 'City routes', RoutesPage],
     ['consignments', 'Consignments', ConsignmentsPage],
     ['disputes', 'Disputes', DisputesPage],
     ['settlements', 'Settlements', SettlementsPage],
@@ -62,6 +67,14 @@ export default function AdminArea() {
                 <Route path="books/new" element={<NewBookPage />} />
                 <Route path="books/:id" element={<BookPage />} />
                 <Route path="book-categories" element={<BookCategoriesPage />} />
+                <Route path="galleries/new" element={<NewGalleryPage />} />
+                <Route path="galleries/:id" element={<GalleryPage />} />
+                <Route path="venues/new" element={<NewVenuePage />} />
+                <Route path="venues/:id" element={<VenuePage />} />
+                <Route path="exhibitions/new" element={<NewExhibitionPage />} />
+                <Route path="exhibitions/:id" element={<ExhibitionPage />} />
+                <Route path="routes/new" element={<NewRoutePage />} />
+                <Route path="routes/:id" element={<RoutePage />} />
                 <Route path="auctions/new" element={<NewAuctionPage />} />
                 <Route path="auctions/:id" element={<AuctionPage />} />
                 <Route path="*" element={<NotFoundPage />} />

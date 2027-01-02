@@ -83,6 +83,7 @@ export class ExhibitionService {
   }
 }
 
+/** An end without a time is a whole day, so it can be the day of the start, at whatever time that is. */
 function inOrder(start: Date, end: Date): void {
-  if (end <= start) throw new UnprocessableEntityException('ends_at must be after starts_at.');
+  if (end < start && end.getTime() !== new Date(start).setUTCHours(0, 0, 0, 0)) throw new UnprocessableEntityException('ends_at must not be before starts_at.');
 }
