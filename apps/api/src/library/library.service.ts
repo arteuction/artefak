@@ -7,6 +7,7 @@ import { euro, optionalText, whole } from '../common/input';
 import { containing, paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
+import { assertNotDisputed } from '../settlement/payment-disputes';
 import { SplitProfile } from '../settlement/split-profile';
 import { StripeService } from '../stripe/stripe.service';
 import { byIdOrSlug } from '../common/slug';
@@ -113,10 +114,15 @@ export class LibraryService {
   }
 
   async bookDownloadUrl(key: string, userId: number) {
-    const entitlement = await this.prisma.book_entitlements.findFirst({
-      where: { user_id: BigInt(userId), revoked_at: null, books: byIdOrSlug(key) }, select: { book_id: true },
+    const entitlements = await this.prisma.book_entitlements.findMany({
+      where: { user_id: BigInt(userId), revoked_at: null, books: byIdOrSlug(key) },
+      select: { book_id: true, source: true, book_purchases: { select: { stripe_payment_intent_id: true } } },
     });
+    const [entitlement] = entitlements;
     if (!entitlement) throw new ForbiddenException('You do not have an active entitlement for this book.');
+    // Who takes the money back at the bank does not get the book as well. A gift from us stays.
+    if (entitlements.every(({ source }) => source === 'paid'))
+      for (const { book_purchases: purchase } of entitlements) await assertNotDisputed(this.prisma, purchase?.stripe_payment_intent_id);
 
     // Only a file that passed verification may be served.
     const file = await this.prisma.book_files.findFirst({

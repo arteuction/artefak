@@ -36,5 +36,5 @@ export async function isDisputed(db: Prisma.TransactionClient, paymentIntentId: 
 
 export async function assertNotDisputed(db: Prisma.TransactionClient, paymentIntentId: string | null | undefined): Promise<void> {
   if (paymentIntentId && await isDisputed(db, paymentIntentId))
-    throw new UnprocessableEntityException('The buyer disputes this payment at the bank. Nothing can be sent or paid out until that is over.');
+    throw new UnprocessableEntityException('The buyer disputes this payment at the bank. Nothing can be sent, downloaded or paid out until that is over.');
 }

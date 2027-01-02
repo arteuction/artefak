@@ -351,6 +351,36 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     } finally { await db.payment_disputes.delete({ where: { id } }); }
   });
 
+  it('a transfer that reached Stripe before the dispute is recorded, and one that did not is not sent', async () => {
+    const dispute = (pi: string) => db.payment_disputes.create({ data: { stripe_dispute_id: `du_${pi}`, stripe_payment_intent_id: pi, amount_cents: 10000n, currency: 'EUR', status: 'lost', last_event_at: new Date() } });
+    const [sent, unsent, late] = [await settledSale(), await settledSale(), await settledSale()];
+    const made: bigint[] = [];
+    try {
+      for (const sale of [sent, unsent]) {
+        await db.transfer_outbox.update({ where: { id: sale.outbox.id }, data: { attempt: 1, external_ref: `to-${sale.outbox.id}-1` } });
+        made.push((await dispute(sale.pi)).id);
+        await sale.due();
+      }
+      stripe.findTransferByGroup.mockImplementation(async ({ externalRef }: any) => (externalRef === `to-${sent.outbox.id}-1` ? { transfer_id: `tr_${sent.pi}` } : null));
+      await scheduler.dispatchTransferOutbox();
+      expect(await sent.lineNow()).toMatchObject({ status: 'transferred', stripe_transfer_id: `tr_${sent.pi}` });
+      expect(await unsent.lineNow()).toMatchObject({ status: 'pending' });
+      expect(await unsent.outboxNow()).toMatchObject({ status: 'pending', attempt: 1, external_ref: `to-${unsent.outbox.id}-1` });
+      expect((await unsent.outboxNow()).next_attempt_at!.getTime()).toBeGreaterThan(Date.now() + 50 * 60_000);
+
+      // The dispute comes while we ask Stripe.
+      await late.due();
+      stripe.findTransferByGroup.mockImplementation(async () => { made.push((await dispute(late.pi)).id); return null; });
+      await scheduler.dispatchTransferOutbox();
+      expect(await late.outboxNow()).toMatchObject({ status: 'pending', attempt: 0 });
+      expect(stripe.createTransfer).not.toHaveBeenCalled();
+    } finally {
+      stripe.findTransferByGroup.mockReset();
+      stripe.findTransferByGroup.mockResolvedValue(null);
+      await db.payment_disputes.deleteMany({ where: { id: { in: made } } });
+    }
+  });
+
   it('no transfer is sent until an admin releases it; then it is sent once with the row key', async () => {
     const sale = await settledSale();
     await scheduler.dispatchTransferOutbox();

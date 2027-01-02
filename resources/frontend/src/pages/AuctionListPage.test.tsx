@@ -142,6 +142,16 @@ describe('AuctionListPage — list rendering', () => {
         expect(screen.getAllByRole('link')).toHaveLength(2);
     });
 
+    it('asks for the auctions that are over, from their first page', async () => {
+        mockGet.mockImplementation(async (_url: string, { params }: { params: { status?: string } }) => ({ data: makePaginatedResponse([params.status === 'closed' ? makeAuction(2, 'closed') : makeAuction(1, 'published')]) }));
+        render(<Wrapper><AuctionListPage /></Wrapper>);
+        await screen.findByText('Test Auction 1');
+        fireEvent.click(screen.getByRole('button', { name: 'Past auctions' }));
+        expect(await screen.findByRole('link', { name: 'Results of Test Auction 2' })).toBeInTheDocument();
+        expect(mockGet).toHaveBeenLastCalledWith('/auctions', { params: { page: 1, status: 'closed' } });
+        expect(screen.queryByText('Test Auction 1')).not.toBeInTheDocument();
+    });
+
     it('shows "Live" badge for live auction', async () => {
         mockGet.mockResolvedValue({
             data: makePaginatedResponse([makeAuction(1, 'live')]),

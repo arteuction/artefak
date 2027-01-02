@@ -4,7 +4,7 @@ import { CloseAuctionItemService } from '../auction/close-auction-item.service';
 import { declineUndecided, releaseOutbid, UNDECIDED } from '../auction/undecided-bids';
 import { FOR_SALE } from '../art-lot/mark-lot-sold';
 import { logged, loggedCreate } from '../common/activity-log';
-import { assertProfile } from '../art-lot/lot-rules';
+import { assertConsignmentRuns, assertProfile } from '../art-lot/lot-rules';
 import { euro, moment, oneOf, optionalText, optionalWhole, text, whole } from '../common/input';
 import { containing, paged, searchText } from '../common/paged';
 import { freshSlug } from '../common/slug';
@@ -151,6 +151,7 @@ export class AuctionAdminService {
       if (!(FOR_SALE as readonly string[]).includes(lot.status)) refuse(`A lot with status '${lot.status}' cannot be sold in an auction. It must be catalogued first.`);
       if (!(AUCTION_MODES as readonly string[]).includes(lot.sale_mode)) refuse(`This lot is not for an auction (${lot.sale_mode}).`);
       assertProfile(lot.split_profile_key);
+      await assertConsignmentRuns(tx, lot.consignment_id);
       if (lot.currency !== auction.currency) refuse(`The prices of this lot are in ${lot.currency}, the auction is in ${auction.currency}.`);
       const other = await tx.auctionItem.findFirst({ where: { art_lot_id: lotId, status: { in: ['pending', 'open'] } }, select: { auction: { select: { title: true } } } });
       if (other) refuse(`This lot is already in the auction "${other.auction.title}".`);

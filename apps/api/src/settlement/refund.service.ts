@@ -225,9 +225,24 @@ export class RefundService {
       });
 
       // All the money is back, so the book is not theirs any more. Access from another purchase or a gift stays.
-      if (priorSucceeded + p.amountCents >= gross) await tx.book_entitlements.updateMany({
-        where: { book_purchases: { stripe_payment_intent_id: p.paymentIntentId }, source: 'paid', revoked_at: null }, data: { revoked_at: now },
-      });
+      if (priorSucceeded + p.amountCents >= gross) {
+        const access = await tx.book_entitlements.findFirst({
+          where: { book_purchases: { stripe_payment_intent_id: p.paymentIntentId }, source: 'paid', revoked_at: null },
+          select: { id: true, book_id: true, user_id: true, book_purchase_id: true },
+        });
+        if (access) {
+          // Somebody who paid twice gets one payment back and keeps the book.
+          const others = await tx.book_purchases.findMany({
+            where: { buyer_id: access.user_id, book_id: access.book_id, status: 'paid', id: { not: access.book_purchase_id! }, stripe_payment_intent_id: { not: null } },
+            orderBy: { id: 'asc' }, select: { id: true, stripe_payment_intent_id: true },
+          });
+          const refunded = new Set((await tx.settlements.findMany({
+            where: { stripe_payment_intent_id: { in: others.map((one) => one.stripe_payment_intent_id!) }, status: 'refunded' }, select: { stripe_payment_intent_id: true },
+          })).map((one) => one.stripe_payment_intent_id));
+          const kept = others.find((one) => !refunded.has(one.stripe_payment_intent_id!));
+          await tx.book_entitlements.update({ where: { id: access.id }, data: kept ? { book_purchase_id: kept.id } : { revoked_at: now } });
+        }
+      }
 
       return refund.id;
     });

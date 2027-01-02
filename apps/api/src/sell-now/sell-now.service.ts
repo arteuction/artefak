@@ -5,7 +5,7 @@ import type { Prisma, sell_now_offers } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { recordAudit } from '../admin/audit';
 import { appUrl } from '../common/public-urls';
-import { assertDirectSale, sellsLot } from '../art-lot/lot-rules';
+import { MOST_CENTS, assertConsignmentRuns, assertDirectSale, sellsLot } from '../art-lot/lot-rules';
 import { euro } from '../common/input';
 import { markLotSold } from '../art-lot/mark-lot-sold';
 import { declineUndecided, releaseOutbid } from '../auction/undecided-bids';
@@ -25,8 +25,6 @@ interface LockedLot {
   buy_now_price_cents: bigint | null; buy_now_expires_at: Date | null; currency: string; split_profile_key: string;
 }
 
-/** Stripe takes no more in one payment. */
-const MOST_CENTS = 99_999_999;
 /** So that one person cannot take every work off sale, or fill the list of a seller. */
 const UNPAID_AT_ONCE = 3;
 const OFFERS_A_DAY = 3;
@@ -50,6 +48,7 @@ export class SellNowService {
       if (lot.status !== 'active') throw new UnprocessableEntityException(`The lot is not available for offers (status: ${lot.status}).`);
       if (await sellsLot(tx, lot, buyerId)) throw new UnprocessableEntityException('You cannot make an offer for your own lot.');
       assertDirectSale(lot);
+      await assertConsignmentRuns(tx, lot.consignment_id, now);
       const active = await tx.sell_now_offers.findFirst({
         where: { art_lot_id: lot.id, buyer_id: BigInt(buyerId), status: { notIn: ['rejected', 'expired', 'closed'] } },
         select: { id: true },
@@ -163,11 +162,11 @@ export class SellNowService {
       if (offer.status === 'accepted') return offer;
       if (offer.status !== 'submitted' && offer.status !== 'countered')
         throw new UnprocessableEntityException(`Cannot accept an offer with status '${offer.status}'.`);
-      const [decider, price] = offer.status === 'submitted'
-        ? [lot.consignor_id, offer.offered_price_cents]
-        : [offer.buyer_id, offer.counter_price_cents!];
-      this.assertParty(user, [decider], 'The other side has to accept this offer.');
-      if (offer.status === 'submitted') await this.decidesForSeller(tx, user, lot, offer, 'offer.accepted');
+      const price = offer.status === 'submitted' ? offer.offered_price_cents : offer.counter_price_cents!;
+      if (offer.status === 'submitted') {
+        this.assertParty(user, [lot.consignor_id], 'The other side has to accept this offer.');
+        await this.decidesForSeller(tx, user, lot, offer, 'offer.accepted');
+      } else if (Number(offer.buyer_id) !== user.id) throw new ForbiddenException('Only the buyer can accept this price.'); // not even staff: it costs the buyer money
       if (lot.status !== 'active') throw new UnprocessableEntityException(`The lot is no longer available (status: ${lot.status}).`);
 
       const accepted = await tx.sell_now_offers.update({
@@ -188,6 +187,7 @@ export class SellNowService {
       this.assertParty(user, [offer.buyer_id, lot.consignor_id], 'Only the buyer or the seller may reject an offer.');
       if (offer.status !== 'submitted' && offer.status !== 'countered')
         throw new UnprocessableEntityException(`Cannot reject an offer with status '${offer.status}'.`);
+      if (![offer.buyer_id, lot.consignor_id].some((id) => id !== null && Number(id) === user.id)) await recordAudit(tx, user.id, 'SellNowOffer', offer.id, 'offer.rejected', {});
       return tx.sell_now_offers.update({ where: { id: offer.id }, data: { status: 'rejected', updated_at: now } });
     });
   }
@@ -311,6 +311,8 @@ export class SellNowService {
     tx: Prisma.TransactionClient, lot: LockedLot, offer: sell_now_offers, price: bigint, idempotencyKey: string, now: Date,
   ): Promise<bigint[]> {
     assertDirectSale({ currency: offer.currency, split_profile_key: lot.split_profile_key });
+    if (price > MOST_CENTS) throw new UnprocessableEntityException('This amount is too high for one payment.');
+    await assertConsignmentRuns(tx, lot.consignment_id, now);
     const open = { art_lot_id: lot.id, status: { in: ['pending' as const, 'open' as const] } };
     if (await tx.bid.count({ where: { auction_item: open, status: 'accepted' } }))
       throw new UnprocessableEntityException('The lot already has bids in an auction.');
