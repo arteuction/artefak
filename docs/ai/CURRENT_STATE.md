@@ -1,62 +1,57 @@
 # ARTeuCtion — Current State and Release Truth
 
-**Last verified:** 2026-11-11 from local git (after `git fetch`) and direct inspection of `apps/api/src`.
-Items not re-verified on this date are marked **carried over**; do not treat them as current.
+**Last verified:** 2026-12-30, by reading the code, running the tests locally and looking at CI.
+Items not verified again on this date are marked **carried over**; do not treat them as current.
 
 ## Two stacks, one repository
 
 | Stack | Role today | Detail |
 |---|---|---|
 | Laravel monolith (repo root) | **Production writer** for every domain | PHP 8.4 + 8.5 (CI matrix), MariaDB 11, Scramble OpenAPI 3.1.2 — *carried over from 2026-10-15* |
-| NestJS 12 + Prisma 7 (`apps/api`) | Migration target, **not serving production traffic** | 95 spec files; route parity 258/258 reported by `route-inventory.spec.ts` |
+| NestJS 12 + Prisma 7 (`apps/api`) | Migration target, **not serving production traffic** | 110 test files. In CI they run on a real MariaDB, and 12 of them (`*-db.spec.ts`) test nothing else. It has every route of Laravel; `/login`, `/logout` and `/register` moved under `/auth` |
 
-Laravel owns the schema (116 migrations). The only Prisma migration is `20261103000001_add_outbox_lease_columns` and it requires the Laravel schema to exist first.
+Laravel owns the schema (116 migrations). Prisma has three migrations: `0_laravel_baseline` (empty, marks the Laravel schema), `20261103000001_add_outbox_lease_columns` and `20261230000001_add_refresh_tokens`. They need the Laravel schema first.
 Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and gates: `LARAVEL_EXIT_PLAN.md`. Remaining work: `REMAINING_LARAVEL_DEPENDENCIES.md`.
 
-## Git facts (verified 2026-11-11)
+## Git facts (2026-12-30)
 
 | Field | Value |
 |---|---|
-| `origin/main` | `00d9505e` — merge of PR #31 (`test/phase-180-preservation-provenance`) |
-| Working branch | `test/phase-180-preservation-provenance`, merged with `origin/main`; PRs #29–#31 came from this branch name |
+| `origin/main` | `00d9505e`, the merge of PR #31. Nothing below is merged |
+| Open pull requests, in this order | #32, #33, #35 to #40, #42 to #49, #51 to #59, and the one with this file. Each is stacked on the one before |
+| Open pull requests to `main` directly | #34, #41 and #50. Their security check fails until #32 is merged |
 | Workflows | `ci.yml`, `deploy.yml`, `security.yml`, `staging.yml` |
-| Remote branches | ~20 (`git branch -r`); merge state of each is **not** recorded here — check Git, not this file |
 
-PRs #1–#17 are itemised in Git history (phase 158 deploy infra, optimization fixes, Stripe outbox fault-injection tests, cursor pagination, design system 161–164, auction-room tests). PRs #18–#28 were merged after the previous version of this file and are not itemised here: use `git log --merges origin/main`.
+## NestJS implementation (2026-12-30)
 
-## NestJS implementation snapshot (verified by code inspection, 2026-11-11)
-
-"Exists" means code and unit tests are present. It does **not** mean parity with Laravel or that it has run against a real database, Stripe or S3.
+"Works" means: tested, where it matters on a real MariaDB in CI. Stripe, the storage and the mail server are **faked** in every test. Nothing here has served a real visitor.
 
 | Capability | State in `apps/api/src` |
 |---|---|
-| Auth, 12 policies, `$2y$`→`$2b$` bcrypt shim | Implemented; real-DB auth tests not yet run |
-| Stripe | `createCheckoutSession`, `constructEvent`, `retrieveSession`, `retrieveTransfer`, `createTransfer`, `createTransferReversal`; returns a stub session when `STRIPE_SECRET_KEY` is unset. `RefundService` (port of Laravel `ProcessRefund`) and a reversal cron were added 2026-11-11 — mocked-Prisma tests only. `payout.*` events not handled |
-| Webhook handler | Handles `checkout.session.completed`, `payment_intent.succeeded`, `.amount_capturable_updated`, `.payment_failed`, `charge.refunded` |
-| Settlement / payout | `SettlementService.settle/preview` and payout list queries exist; cent-for-cent parity vs Laravel vectors **not demonstrated** |
-| Scheduler (`@nestjs/schedule`) | 6 crons: close-expired-lots, expire-bid-authorizations, dispatch-domain-events, dispatch-transfer-outbox, dispatch-transfer-reversals, recover-stale-claims. No BullMQ. No nightly reconciliation, governance health or ops alerts |
-| S3 | Signed uploads and downloads, checked images with public copies. Not run against a real bucket |
+| Accounts and permissions | Works. JWT with rotating refresh tokens, passwords of Laravel users, 12 policies. No password reset, as in Laravel |
+| Auctions | Works: bids with a reserved card payment, automatic bids (off by default), reserve price, closing, winners |
+| Stripe | Checkout, bids with 3-D Secure, transfers, refunds, reversals, payouts of connected accounts. Webhook events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `payment_intent.*` (3), `charge.refunded`, `refund.*` (3), `payout.*` (3) |
+| Settlement | The same amounts as Laravel in 1,200 cases (`tests/Fixtures/settlement-vectors.json`). Not compared with real past sales |
+| Scheduled work | 10 jobs, everything that Laravel schedules. No BullMQ: rows in the database with a lease |
+| Images and book files | Signed uploads, checked images with public copies |
 | Search | Full-text index of MariaDB, the same as Laravel in production. No search server |
-| Realtime | Socket.io `BidGateway` present |
-| Email | `nodemailer` service with 5 templates |
-| Still stubs | Most of `admin.controller.ts` (reconciliation, split profiles, rulesets, books, connected payouts, ArtMetro), `artmetro-legacy`, `misc.controller` (api-clients, partners), book-files upload-intent, GDPR erasure (records intent only) |
-| Not present at all | Filament/admin UI replacement, Slack alerts |
+| Realtime | Socket.io `BidGateway`; the website uses it |
+| E-mail | `nodemailer`. The same e-mails as Laravel |
+| Activity log, settlement statement (PDF) | Works |
+| Import of artworks from CSV | `node dist/commands/import-artworks.js` |
+| Answers 501 | The IIIF image service, and confirming a sell-now payment by hand |
+| Missing | Admin panel (Filament has no replacement), a page for operational alerts |
+
+The website for NestJS is `resources/frontend`. It is not deployed. The live website is `resources/js/marketplace`, served by Laravel.
 
 ## Key unverified items
 
-- [ ] CI result for `00d9505e` — not recorded; verify in GitHub Actions.
-- [ ] 83 `HAS_DB` NestJS integration tests have never run against a real `arteuction_test` (see `HARD_BLOCKER_STATUS.md` P0.2).
+- [ ] Real Stripe in test mode, a real S3 bucket, a real mail server: never tried with NestJS.
 - [ ] Staging/production deployed commit — not verified from this machine.
-- [ ] Stripe test-mode end-to-end rehearsal (P0.4) — not recorded.
 - [ ] Backup restoration and rollback — not rehearsed and recorded.
 - [ ] Playwright buyer-journey against a live stack — needs SPA + backend running.
 - [ ] 1 GB VPS memory benchmark (Phase 158) — reported, not independently re-verified.
 - [ ] Laravel-side PHP/MariaDB/OpenAPI facts in the table above — carried over.
-
-## Local verification done on 2026-11-11
-
-- `artwork.service.spec.ts`: 52/52 passing locally.
-- `npm audit` at repo root: 0 vulnerabilities after `follow-redirects` 1.16.1 → 1.16.2 (GHSA-mrwp-f3q8-3g9p). CI Security workflow result not yet observed.
 
 ## Active security suppressions
 

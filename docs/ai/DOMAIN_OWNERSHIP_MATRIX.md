@@ -1,8 +1,8 @@
 # Domain Ownership Matrix — ARTeuCtion
 
-_Generated: 2026-11-03. **Statuses rebased 2026-11-11** against `apps/api/src` (`origin/main` `00d9505e`). Reflects current state; update after each cutover._
+_Brought up to date 2026-12-30. Update after each cutover._
 
-**Status caveat:** IN PROGRESS means code + unit tests exist. No domain is READY FOR CUTOVER until the 83 `HAS_DB` tests, staging parity diff and per-domain acceptance tests in `PRODUCTION_CUTOVER_PLAN.md` pass. **Current Owner is Laravel for every row** — NestJS serves no production traffic.
+**Laravel is the owner of every row.** NestJS serves no production traffic. IN PROGRESS means that the code and its tests exist, on MariaDB where it matters, with Stripe, storage and mail faked. No row is READY FOR CUTOVER before it was tried on a staging server and has passed its tests in `PRODUCTION_CUTOVER_PLAN.md`.
 
 **Ownership legend:**
 - **Laravel** — Laravel is the sole authoritative writer. NestJS has no live implementation.
@@ -20,63 +20,63 @@ _Generated: 2026-11-03. **Statuses rebased 2026-11-11** against `apps/api/src` (
 
 | Domain | Current Owner | Target Owner | NestJS Status | Cutover Prerequisite | Notes |
 |--------|--------------|-------------|---------------|---------------------|-------|
-| **Auth (login/register/refresh/logout)** | Laravel (primary) | NestJS | IN PROGRESS | Token rotation parity test; bcrypt `$2y$` normalisation in prod | NestJS auth module complete; prod bcrypt prefix handling not verified |
-| **Authorization / Policies** | Laravel (primary) | NestJS | IN PROGRESS | All 12 policy integration tests green against NestJS | 12 policies ported, needs production smoke test |
-| **Profile (me, artist-profile, buyer-dashboard)** | Laravel (primary) | NestJS | IN PROGRESS | Frontend integration tests pass | Partial Prisma implementation |
-| **Artist** | Laravel (primary) | NestJS | IN PROGRESS | Full CRUD parity + frontend integration | Partial |
-| **Artwork (CRUD, evidence, rights, revisions)** | Laravel (primary) | NestJS | IN PROGRESS | S3 presign/confirm/derivatives working end-to-end | Core CRUD done; S3 operations are stubs |
-| **Artwork (IIIF / Linked Art / EDM)** | Laravel (primary) | NestJS | IN PROGRESS | Conformance check command passes | Skeleton JSON responses; not conformant |
-| **ArtLot** | Laravel (primary) | NestJS | IN PROGRESS | Purchase-now flow tested end-to-end | Core CRUD done; purchase-now needs Stripe |
-| **Auction (read)** | Laravel (primary) | NestJS | IN PROGRESS | Parallel read comparison for 7 days | Prisma reads implemented |
-| **Auction (admin: create/publish/open/close)** | Laravel (primary) | NestJS | NOT STARTED | Admin panel decision; settlement engine | Admin routes are stubs |
+| **Auth (login/register/refresh/logout)** | Laravel (primary) | NestJS | IN PROGRESS | Sign-in of real Laravel users on staging | Complete, with the password format of Laravel. Neither application has a password reset |
+| **Authorization / Policies** | Laravel (primary) | NestJS | IN PROGRESS | Smoke test on staging | 12 policies; the smoke test in CI checks who gets 403 |
+| **Profile (me, artist-profile, buyer-dashboard)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Artist** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Artwork (CRUD, evidence, rights, revisions)** | Laravel (primary) | NestJS | IN PROGRESS | Real bucket | Images included |
+| **Artwork (IIIF / Linked Art / EDM)** | Laravel (primary) | NestJS | IN PROGRESS | Validators of IIIF and Europeana | The IIIF image service answers 501, because there is no image server |
+| **ArtLot** | Laravel (primary) | NestJS | IN PROGRESS | Stripe in test mode | Purchase at a fixed price included |
+| **Auction (read)** | Laravel (primary) | NestJS | IN PROGRESS | Parallel read comparison for 7 days | Complete |
+| **Auction (admin: create/publish/open/close)** | Laravel (primary) | NestJS | IN PROGRESS | Admin panel decision | Routes work; there are no pages |
 | **Bidding (place bid, max-bid, re-authorize)** | Laravel (primary) | NestJS | IN PROGRESS | Load test (50 concurrent, P95<200ms); BidConcurrencyService SELECT FOR UPDATE | Bids, automatic bids and renewed payments work on MariaDB. Not tried with real Stripe |
-| **Sell Now (offers, counter, accept, reject)** | Laravel (primary) | NestJS | IN PROGRESS | Checkout-session Stripe integration | Offer CRUD done; Stripe checkout stub |
-| **Fulfillment (ship, confirm-delivery, close)** | Laravel (primary) | NestJS | IN PROGRESS | Close step + settlement trigger; settlement engine parity | Ship/deliver status flips exist in `auction.service.ts`; no close/settlement trigger |
-| **Settlement (calculate, disburse, statement)** | Laravel (primary) | NestJS | IN PROGRESS | Cent-for-cent parity vs Laravel vectors; statement PDF | `SettlementService.settle/preview` + `SplitProfile` exist; parity not demonstrated; statement missing — highest financial risk |
-| **Payout (artist, gallery)** | Laravel (primary) | NestJS | IN PROGRESS | Settlement parity; Stripe connected-account E2E | `artistPayouts`/`galleryPayouts`/`pendingTransfers` are real Prisma queries |
-| **Ledger (admin view, refunds)** | Laravel (primary) | NestJS | NOT STARTED | Settlement engine; three-ledger invariant tests | Admin read routes are stubs |
-| **Reconciliation (runs, mismatches)** | Laravel (primary) | NestJS | NOT STARTED | RunNightlyReconciliationCommand ported | All stubs |
-| **Stripe Webhooks** | Laravel | NestJS | IN PROGRESS | Shadow mode + 30-day comparison with zero discrepancies; event-type coverage audit vs Laravel | `WebhookHandlerService` handles 5 event types with `stripe_event_id` dedup; shadow comparison not started |
-| **Stripe Transfers** | Laravel | NestJS | IN PROGRESS | Settlement parity; real Stripe idempotency test | `createTransfer` + `dispatch-transfer-outbox` cron with lease claims |
-| **Stripe Refunds** | Laravel | NestJS | IN PROGRESS | Real-DB + Stripe test-mode refund/reversal rehearsal; `payout.*` events; open gaps O1–O6 in `REMAINING_LARAVEL_DEPENDENCIES.md` §F | `RefundService` (port of `ProcessRefund`) and `dispatch-transfer-reversals` cron added 2026-11-11, mocked-Prisma tests only |
-| **Collection** | Laravel (primary) | NestJS | IN PROGRESS | Full CRUD parity | Core CRUD done |
-| **Consignment** | Laravel (primary) | NestJS | IN PROGRESS | Activate/approve/create-lot flows complete | Core done; lifecycle actions partial |
-| **Dispute** | Laravel (primary) | NestJS | IN PROGRESS | Evidence attachment tested end-to-end | Core done |
-| **Donation** | Laravel (primary) | NestJS | IN PROGRESS | Tax-receipt PDF generation; ZKPO compliance | Core CRUD done; tax-receipt is stub; no PDF |
-| **Donation Recipients** | Laravel (primary) | NestJS | IN PROGRESS | Admin create/update tested | Partial |
-| **Exhibition** | Laravel (primary) | NestJS | IN PROGRESS | SDG tagging tested | Partial |
-| **Gallery** | Laravel (primary) | NestJS | IN PROGRESS | Staff management tested | Partial |
-| **Governance (policies, consent, erasure)** | Laravel (primary) | NestJS | IN PROGRESS | GDPR erasure flow tested end-to-end | Partial; erasure stub |
-| **Impact Projects** | Laravel (primary) | NestJS | IN PROGRESS | Evidence attachment tested | Partial |
-| **Impact Events** | Laravel (primary) | NestJS | IN PROGRESS | Evidence attachment tested | Partial |
-| **SDG Claims** | Laravel (primary) | NestJS | IN PROGRESS | Review workflow tested | Partial |
-| **Institution** | Laravel (primary) | NestJS | IN PROGRESS | Artwork attachment tested | Partial |
-| **Library (catalogue, entitlements, purchase)** | Laravel (primary) | NestJS | IN PROGRESS | Book checkout-session (Stripe) + download-url (S3) | Core done; Stripe + S3 stubs |
-| **Book Files (upload, download)** | Laravel (primary) | NestJS | NOT STARTED | S3 presigned upload/download + entitlement gate | Stub — no real S3 |
-| **Book Categories** | Laravel (primary) | NestJS | IN PROGRESS | Admin write tested | Partial |
-| **Book Reviews** | Laravel (primary) | NestJS | IN PROGRESS | Moderation workflow tested | Partial |
-| **Ownership Transfer** | Laravel (primary) | NestJS | IN PROGRESS | Settlement engine dependency | Partial |
-| **Reserve (waive, counter-offer)** | Laravel (primary) | NestJS | IN PROGRESS | Auction state machine integration | Partial |
+| **Sell Now (offers, counter, accept, reject)** | Laravel (primary) | NestJS | IN PROGRESS | Stripe in test mode | Checkout included |
+| **Fulfillment (ship, confirm-delivery, close)** | Laravel (primary) | NestJS | IN PROGRESS | Decision L5: who may do it | Shipping, delivery and closing work. A page for winners exists |
+| **Settlement (calculate, disburse, statement)** | Laravel (primary) | NestJS | IN PROGRESS | Comparison with real past sales | The same amounts as Laravel in 1,200 cases. PDF statement included |
+| **Payout (artist, gallery)** | Laravel (primary) | NestJS | IN PROGRESS | Stripe in test mode | Complete |
+| **Ledger (admin view, refunds)** | Laravel (primary) | NestJS | IN PROGRESS | Admin panel decision | Routes work; there are no pages |
+| **Reconciliation (runs, mismatches)** | Laravel (primary) | NestJS | IN PROGRESS | 14 nights next to Laravel | Nightly job and routes work; there are no pages |
+| **Stripe Webhooks** | Laravel | NestJS | IN PROGRESS | 30 days in shadow mode with zero discrepancies | 12 event types; each event is handled once |
+| **Stripe Transfers** | Laravel | NestJS | IN PROGRESS | Stripe in test mode. Let the Laravel dispatcher finish its retries first | A transfer is looked up at Stripe before it is sent again |
+| **Stripe Refunds** | Laravel | NestJS | IN PROGRESS | Stripe in test mode | Partial and later refunds, reversals and their retry included |
+| **Collection** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Consignment** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Whole lifecycle |
+| **Dispute** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Escalation and evidence included |
+| **Donation** | Laravel (primary) | NestJS | IN PROGRESS | Decision about the receipt | The receipt is JSON, as in Laravel. No PDF exists in either application |
+| **Donation Recipients** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Exhibition** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Gallery** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Governance (policies, consent, erasure)** | Laravel (primary) | NestJS | IN PROGRESS | Legal review | Erasure included. A missing policy is an operational alert |
+| **Impact Projects** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Impact Events** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **SDG Claims** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Institution** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Library (catalogue, entitlements, purchase)** | Laravel (primary) | NestJS | IN PROGRESS | Decision L2 (paid books answer 503 until then) | Free books work |
+| **Book Files (upload, download)** | Laravel (primary) | NestJS | IN PROGRESS | Real bucket | Only for people who have the book |
+| **Book Categories** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Book Reviews** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Ownership Transfer** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Reserve (waive, counter-offer)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
 | **Search (artworks)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | `SearchService` reads the artworks through the full-text index of MariaDB, with the filters of Laravel |
-| **Venue** | Laravel (primary) | NestJS | IN PROGRESS | Map endpoint tested | Partial |
-| **Evidence (admin)** | Laravel (primary) | NestJS | IN PROGRESS | Verify flow tested | Partial |
-| **Artist Applications** | Laravel (primary) | NestJS | IN PROGRESS | Approve/reject workflow tested | Partial |
-| **Watchlist** | Laravel (primary) | NestJS | IN PROGRESS | Full CRUD parity | `GET watchlist` exists in `profile.controller.ts`; write routes unverified |
-| **ArtMetro (artifacts, routes, QR)** | Laravel (primary) | NestJS | NOT STARTED | ArtMetro product decisions | Stubs only |
-| **Admin Panel** | Laravel (Filament) | TBD | MISSING | Product decision: React admin, keep Filament, or new tool | 7 Filament resources; no replacement built |
-| **Queue Workers** | Laravel | NestJS | IN PROGRESS | Retry/dead-letter/monitoring design (DB outbox + cron vs BullMQ — needs ADR); no double-processing guard vs Laravel workers | No BullMQ. Outbox + `@nestjs/schedule` crons with lease claims cover transfers and domain events; derivatives and reversal jobs absent |
-| **Scheduled Tasks** | Laravel | NestJS | IN PROGRESS | 14-day parallel run | All scheduled commands ported 2026-12-30: lot closing, bid authorizations, domain events with e-mails, transfers and reversals, alerts, nightly reconciliation. Commands that a person runs are not |
+| **Venue** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Evidence (admin)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Artist Applications** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **Watchlist** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Complete |
+| **ArtMetro (artifacts, routes, QR)** | Laravel (primary) | NestJS | IN PROGRESS | Website release | Artifact page, scans, visits, routes |
+| **Admin Panel** | Laravel (Filament) | TBD | MISSING | Product decision: React admin, keep Filament, or new tool | 8 Filament resources; no replacement built |
+| **Queue Workers** | Laravel | NestJS | IN PROGRESS | 14-day parallel run. Only one application may do this work: `SCHEDULER_ENABLED` | No BullMQ: rows in the database with a lease |
+| **Scheduled Tasks** | Laravel | NestJS | IN PROGRESS | 14-day parallel run | All scheduled commands ported: lot closing, bid authorizations, domain events with e-mails, transfers and reversals, alerts, nightly reconciliation |
 | **File Storage (S3)** | Laravel | NestJS | IN PROGRESS | Run against a real bucket | Signed uploads and downloads for images and book files |
 | **Image Processing** | Laravel | NestJS | IN PROGRESS | Run against a real bucket | `sharp`: checks the file, makes the three WebP copies |
-| **Realtime / WebSocket** | Laravel (Reverb) | NestJS | IN PROGRESS | Reconnect + API reconciliation (INVARIANT 14); frontend protocol compatibility with Reverb | Socket.io `BidGateway` exists |
-| **Email / Notifications** | Laravel (Postmark/Resend) | NestJS | IN PROGRESS | Trigger wiring (outbid, payment) + deliverability | `EmailService` (nodemailer) with 5 templates |
-| **PDF Generation** | Laravel (DomPDF) | NestJS | IN PROGRESS | Settlement statements | `settlement-statement.ts` (PDFKit). Laravel makes no other PDF |
+| **Realtime / WebSocket** | Laravel (Reverb) | NestJS | IN PROGRESS | Website release | Socket.io `BidGateway`. The live website of Laravel speaks to Reverb and cannot use it |
+| **Email / Notifications** | Laravel (Postmark/Resend) | NestJS | IN PROGRESS | Real mail server | The same e-mails as Laravel; an event sends at most one |
+| **PDF Generation** | Laravel (DomPDF) | NestJS | IN PROGRESS | None in code | `settlement-statement.ts` (PDFKit). Laravel makes no other PDF |
 | **Activity Log** | Laravel (Spatie) | NestJS | IN PROGRESS | None in code | `common/activity-log.ts` writes the same table in the same format |
-| **Domain Events (outbox)** | Laravel | NestJS | NOT STARTED | DispatchDomainEventsCommand ported; outbox table | Stub |
-| **Operations Console** | Laravel | NestJS | NOT STARTED | ZKPO report, fiscal year summaries, consumer lag | All stub |
-| **Partner Onboarding / API Clients** | Laravel | NestJS | NOT STARTED | API key management | Stub |
-| **GDPR Data Portability** | Laravel | NestJS | NOT STARTED | Export format specification | Stub |
-| **Bid Re-authorization** | Laravel | NestJS | NOT STARTED | Stripe auth refresh flow | Stub |
+| **Domain Events (outbox)** | Laravel | NestJS | IN PROGRESS | 14-day parallel run. Only one application may do this work | `DomainEventsService` |
+| **Operations Console** | Laravel | NestJS | IN PROGRESS | Admin panel decision | Reports and retries work; there are no pages |
+| **Partner Onboarding / API Clients** | Laravel | NestJS | IN PROGRESS | Admin panel decision | Routes work; there are no pages |
+| **GDPR Data Portability** | Laravel | NestJS | IN PROGRESS | Legal review | Export under `/me` |
+| **Bid Re-authorization** | Laravel | NestJS | IN PROGRESS | Stripe in test mode | With a page for winners |
 
 ---
 
@@ -86,16 +86,16 @@ Recommended order (safest first, highest financial risk last):
 
 1. Health check (already equivalent)
 2. Public read-only routes: exhibitions, venues, impact projects, institutions, galleries, book catalogue
-3. Authentication (NestJS auth complete — needs prod bcrypt fix first)
+3. Authentication
 4. Profile / me
-5. Artwork (read + create/update — after S3 presign works)
+5. Artwork (after the real bucket was tried)
 6. Artist applications, artist profiles
 7. Collections, watchlist
 8. Consignments, galleries, exhibitions, evidence
 9. Dispute, ownership transfer, reserve
 10. Donation, donation recipients, impact events/projects
-11. Library (after Stripe checkout + S3 download work)
-12. ArtLot, sell-now (after Stripe checkout works)
+11. Library (after decision L2)
+12. ArtLot, sell-now (after Stripe in test mode)
 13. Auction (read, then bidding — after load test passes)
 14. Queue workers, scheduled tasks (parallel run, then cutover)
 15. Search

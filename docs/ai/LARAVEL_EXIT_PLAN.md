@@ -1,43 +1,40 @@
 # Laravel Exit Plan — ARTeuCtion
 
-_Generated: 2026-11-03. Planning document only. No code changes, no production modifications._
-
-> **Rebase note (2026-11-11):** The infrastructure table below was corrected against `apps/api/src`. The route/controller table and the "NestJS Completion Gaps" list still describe the 2026-11-03 picture; for current per-item status and the revised estimate (≈196–317 SP; calendar floor ≈3 months after Stage 2) use `REMAINING_LARAVEL_DEPENDENCIES.md` and `DOMAIN_OWNERSHIP_MATRIX.md`.
-> The staging-evidence gates (SG1–SG4) at the end of this file replace the standalone `LARAVEL-RETIREMENT-CRITERIA.md`, which has been removed.
+_Written 2026-11-03, brought up to date 2026-12-30._ What NestJS can do today: `CURRENT_STATE.md`. What is left, with an estimate: `REMAINING_LARAVEL_DEPENDENCIES.md`.
 
 ---
 
 ## Executive Summary
 
-ARTeuCtion currently runs on a Laravel 13 monolith that owns all production responsibilities: API, authentication, Stripe webhooks, Reverb WebSocket, Meilisearch, S3 file storage, Filament admin, queue workers, and 15 CLI commands. A NestJS 12 PoC has reached 258/258 API route parity and 554 passing tests, but the majority of those routes are backed by Prisma CRUD stubs — not complete business implementations. The path to Laravel retirement is domain-by-domain, not a big-bang cutover. Laravel remains the authoritative production writer until each domain's NestJS implementation satisfies measurable acceptance criteria and has survived a staging stabilisation period.
+ARTeuCtion runs on a Laravel 13 monolith that owns all production work. NestJS now has every route, job and e-mail of Laravel, but it has never served a visitor or talked to the real Stripe. What stands between the two is mostly not code: merging, a staging server, a rehearsal with Stripe in test mode, a decision about the admin panel, and the waiting periods below. The move goes domain by domain. Laravel stays the only writer of a domain until NestJS has met its criteria on staging.
 
 ---
 
 ## Four Migration Stages
 
-### Stage 1 — Foundation Complete ✅ (Current)
+### Stage 1 — Foundation
 **Entry criteria:** NestJS skeleton exists, auth is implemented, route parity is demonstrated.  
 **Exit criteria:**
 - [x] 258/258 route parity
 - [x] JWT auth + 12 Laravel policies reproduced
 - [x] 554 tests passing (exit 0)
-- [ ] Prisma migration baseline (`prisma migrate diff` against production schema) — **outstanding**
-- [ ] 50-concurrent-bid load test (P95 < 200ms, P99 < 500ms) — **outstanding**
+- [x] Prisma migration baseline on a test database; against the production schema **outstanding**
+- [ ] 50-concurrent-bid load test (P95 < 200ms, P99 < 500ms). Exactly one bid wins; P95 was about 1.2 s on a Windows computer. **Not measured on a server**
 - [ ] Admin panel decision documented (Filament replacement or keep Laravel for admin)
 
 ### Stage 2 — Functional Migration
 **Entry criteria:** Stage 1 exit criteria all green.  
 **Exit criteria:**
-- [ ] All STUB handlers replaced with real Prisma + business logic implementations
-- [ ] Stripe webhook handler implemented in NestJS (shadow mode, comparison parity)
-- [ ] S3 presigned-URL flows implemented (artwork images, book files)
+- [x] All STUB handlers replaced. Two routes answer 501 on purpose
+- [ ] Stripe webhook handler: implemented; the shadow comparison has not started
+- [x] S3 presigned-URL flows implemented (artwork images, book files); not tried with a real bucket
 - [x] Full-text search in NestJS (index of MariaDB); SQL LIKE search replaced
-- [ ] Reverb/WebSocket equivalent implemented (NestJS Gateway or external service)
-- [ ] Queue worker equivalent implemented (BullMQ or similar)
-- [ ] All 15 Laravel CLI commands have NestJS equivalents or are documented as ops-only tools that stay in Laravel temporarily
-- [ ] Settlement calculator and split-profile rules engine ported (financial-integrity spec passes against NestJS implementation)
-- [ ] Reconciliation, ledger, and payout views implemented
-- [ ] GDPR data-portability and erasure endpoints implemented
+- [x] Reverb/WebSocket equivalent implemented (`BidGateway`)
+- [x] Queue worker equivalent implemented (rows in the database with a lease, no BullMQ)
+- [x] All 15 Laravel CLI commands have NestJS equivalents or are not needed without Laravel (see below)
+- [x] Settlement calculator and split-profile rules engine ported; the same amounts as Laravel in 1,200 cases
+- [x] Reconciliation, ledger, and payout routes implemented (no pages for them)
+- [x] GDPR data-portability and erasure endpoints implemented
 - [ ] Frontend integration tests pass against NestJS staging
 
 ### Stage 3 — Production Cutover (Domain-by-Domain)
@@ -65,42 +62,13 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 
 ### API Routes
 
-| Category | Controller(s) | Route Count (approx) | NestJS Status |
-|----------|--------------|---------------------|---------------|
-| Auth | AuthController | 4 | COMPLETE |
-| Artwork | ArtworkController, PublicArtworkController, ArtistPortfolioController, RightsController | 18 | PARTIAL (missing presign/confirm/derivatives S3) |
-| ArtLot | ArtLotController | 7 | PARTIAL |
-| Auction | V1AuctionController, BidController, BidReAuthorizationController | 8 | Implemented; not tried with real Stripe |
-| Sell Now | SellNowOfferController, SellNowCheckoutController | 8 | PARTIAL (checkout-session = Stripe, stub) |
-| Library | LibraryController, BookAuthorController, BookFileController, BookFileUploadController, BookCategoryController, BookReviewController | 22 | PARTIAL (download-url = S3 stub; checkout-session = Stripe stub) |
-| Galleries | GalleryController, GalleryStaffController | 8 | PARTIAL |
-| Consignments | ConsignmentController | 7 | PARTIAL |
-| Collections | CollectionController | 6 | PARTIAL |
-| Donations | DonationController, DonationRecipientController | 8 | PARTIAL (tax-receipt = stub) |
-| Dispute | DisputeController | 6 | PARTIAL |
-| Impact | ImpactProjectController, ImpactEventController, ImpactRecordController, ImpactEvidenceController | 12 | PARTIAL |
-| SDG | SdgClaimController | 4 | PARTIAL |
-| Governance | GovernanceController | 5 | PARTIAL |
-| Payout | PayoutController | 3 | **STUB** (empty paged response) |
-| Settlement | SettlementController | 3 | **STUB** |
-| Reconciliation | ReconciliationController, ReconciliationMismatchController | 6 | **STUB** |
-| Admin | AdminAuditLogController, LedgerController, SplitProfileController, AdminPayoutController, AdminConnectedPayoutController, AdminRulesetController, AdminTransferOutboxController, AdminAuctionController, AdminBookController, UserAdminController, ArtmetroAdminController | 35 | **STUB** |
-| Fulfillment | FulfillmentController | 5 | **STUB** |
-| Ownership Transfer | OwnershipTransferController | 2 | PARTIAL |
-| Reserve | ReserveController | 3 | PARTIAL |
-| Search | PublicArtworkController | 2 | IMPLEMENTED (full-text index of MariaDB) |
-| Exhibition | ExhibitionController | 5 | PARTIAL |
-| Venue | VenueController | 4 | PARTIAL |
-| Evidence | EvidenceController | 3 | PARTIAL |
-| Profile | ProfileController, BuyerDashboardController, WatchlistController | 8 | PARTIAL |
-| Domain Events | DomainEventController | 1 | STUB |
-| Operations | OperationsController | 9 | STUB |
-| ArtMetro | ArtifactController, ArtmetroRouteController | 6 | STUB |
-| IIIF/Linked Art/EDM | IiifController, LinkedArtController, EuropeanaEdmController, IiifManifestController | 5 | PARTIAL (skeleton responses only) |
-| Partner / API Clients | PartnerOnboardingController, ApiClientController | 3 | STUB |
-| QR Codes | QrCodeController | 2 | PARTIAL |
-| Institutions | InstitutionController | 4 | PARTIAL |
-| GDPR | DataPortabilityController | 1 | STUB |
+NestJS has all of them (`route-inventory.spec.ts`), and they do real work (Section K of `REMAINING_LARAVEL_DEPENDENCIES.md`). `npm run smoke` starts the built server in CI and calls every GET route. Exceptions:
+
+| Route | State |
+|---|---|
+| `GET /artworks/{artwork}/iiif/info.json` | 501. It describes an image server, which neither application has |
+| Confirming a sell-now payment by hand | 501. Only Stripe confirms payments |
+| Paid books | 503 until decision L2 (how the price is divided) |
 
 ### Infrastructure
 
@@ -109,23 +77,23 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 | Authentication | Sanctum + custom token rotation | Passport JWT + opaque refresh | COMPLETE |
 | Authorization | 12 Policies | AuthorizationService (12 methods) | COMPLETE |
 | Stripe Payments / transfers | stripe/stripe-php, DispatchStripeTransfer | `StripeService.createTransfer` + transfer-outbox cron | IMPLEMENTED, unverified |
-| Stripe Webhooks | HandleStripeWebhook job | `WebhookHandlerService` (5 event types, dedup) | IMPLEMENTED, shadow comparison not started |
-| Stripe Refunds | ProcessRefund + DispatchStripeReversal | `RefundService` + `dispatch-transfer-reversals` cron (2026-11-11) | IMPLEMENTED, unit-tested only |
+| Stripe Webhooks | HandleStripeWebhook job | `WebhookHandlerService` (12 event types, dedup) | IMPLEMENTED, shadow comparison not started |
+| Stripe Refunds | ProcessRefund + DispatchStripeReversal | `RefundService` + `dispatch-transfer-reversals` cron (2026-11-11) | IMPLEMENTED, tested on MariaDB, Stripe faked |
 | Stripe Checkout Sessions | SellNowCheckoutController, LibraryController | `createCheckoutSession` | IMPLEMENTED, E2E not run |
-| WebSocket/Realtime | laravel/reverb | Socket.io `BidGateway` | IMPLEMENTED, frontend parity unverified |
+| WebSocket/Realtime | laravel/reverb | Socket.io `BidGateway` | IMPLEMENTED, used by `resources/frontend` |
 | File Storage (S3) | AWS SDK via Laravel Storage | Signed uploads and downloads for images and book files | IMPLEMENTED, real-bucket run pending |
 | Image Processing | intervention/image + GenerateArtworkDerivativesJob | `sharp`, in the request that confirms an upload | IMPLEMENTED, real-bucket run pending |
 | Full-text Search | Full-text index of MariaDB (`laravel/scout` keeps an index that no page reads) | `SearchService` | IMPLEMENTED |
-| Queue Workers | Laravel Horizon / artisan queue:listen | DB outbox + lease claims + cron (no BullMQ) | PARTIAL — design decision pending |
+| Queue Workers | Laravel Horizon / artisan queue:listen | DB outbox + lease claims + cron (no BullMQ) | IMPLEMENTED |
 | Scheduled Tasks | routes/console.php | `@nestjs/schedule` crons in `apps/api/src/scheduler` | IMPLEMENTED, parallel run pending |
 | Email/Notifications | Postmark/Resend via Laravel Mail | `EmailService` and `EventMailsService` (nodemailer) | IMPLEMENTED, real mail provider not tried |
-| Admin Panel | Filament 4.0 (5 resources) | Not implemented | MISSING |
+| Admin Panel | Filament 4.0 (8 resources) | Routes only, no pages | MISSING |
 | Activity Log | spatie/laravel-activitylog | `common/activity-log.ts`, same table and format | IMPLEMENTED |
 | PDF Generation | barryvdh/laravel-dompdf | `settlement-statement.ts` (PDFKit) | IMPLEMENTED |
-| Health Monitoring | spatie/laravel-health + laravel/pulse | Health endpoint only | PARTIAL |
+| Health Monitoring | spatie/laravel-health + laravel/pulse | Health endpoint and operational alerts | PARTIAL |
 | OpenAPI Docs | dedoc/scramble | @nestjs/swagger (wired) | PARTIAL |
-| Rate Limiting | ThrottlerModule (routes) | ThrottlerModule (auth only) | PARTIAL |
-| GDPR Erasure | GovernanceController + DataPortabilityController | STUB | STUB |
+| Rate Limiting | `throttle` middleware | `ThrottlerModule` for every route, stricter for sign-in and bids | IMPLEMENTED; set `TRUST_PROXY` |
+| GDPR Erasure | GovernanceController + DataPortabilityController | `GovernanceService` | IMPLEMENTED, no legal review |
 
 ### Queue Jobs
 
@@ -139,54 +107,38 @@ ARTeuCtion currently runs on a Laravel 13 monolith that owns all production resp
 
 ### CLI Commands
 
-| Command | Purpose | NestJS Equivalent |
-|---------|---------|-------------------|
-| SettlementCreateCommand | Manual settlement trigger | MISSING |
-| RunNightlyReconciliationCommand | Nightly financial reconciliation | MISSING |
-| DispatchDomainEventsCommand | Processes outbox events | MISSING |
-| RefundCreateTestCommand | Dev/test refund rehearsal | Low priority |
-| ImportArtworkCsvCommand | Bulk artwork import | Low priority |
-| PilotReadinessCommand | Pre-launch gate check | Low priority |
-| SecurityAuditCommand | Security posture scan | Low priority |
-| GovernanceHealthCommand | GDPR consent health check | MISSING |
-| SupplyChainAuditCommand | Provenance/evidence audit | Low priority |
-| ReleaseGateCommand | CI/CD release gate check | Low priority |
-| CloseExpiredLotsCommand | Closes expired art lots | MISSING |
-| ExpireBidAuthorizations | Marks expired Stripe auths | MISSING |
-| PaymentRehearsalCommand | Payment flow smoke test | Low priority |
-| CheckOperationalAlerts | Ops monitoring alerts | MISSING |
-| CulturalDataConformanceCommand | IIIF/EDM conformance check | Low priority |
+| Commands | In NestJS |
+|---|---|
+| `outbox:dispatch`, `reconciliation:nightly`, `CloseExpiredLots`, `ExpireBidAuthorizations`, `CheckOperationalAlerts` | Scheduled jobs in `apps/api/src/scheduler` |
+| `catalogue:import-csv` | `node dist/commands/import-artworks.js <file.csv> [--dry-run]` |
+| `governance:health` | Two operational alerts: `policy_missing` and `escalation_waiting` |
+| `settlement:create-test`, `refund:create-test` | Not needed: they only serve the tests of Laravel |
+| `cultural:conformance`, `pilot:payment-rehearsal`, `pilot:readiness`, `release:gate`, `security:audit`, `supply-chain:audit` | Not needed: they check the Laravel application |
 
 ### Admin Panel (Filament 4.0)
 
 | Resource | Purpose | NestJS/Replacement |
 |----------|---------|-------------------|
-| ArtworkResource | View/manage artworks + evidence | Admin API routes (stub) |
-| UserResource | View/manage users + roles | Admin API routes (stub) |
-| ConsignmentResource | View/manage consignments | Admin API routes (stub) |
-| AuctionResource | View/manage auctions | Admin API routes (stub) |
-| DisputeResource | View/manage disputes | Admin API routes (stub) |
-| ReconciliationMismatchResource | View/resolve mismatches | Admin API routes (stub) |
-| TransferOutboxResource | View transfer outbox | Admin API routes (stub) |
+| ArtworkResource | View/manage artworks + evidence | Routes only |
+| UserResource | View/manage users + roles | Routes only |
+| ConsignmentResource | View/manage consignments | Routes only |
+| AuctionResource | View/manage auctions | Routes only |
+| DisputeResource | View/manage disputes | Routes only |
+| ReconciliationMismatchResource | View/resolve mismatches | Routes only |
+| TransferOutboxResource | View transfer outbox | Routes only |
+| ArtworkEvidenceResource | Review evidence of artworks | Routes only |
 
 No Filament replacement has been built or decided. This is a blocking dependency for retirement.
 
 ---
 
-## NestJS Completion Gaps (Stage 2 Blockers)
+## What is still missing (2026-12-30)
 
-In priority order:
-
-1. **Settlement engine** — `PayoutService` is an empty stub. The Laravel settlement calculator (SettlementCalculator + CoAuthorSplit + FundSplit) must be fully ported with parity tests. This is a financial invariant: three-ledger separation must be preserved.
-2. **Stripe integration** — Checkout sessions, webhook handling, transfer dispatch, refund/reversal. Zero NestJS implementation exists. Entire payment flow depends on this.
-3. **S3 file operations** — Presigned upload/download for artwork images and book files. Both `presignImage` and `bookDownloadUrl` return hardcoded placeholder strings.
-4. **Queue workers** — Five jobs have no NestJS equivalent. `CloseAuctionItemJob` and `ExpireBidAuthorizations` are time-critical for auction integrity.
-5. **Search** — Closed. Both applications use the full-text index of MariaDB and return the newest works first. A search server can be added later, when the catalogue needs one.
-6. **WebSocket/Realtime** — No Reverb equivalent. Live bidding UI depends on realtime events.
-7. **Admin panel** — Seven Filament resources have no replacement. Operations cannot manage the platform without this.
-8. **Scheduled tasks** — ported, but the 14-day parallel run has not started.
-9. **Email/notifications** — Zero implementation. Registration confirmation, bid outbid notifications, payment receipts are all absent.
-10. **Reconciliation and ledger views** — Admin financial oversight routes are all stubs.
+1. **Admin panel.** Eight Filament resources have no replacement, and nobody has decided what replaces them. The routes exist.
+2. **Staging server.** Every step of Stage 3 needs it.
+3. **Stripe in test mode**, a real bucket and a real mail server. All three are faked in the tests.
+4. **When the money of a winning bid is taken** (decision L4): automatically at the close, or by an admin.
+5. **The waiting periods:** 14 days of parallel jobs, 30 days of Stripe events in shadow mode, 30 days of stable production.
 
 ---
 
@@ -211,10 +163,10 @@ Laravel may be retired only when ALL of the following are true:
 3. Stripe webhook delivery has been running through NestJS for ≥30 days with zero discrepancies logged.
 4. All five queue jobs are running in NestJS with no failed jobs for ≥7 days.
 5. All scheduled commands have NestJS equivalents and have run successfully for ≥14 days.
-6. Admin panel fully operational (all seven Filament resources replaced).
+6. Admin panel fully operational (all eight Filament resources replaced).
 7. S3 presigned URLs work end-to-end for both artwork images and book file downloads.
 8. Search gives the same works as Laravel (tested with the same filters; not compared on real data).
-9. Email notifications working for: registration, bid outbid, payment receipt, book purchase.
+9. E-mails arrive for everything that Laravel writes about.
 10. Data reconciliation report signed off by finance: zero unresolved mismatches.
 11. Rollback procedure tested: switching traffic back to Laravel takes < 5 minutes.
 12. Load test: 50 concurrent bids, P95 < 200ms, P99 < 500ms, zero lost bids.
@@ -229,24 +181,24 @@ These are the concrete, runnable proofs behind Stage 1/2 exit criteria. None can
 
 **SG1 — Schema and migration parity (P0.1)**
 - [ ] Laravel migrations applied to the target DB **first** (Laravel owns the 116-migration schema).
-- [ ] `prisma migrate deploy` exits 0 (applies `add_outbox_lease_columns`, which needs the Laravel `domain_events` table).
+- [ ] `prisma migrate resolve --applied 0_laravel_baseline` once, then `prisma migrate deploy` exits 0. CI does this on every change.
 - [ ] `prisma migrate diff --from-config-datasource --to-schema=prisma/schema.prisma --exit-code` exits 0.
 - [ ] Non-Prisma features checked by hand: FULLTEXT index on `artworks`, MariaDB ENUMs, triggers/views (none expected).
 - [ ] Post-cutover migration authority decided and recorded (Prisma Migrate vs Laravel).
 
 **SG2 — Real-database integration (P0.2)**
-- [ ] All 83 `HAS_DB` tests green on a DB named exactly `arteuction_test` (never SQLite, never another name).
-- [ ] `financial-integrity` (I1–I10), `auth` (A1–A14, P1–P12 incl. `$2y$` hash A10), `schema-baseline`, `bid-load` (50 concurrent, `SELECT … FOR UPDATE NOWAIT`), `timezone-roundtrip` green.
+- [x] All database tests green in CI, on a DB named exactly `arteuction_test` (never SQLite, never another name).
+- [x] In CI: `financial-integrity` (I1–I10), `auth` (A1–A14, P1–P12 incl. `$2y$` hash A10), `schema-baseline`, `bid-load` (50 concurrent, `SELECT … FOR UPDATE NOWAIT`), `timezone-roundtrip`. On a staging server: open.
 
 **SG3 — Auth parity (must precede any traffic switch)**
 - [ ] Laravel-created user with `$2y$` hash logs in via NestJS; wrong password → 401 with no account-existence leak.
 - [ ] Refresh rotation and reuse detection work; logout invalidates refresh token.
-- [ ] Password reset and email verification work end-to-end.
+- [ ] Password reset and email verification work end-to-end. **Neither application has them.**
 - Laravel authentication code is retained until SG3 has run in production traffic for at least two weeks.
 
 **SG4 — Stripe rehearsal (P0.4, test mode only)**
 - [ ] Checkout session → `checkout.session.completed` → signature verified → deduped by `stripe_event_id` → settlement + `ledger_entries` written (never `donations`/`impact_events`).
 - [ ] Duplicate event rejected by the UNIQUE constraint; out-of-order delivery tolerated.
-- [ ] Transfer outbox → `createTransfer` with idempotency key; refund/reversal path (requires the missing refund-dispatch work).
+- [ ] Transfer outbox → `createTransfer` with idempotency key; refund and reversal.
 
 **Retirement mechanics (Stage 4):** tag `v1-final`; move Laravel to `legacy/laravel/` with a plain `git mv` commit (no history rewrite, per `GITHUB_REPOSITORY_CONSOLIDATION.md`); archive, never delete; record in `REPOSITORY_ARCHIVE_LOG.md`.
