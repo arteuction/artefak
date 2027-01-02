@@ -89,6 +89,7 @@ export class LibraryService {
     const book = await findBook(this.prisma, key);
     if (book.status === status) return { id: book.id, slug: book.slug, status };
     if (status === 'draft' && book.status !== 'published') throw new UnprocessableEntityException('Only published books can be unpublished.');
+    if (status === 'published' && !book.is_free && !book.price_cents) throw new UnprocessableEntityException('Set a price, or mark the book as free.');
     const now = new Date();
     return this.prisma.book.update({
       where: { id: book.id },
@@ -161,6 +162,8 @@ export class LibraryService {
   async purchaseBook(key: string, userId: number) {
     const book = await findBook(this.prisma, key, true);
     if (book.is_free) {
+      const active = await this.activeEntitlement(book.id, userId); // staff may have given it back after revoking it
+      if (active) return { entitlement: active };
       const id = { user_id: BigInt(userId), book_id: book.id, source: 'free' as const };
       const entitlement = await this.prisma.book_entitlements.upsert({
         where: { user_id_book_id_source: id }, create: { ...id, granted_at: new Date() }, update: {},

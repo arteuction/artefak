@@ -1,12 +1,18 @@
 import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
+import { imageCopies } from '../artwork/artwork-view';
+import { oneOf } from '../common/input';
 import { StripeService } from '../stripe/stripe.service';
+import { nextBidCents } from './next-bid';
 
 export interface AuctionsQuery {
   status?: string;
   page?: number;
   perPage?: number;
 }
+
+const PUBLIC_STATUSES = ['published', 'live', 'closed', 'canceled'] as const;
 
 @Injectable()
 export class AuctionService {
@@ -19,13 +25,13 @@ export class AuctionService {
     const { status, page = 1, perPage = 20 } = query;
     const skip = (page - 1) * perPage;
 
-    const where: Record<string, unknown> = {};
-    if (status) where['status'] = status;
+    // As in Laravel: the auctions that are announced or running, the next one first. Drafts are never listed.
+    const where = { status: status ? oneOf(status, 'status', PUBLIC_STATUSES) : { in: ['published' as const, 'live' as const] } };
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.auction.findMany({
         where,
-        orderBy: [{ starts_at: 'desc' }],
+        orderBy: [{ starts_at: status === 'closed' || status === 'canceled' ? 'desc' : 'asc' }, { id: 'asc' }],
         skip,
         take: perPage,
       }),
@@ -51,24 +57,53 @@ export class AuctionService {
 
     const auction = byId ?? await this.prisma.auction.findFirst({ where: { slug: idOrSlug } });
 
-    if (!auction) throw new NotFoundException(`Auction "${idOrSlug}" not found`);
+    if (!auction || auction.status === 'draft') throw new NotFoundException(`Auction "${idOrSlug}" not found`);
     return auction;
+  }
+
+  /** The auction room: the auction with its lots and their bids. */
+  async showAuction(idOrSlug: string) {
+    const auction = await this.getAuction(idOrSlug);
+    return { ...auction, items: await this.publicItems({ auction_id: auction.id }, auction.currency) };
+  }
+
+  /** What everybody may see of a lot in an auction. The reserve price and the bidders stay secret. */
+  private async publicItems(where: Prisma.AuctionItemWhereInput, currency: string) {
+    const items = await this.prisma.auctionItem.findMany({
+      where, orderBy: [{ lot_number: 'asc' }],
+      select: {
+        id: true, auction_id: true, lot_number: true, status: true, bid_increment_cents: true,
+        auction: { select: { auction_rulesets: { select: { default_bid_increment_cents: true } } } },
+        art_lots: { select: {
+          id: true, artwork_id: true, starting_bid_cents: true, estimate_low_cents: true, estimate_high_cents: true,
+          artworks: { select: { id: true, title: true, slug: true, medium: true, image_derivatives: true } },
+        } },
+      },
+    });
+    const bids = await this.prisma.bid.groupBy({
+      by: ['auction_item_id', 'status'], where: { auction_item_id: { in: items.map((item) => item.id) }, status: { in: ['accepted', 'outbid', 'won'] } },
+      _max: { amount_cents: true }, _count: true,
+    });
+    return items.map(({ art_lots: lot, auction, bid_increment_cents, ...item }) => {
+      const own = bids.filter((bid) => bid.auction_item_id === item.id);
+      const best = own.find((bid) => bid.status !== 'outbid')?._max.amount_cents ?? null;
+      return {
+        ...item, art_lot_id: lot.id, artwork_id: lot.artwork_id, currency,
+        artwork: { ...lot.artworks, image_derivatives: imageCopies(lot.artworks.image_derivatives) },
+        estimate_low_cents: lot.estimate_low_cents, estimate_high_cents: lot.estimate_high_cents,
+        starting_bid_cents: lot.starting_bid_cents, current_bid_cents: best, bid_count: own.reduce((sum, bid) => sum + bid._count, 0),
+        next_bid_cents: nextBidCents(best, {
+          startingBidCents: lot.starting_bid_cents, itemIncrementCents: bid_increment_cents,
+          rulesetIncrementCents: auction.auction_rulesets?.default_bid_increment_cents ?? null,
+        }),
+      };
+    });
   }
 
   async getAuctionItem(auctionIdOrSlug: string, itemId: number) {
     const auction = await this.getAuction(auctionIdOrSlug);
 
-    const item = await this.prisma.auctionItem.findFirst({
-      where: { id: itemId, auction_id: Number(auction.id) },
-      include: {
-        art_lots: {
-          include: {
-            artworks: { select: { id: true, title: true, slug: true, medium: true, status: true } },
-          },
-        },
-      },
-    });
-
+    const [item] = await this.publicItems({ id: BigInt(itemId), auction_id: auction.id }, auction.currency);
     if (!item) throw new NotFoundException(`Auction item ${itemId} not found`);
     return item;
   }

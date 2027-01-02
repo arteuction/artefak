@@ -6,7 +6,7 @@
  * SN6  counterOffer — not found: throws NotFoundException
  * SN9  getOffer — found: returns offer
  * SN10 getOffer — not found: throws NotFoundException
- * SN11 checkoutSession — accepted offer: returns checkout_url
+ * SN11 checkoutSession — accepted offer: returns the url of the payment page
  * SN12 checkoutSession — offer not found: throws NotFoundException
  * SN13 counterOffer — zero counter price: throws BadRequestException
  * SN14 acceptOffer — not found: throws NotFoundException
@@ -83,7 +83,7 @@ describe('Phase 0.3V — SellNowService', () => {
     await expect(svc.getOffer(999, 10)).rejects.toThrow(NotFoundException);
   });
 
-  it('SN11: checkoutSession — accepted offer: returns checkout_url', async () => {
+  it('SN11: checkoutSession — accepted offer: returns the url of the payment page', async () => {
     const acceptedOffer = {
       ...STUB_OFFER, status: 'accepted', agreed_price_cents: BigInt(5000),
       art_lots: { artworks: { title: 'Test Artwork' }, currency: 'BGN' },
@@ -94,9 +94,12 @@ describe('Phase 0.3V — SellNowService', () => {
       session_id: 'cs_test123',
     });
     const result = await svc.checkoutSession(1, 10);
-    expect(result.checkout_url).toMatch(/stripe/);
+    expect(result).toEqual({ url: 'https://stripe.com/checkout/test123' });
     expect(mockStripe.createCheckoutSession).toHaveBeenCalledWith(
-      expect.objectContaining({ clientReferenceId: 'sell_now_offer_1', metadata: { sell_now_offer_id: '1' } })
+      expect.objectContaining({
+        clientReferenceId: 'sell_now_offer_1', metadata: { sell_now_offer_id: '1' },
+        successUrl: expect.stringMatching(/\/offers\?payment=success$/), cancelUrl: expect.stringMatching(/\/offers\?payment=cancelled$/),
+      })
     );
     // Without the stored session id the webhook cannot find the offer.
     expect(mockPrisma.sell_now_offers.update).toHaveBeenCalledWith(
@@ -110,8 +113,14 @@ describe('Phase 0.3V — SellNowService', () => {
     });
     mockStripe.retrieveSession.mockResolvedValueOnce({ id: 'cs_open', status: 'open', url: 'https://stripe.com/open' });
 
-    expect(await svc.checkoutSession(1, 10)).toEqual({ checkout_url: 'https://stripe.com/open', session_id: 'cs_open' });
+    expect(await svc.checkoutSession(1, 10)).toEqual({ url: 'https://stripe.com/open' });
     expect(mockStripe.createCheckoutSession).not.toHaveBeenCalled();
+  });
+
+  it('SN17: checkoutSession — without Stripe the answer is 503, not an empty address', async () => {
+    mockPrisma.sell_now_offers.findFirst.mockResolvedValueOnce({ ...STUB_OFFER, status: 'accepted', art_lots: { artworks: null } });
+    mockStripe.createCheckoutSession.mockResolvedValueOnce({ checkout_url: null, session_id: null });
+    await expect(svc.checkoutSession(1, 10)).rejects.toMatchObject({ status: 503 });
   });
 
   it('SN12: checkoutSession — offer not found: throws NotFoundException', async () => {

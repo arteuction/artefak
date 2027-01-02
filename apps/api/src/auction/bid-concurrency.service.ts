@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma.service';
 import type { Prisma } from '@prisma/client';
 import { appendDomainEvent } from '../settlement/append-domain-event';
 import { BidGateway } from '../realtime/bid.gateway';
+import { nextBidCents } from './next-bid';
 
 export class BidRejected extends Error {
   constructor(message: string) {
@@ -171,8 +172,9 @@ export class BidConcurrencyService {
 
     const [{ max_amount: currentBest }] = await db.$queryRaw<[{ max_amount: bigint | null }]>`
       SELECT MAX(amount_cents) AS max_amount FROM bids WHERE auction_item_id = ${auctionItemId} AND status = 'accepted'`;
-    const increment = item.bid_increment_cents ?? item.ruleset_increment ?? 1000n;
-    const minimum   = currentBest !== null ? currentBest + increment : (item.starting_bid_cents ?? 0n);
+    const minimum = nextBidCents(currentBest, {
+      startingBidCents: item.starting_bid_cents, itemIncrementCents: item.bid_increment_cents, rulesetIncrementCents: item.ruleset_increment,
+    });
     if (amountCents < minimum) throw new BidRejected(`Bid of ${amountCents} cents is below the minimum of ${minimum} cents`);
 
     return { item, currentBest };

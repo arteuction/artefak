@@ -85,6 +85,8 @@ describeWithDb('Library on MariaDB', () => {
     expect(await db.book.findUniqueOrThrow({ where: { id: book.id } })).toMatchObject({ status: 'published', reviewed_by: BigInt(user.admin.id), review_note: 'fine' });
     expect((await library.unpublishBook(book.slug, user.admin.id)).status).toBe('draft');
     await expect(library.publishBook(`${P}-missing`, user.admin.id)).rejects.toThrow(NotFoundException);
+    const forgotten = await newBook({ status: 'draft', price_cents: 0, is_free: false });
+    await expect(library.publishBook(forgotten.slug, user.admin.id)).rejects.toThrow('Set a price');
   });
 
   it('a free book is given once, and not again after it was revoked', async () => {

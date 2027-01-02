@@ -104,6 +104,7 @@ describe('Phase 0.3B — Controller guards', () => {
         {
           provide: ProfileService,
           useValue: {
+            getUser: async (id: number) => ({ id, name: 'Me', email: 'buyer@test.local', role: 'buyer' }),
             getUserBids: async () => ({ data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } }),
           },
         },

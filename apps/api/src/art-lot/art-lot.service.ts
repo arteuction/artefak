@@ -179,10 +179,11 @@ export class ArtLotService {
     const lot = await this.getArtLot(idOrSlug);
     const where: Record<string, unknown> = { art_lot_id: lot.id };
     if (!isStaffRole(role) && Number(lot.consignor_id) !== userId) where['buyer_id'] = BigInt(userId);
-    return this.prisma.sell_now_offers.findMany({
+    const data = await this.prisma.sell_now_offers.findMany({
       where,
       select: { id: true, offered_price_cents: true, counter_price_cents: true, status: true, currency: true, expires_at: true, created_at: true },
       orderBy: [{ created_at: 'desc' }],
     });
+    return { data };
   }
 }

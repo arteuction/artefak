@@ -84,7 +84,7 @@ const STUB_BID = {
 
 const mockAuctionService = {
   listAuctions: async () => ({ data: [STUB_AUCTION], meta: { current_page: 1, last_page: 1, per_page: 20, total: 1 } }),
-  getAuction: async (id: string) => {
+  showAuction: async (id: string) => {
     if (id === 'not-found') throw new NotFoundException('Auction "not-found" not found');
     return STUB_AUCTION;
   },

@@ -300,3 +300,22 @@ Until now a bid in NestJS reserved no money, so a won auction could not be paid.
 - **The frontend must collect the card.** `AuctionRoomPage.tsx` sends only the amount, which both applications refuse.
 - **3-D Secure is not supported.** Many European cards ask the buyer to confirm. Such a bid is refused with 402 in NestJS.
 - **Nothing was tried with the real Stripe.** The tests fake its API.
+
+---
+
+## Section L: The website on NestJS (2026-12-30)
+
+`resources/frontend` now works with the NestJS API only. It was built for the same routes, but expected other fields, statuses and addresses, so most pages failed or stayed empty. The copy in `resources/js/marketplace` still belongs to Laravel and retires with it.
+
+- **Sign-in** uses the NestJS tokens. The access token stays in memory. The refresh token is in an HTTP-only cookie. A page load or a 401 renews the access token once, also when several tabs are open.
+- **API answers** gained what the pages show: the artist and the image copies of an artwork, the lots of an auction with the lowest next bid, the works on view at a venue.
+- **Impossible page numbers** (`page=0`, `per_page=-1`) mean the first page instead of an error.
+
+Tried in a real browser against a local API and MariaDB, with test users: browsing, sign-in, a reload while signed in, sign-out, an offer, a new artwork, editing it, consignments, offers to manage, the library, a venue, a QR code, and the live connection of the auction room.
+
+Not done yet:
+
+- **A bid** still ends with an error, because the page does not collect a card.
+- **There is no registration page**, although the sign-in page links to it. The API can register.
+- **Nothing was uploaded.** The upload is tested with a fake bucket.
+- **The website is not deployed anywhere.** `deploy/Caddyfile` serves neither this build nor the NestJS routes `/api/v1` and `/socket.io`.

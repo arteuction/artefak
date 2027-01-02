@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
 import { api } from '@/lib/api';
+import { errorMessage } from '@/lib/errors';
 import { Button, Input } from '@/components/ui';
 
 type CreateArtworkPayload = {
@@ -94,7 +95,7 @@ export default function ArtworkCreatePage() {
                     <Input
                         label="Year"
                         type="number"
-                        min={1000}
+                        min={1901}
                         max={2100}
                         value={form.year_created ?? ''}
                         onChange={(e) => set('year_created', e.target.value ? parseInt(e.target.value) : null)}
@@ -150,7 +151,9 @@ export default function ArtworkCreatePage() {
                 )}
 
                 {mutation.isError && (
-                    <p className="text-sm text-red-600">Failed to save artwork. Please try again.</p>
+                    <p className="text-sm text-red-600">
+                        {errorMessage(mutation.error, 'Failed to save artwork. Please try again.')}
+                    </p>
                 )}
 
                 <Button type="submit" loading={mutation.isPending}>

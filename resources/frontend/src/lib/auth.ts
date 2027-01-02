@@ -1,28 +1,36 @@
 import axios from 'axios';
 import { api } from './api';
+import { API_BASE, currentToken, hasSession, isStatus, setAccessToken } from './session';
 
 export type AuthUser = {
     id: number;
     name: string;
     email: string;
-    role: 'buyer' | 'artist' | 'admin' | null;
+    role: 'buyer' | 'artist' | 'admin' | 'operator' | 'curator' | null;
 };
 
+/** The signed-in user, or null. Guests need no request. Null while `hasSession()` means: ask again later. */
 export async function getAuthUser(): Promise<AuthUser | null> {
     try {
-        const res = await api.get<AuthUser>('/me');
-        return res.data;
+        if ((await currentToken()) === null) return null;
+        const { data } = await api.get<AuthUser>('/me');
+        return data;
     } catch {
         return null;
     }
 }
 
-export async function loginWithSanctum(email: string, password: string): Promise<void> {
-    // CSRF cookie lives outside /api/v1 — use absolute path
-    await axios.get('/sanctum/csrf-cookie', { withCredentials: true });
-    await api.post('/login', { email, password });
+export async function login(email: string, password: string): Promise<void> {
+    const { data } = await axios.post<{ access_token: string }>(`${API_BASE}/auth/login`, { email, password }, { withCredentials: true });
+    setAccessToken(data.access_token);
 }
 
 export async function logout(): Promise<void> {
-    await api.post('/logout');
+    try {
+        await api.post('/auth/logout', null, { withCredentials: true }); // the cookie says which session to end
+    } catch (error) {
+        // 401 without a session: it had already ended. With one, the token could not be renewed, so nobody was signed out.
+        if (!isStatus(error, 401) || hasSession()) throw error;
+    }
+    setAccessToken(null);
 }

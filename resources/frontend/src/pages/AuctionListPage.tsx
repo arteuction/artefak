@@ -8,18 +8,16 @@ import { useJsonLd } from '@/lib/useJsonLd';
 
 const AUCTION_STATUS_VARIANT: Record<string, 'live' | 'auction' | 'draft'> = {
     live:      'live',
-    scheduled: 'auction',
-    draft:     'draft',
+    published: 'auction',
     closed:    'draft',
-    cancelled: 'draft',
+    canceled:  'draft',
 };
 
 const AUCTION_STATUS_LABEL: Record<string, string> = {
     live:      'Live',
-    scheduled: 'Upcoming',
-    draft:     'Draft',
+    published: 'Upcoming',
     closed:    'Closed',
-    cancelled: 'Cancelled',
+    canceled:  'Cancelled',
 };
 
 function formatDateRange(start: string | null, end: string | null): string {

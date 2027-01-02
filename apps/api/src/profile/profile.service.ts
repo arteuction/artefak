@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { paged } from '../common/paged';
+import { ARTWORK_FIELDS, artworkView } from '../artwork/artwork-view';
 import { PrismaService } from '../prisma.service';
 
 /** Laravel stores the model class as the type. Both applications read the same rows. */
@@ -18,6 +19,12 @@ function watchedClass(subjectType: string): string {
 @Injectable()
 export class ProfileService {
   constructor(private readonly prisma: PrismaService) {}
+
+  async getUser(userId: number) {
+    return this.prisma.user.findUniqueOrThrow({
+      where: { id: BigInt(userId) }, select: { id: true, name: true, email: true, role: true, email_verified_at: true, created_at: true },
+    });
+  }
 
   async getWatchlist(userId: number) {
     const rows = await this.prisma.watchlist.findMany({
@@ -127,14 +134,14 @@ export class ProfileService {
     const [data, total] = await this.prisma.$transaction([
       this.prisma.artworks.findMany({
         where,
-        select: { id: true, title: true, slug: true, medium: true, status: true, created_at: true },
-        orderBy: [{ created_at: 'desc' }],
+        select: ARTWORK_FIELDS,
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
         skip,
         take: perPage,
       }),
       this.prisma.artworks.count({ where }),
     ]);
-    return { data, meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
+    return { data: data.map(artworkView), meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total } };
   }
 
   /** Offers on the lots that the user sells. */

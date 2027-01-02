@@ -4,7 +4,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { onBidPlaced, onLotClosed, onRealtimeStatus, subscribeLot, unsubscribeLot } from '@/lib/echo';
 import type { BidPlacedEvent, LotClosedEvent, RealtimeStatus } from '@/lib/echo';
-import type { Auction, ArtLot } from '@/lib/api';
+import type { Auction, AuctionItem } from '@/lib/api';
+import { errorMessage } from '@/lib/errors';
 import { Badge, Spinner } from '@/components/ui';
 import { useDocTitle } from '@/lib/useDocTitle';
 import AuctionTimer from '@/components/AuctionTimer';
@@ -14,7 +15,16 @@ import type { BidResult, OutbidEvent as BidControlOutbidEvent } from '@/componen
 /** Events can be missed, so a live auction is also re-read from the API. */
 const RECONCILE_MS = 15_000;
 
-type AuctionWithItems = Auction & { items?: ArtLot[] };
+type AuctionWithItems = Auction & { items?: AuctionItem[] };
+
+const LOT_STATUS_LABEL: Record<string, string> = {
+    pending:         'Not open yet',
+    open:            'Open',
+    reserve_not_met: 'Reserve not met',
+    sold:            'Sold',
+    passed:          'Not sold',
+    canceled:        'Cancelled',
+};
 
 function formatEur(cents: number, currency = 'EUR'): string {
     return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
@@ -124,10 +134,7 @@ export default function AuctionRoomPage() {
                 } catch (err: unknown) {
                     const status = (err as { response?: { status?: number } })?.response?.status;
                     if (status === 402) return { status: 'reauthorization_required' };
-                    const message =
-                        (err as { response?: { data?: { message?: string } } })?.response?.data?.message
-                        ?? 'Bid failed. Please check the amount and try again.';
-                    return { status: 'rejected', message };
+                    return { status: 'rejected', message: errorMessage(err, 'Bid failed. Please check the amount and try again.') };
                 } finally {
                     setPendingLots((prev) => ({ ...prev, [lotId]: false }));
                 }
@@ -214,12 +221,14 @@ export default function AuctionRoomPage() {
                         const live = liveBids[lot.id];
                         const closed = closedLots[lot.id];
                         // The API wins once it reports a final status; the event covers the gap before.
-                        const effectiveStatus = closed && lot.status === 'active'
-                            ? (closed.winning_bid_cents !== null ? 'sold' : 'unsold')
+                        const effectiveStatus = closed && lot.status === 'open'
+                            ? (closed.winning_bid_cents !== null ? 'sold' : 'passed')
                             : lot.status;
                         const currentBidCents = closed?.winning_bid_cents
                             ?? (Math.max(lot.current_bid_cents ?? 0, live?.amount_cents ?? 0) || null);
-                        const minNextCents = currentBidCents ? currentBidCents + 1 : lot.starting_bid_cents ?? 0;
+                        // A newer bid can arrive before the API is read again. Its step is the same.
+                        const step = lot.current_bid_cents === null ? 0 : lot.next_bid_cents - lot.current_bid_cents;
+                        const minNextCents = Math.max(lot.next_bid_cents, (currentBidCents ?? 0) + step);
 
                         const lotOutbidEvent = outbidByLot[lot.id] ?? null;
 
@@ -233,7 +242,10 @@ export default function AuctionRoomPage() {
                             >
                                 <div className="flex items-start justify-between mb-3">
                                     <div>
-                                        <p className="text-xs text-[var(--color-text-faint)]">Lot #{lot.id}</p>
+                                        <p className="text-xs text-[var(--color-text-faint)]">Lot {lot.lot_number}</p>
+                                        <Link to={`/artworks/${lot.artwork.slug}`} className="text-sm hover:underline">
+                                            {lot.artwork.title}
+                                        </Link>
                                         <p className="font-semibold text-xl mt-0.5">
                                             {currentBidCents
                                                 ? formatEur(currentBidCents, lot.currency)
@@ -248,12 +260,12 @@ export default function AuctionRoomPage() {
                                             )}
                                         </p>
                                     </div>
-                                    <Badge variant={effectiveStatus === 'active' ? 'default' : 'draft'}>
-                                        {effectiveStatus}
+                                    <Badge variant={effectiveStatus === 'open' ? 'default' : 'draft'}>
+                                        {LOT_STATUS_LABEL[effectiveStatus] ?? effectiveStatus}
                                     </Badge>
                                 </div>
 
-                                {isLive && effectiveStatus === 'active' && (
+                                {isLive && effectiveStatus === 'open' && (
                                     <div className="mt-3">
                                         <BidControl
                                             minBidCents={minNextCents}
@@ -282,7 +294,9 @@ export default function AuctionRoomPage() {
                             key={`${bid.bidId}-${i}`}
                             className="flex justify-between items-center text-xs border-b border-[var(--color-border)] pb-2"
                         >
-                            <span className="text-[var(--color-text-muted)]">Lot #{bid.lotId}</span>
+                            <span className="text-[var(--color-text-muted)]">
+                                Lot {auction.items?.find((lot) => lot.id === bid.lotId)?.lot_number}
+                            </span>
                             <span className="font-medium text-[var(--color-text)]">
                                 {formatEur(bid.amount_cents, bid.currency)}
                             </span>

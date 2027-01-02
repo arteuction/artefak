@@ -21,7 +21,7 @@ import { PrismaService } from '../prisma.service';
 const STUB_VENUE = {
   id: BigInt(1), name: 'Sofia Art Center', slug: 'sofia-art-center',
   address: 'ul. Rakovski 125', latitude: 42.6977, longitude: 23.3219,
-  is_active: true, created_at: new Date(),
+  is_active: true, created_at: new Date(), website: null, geo_localities: { name: 'Sofia' },
 };
 
 const fn = () => jest.fn() as any;
@@ -48,7 +48,7 @@ describe('Phase 0.3U â€” VenueService', () => {
   it('VS1: listVenues default pagination', async () => {
     mockPrisma.$transaction.mockResolvedValueOnce([[STUB_VENUE], 1]);
     const result = await svc.listVenues();
-    expect(result.data).toHaveLength(1);
+    expect(result.data).toEqual([expect.objectContaining({ city: 'Sofia', lat: 42.6977, lng: 23.3219, status: 'active' })]);
     expect(result.meta.current_page).toBe(1);
     expect(result.meta.per_page).toBe(20);
     expect(result.meta.total).toBe(1);

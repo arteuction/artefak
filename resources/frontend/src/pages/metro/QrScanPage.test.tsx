@@ -1,7 +1,6 @@
 /**
  * Integration tests for QrScanPage (ArtMetro QR code scanner / redirect).
  *
- * axios is mocked directly (this page uses axios, not the shared api client).
  * useNavigate mocked to capture redirects.
  * Tests cover: no-token state, loading, error state (invalid/expired QR),
  * successful resolve → navigate to artwork, redirect message display.
@@ -15,14 +14,12 @@ import QrScanPage from './QrScanPage';
 
 // ── Fakes ─────────────────────────────────────────────────────────────────────
 
-const { mockAxiosGet, mockNavigate } = vi.hoisted(() => ({
-    mockAxiosGet: vi.fn(),
+const { mockGet, mockNavigate } = vi.hoisted(() => ({
+    mockGet: vi.fn(),
     mockNavigate: vi.fn(),
 }));
 
-vi.mock('axios', () => ({
-    default: { get: mockAxiosGet },
-}));
+vi.mock('@/lib/api', () => ({ api: { get: mockGet } }));
 
 vi.mock('react-router-dom', async (importOriginal) => {
     const mod = await importOriginal<typeof import('react-router-dom')>();
@@ -47,20 +44,8 @@ function Wrapper({ search = '' }: { search?: string }) {
     );
 }
 
-function makeVenueArtwork() {
-    return {
-        id: 10,
-        artwork: {
-            id: 5,
-            title: 'Изгрев',
-            slug: 'izgrev',
-            medium: 'oil',
-            artist: { id: 2, name: 'Иван Петров' },
-        },
-        location_label: null,
-        iiif_manifest_url: null,
-        qr_token: 'abc123',
-    };
+function makeAnswer() {
+    return { artifact: { id: 10, title: 'Label' }, artwork: { id: 5, title: 'Изгрев', slug: 'izgrev' } };
 }
 
 beforeEach(() => {
@@ -82,7 +67,7 @@ describe('QrScanPage — no token', () => {
 
     it('does not call API when no token', () => {
         render(<Wrapper search="" />);
-        expect(mockAxiosGet).not.toHaveBeenCalled();
+        expect(mockGet).not.toHaveBeenCalled();
     });
 });
 
@@ -90,7 +75,7 @@ describe('QrScanPage — no token', () => {
 
 describe('QrScanPage — loading', () => {
     it('shows spinner and loading message while resolving token', () => {
-        mockAxiosGet.mockReturnValue(new Promise(() => {}));
+        mockGet.mockReturnValue(new Promise(() => {}));
         render(<Wrapper search="?token=abc123" />);
         expect(screen.getByRole('status')).toBeInTheDocument();
         expect(screen.getByText(/looking up artwork/i)).toBeInTheDocument();
@@ -100,14 +85,21 @@ describe('QrScanPage — loading', () => {
 // ── 3. Error state ────────────────────────────────────────────────────────────
 
 describe('QrScanPage — error', () => {
+    it('shows the same message for a label without an artwork, and does not crash', async () => {
+        mockGet.mockResolvedValue({ data: { ...makeAnswer(), artwork: null } });
+        render(<Wrapper search="?token=label" />);
+        await waitFor(() => expect(screen.getByText(/could not be resolved/i)).toBeInTheDocument());
+        expect(mockNavigate).not.toHaveBeenCalled();
+    });
+
     it('shows error message when QR token is invalid', async () => {
-        mockAxiosGet.mockRejectedValue(new Error('404 Not Found'));
+        mockGet.mockRejectedValue(new Error('404 Not Found'));
         render(<Wrapper search="?token=bad-token" />);
         await waitFor(() => expect(screen.getByText(/could not be resolved/i)).toBeInTheDocument());
     });
 
     it('shows Browse venues link on error', async () => {
-        mockAxiosGet.mockRejectedValue(new Error('404 Not Found'));
+        mockGet.mockRejectedValue(new Error('404 Not Found'));
         render(<Wrapper search="?token=bad-token" />);
         await waitFor(() => screen.getByText(/could not be resolved/i));
         expect(screen.getByRole('link', { name: /browse venues/i })).toHaveAttribute('href', '/metro');
@@ -118,7 +110,7 @@ describe('QrScanPage — error', () => {
 
 describe('QrScanPage — success', () => {
     it('navigates to artwork page when token resolves', async () => {
-        mockAxiosGet.mockResolvedValue({ data: makeVenueArtwork() });
+        mockGet.mockResolvedValue({ data: makeAnswer() });
         render(<Wrapper search="?token=abc123" />);
         await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/artworks/izgrev', { replace: true }));
     });
@@ -129,11 +121,11 @@ describe('QrScanPage — success', () => {
         // so we capture the brief transitional render by resolving then checking
         // immediately before the effect completes.
         let resolveData!: (v: unknown) => void;
-        mockAxiosGet.mockReturnValue(new Promise(r => { resolveData = r; }));
+        mockGet.mockReturnValue(new Promise(r => { resolveData = r; }));
         render(<Wrapper search="?token=abc123" />);
 
         // Resolve the query, triggering the redirect render
-        resolveData({ data: makeVenueArtwork() });
+        resolveData({ data: makeAnswer() });
 
         await waitFor(() => expect(mockNavigate).toHaveBeenCalled());
         // Either the redirecting spinner or the final navigate occurred — verify
@@ -142,11 +134,8 @@ describe('QrScanPage — success', () => {
     });
 
     it('calls the artifacts API with the provided token', async () => {
-        mockAxiosGet.mockResolvedValue({ data: makeVenueArtwork() });
+        mockGet.mockResolvedValue({ data: makeAnswer() });
         render(<Wrapper search="?token=mytoken" />);
-        await waitFor(() => expect(mockAxiosGet).toHaveBeenCalledWith(
-            '/api/artifacts/mytoken',
-            expect.objectContaining({ headers: { Accept: 'application/json' } }),
-        ));
+        await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/artmetro/artifacts/mytoken'));
     });
 });

@@ -31,7 +31,7 @@ export class VenueController {
   @Get(':venue')
   @ApiOperation({ summary: 'Get venue by ID or slug' })
   getOne(@Param('venue') venue: string) {
-    return this.venueService.getVenue(venue);
+    return this.venueService.showVenue(venue);
   }
 
   @Post()

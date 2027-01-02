@@ -87,6 +87,9 @@ try {
   const first = cookieOf(registered);
   const refreshed = await call('POST', '/api/v1/auth/refresh', { headers: { cookie: first } });
   check(refreshed.status === 200, `refresh: ${refreshed.status}`);
+  const again = await call('POST', '/api/v1/auth/refresh', { headers: { cookie: first } });
+  check(again.status === 200, `a page that lost the answer can refresh again: ${again.status}`);
+  await db.$executeRaw`UPDATE refresh_tokens SET revoked_at = revoked_at - INTERVAL 1 MINUTE WHERE revoked_at IS NOT NULL AND user_id IN (SELECT id FROM users WHERE email = ${EMAIL})`;
   const reused = await call('POST', '/api/v1/auth/refresh', { headers: { cookie: first } });
   check(reused.status === 403, `a used refresh token is refused: ${reused.status}`);
 
@@ -130,6 +133,11 @@ try {
   await db.artworks.update({ where: { id: artwork.id }, data: { status: 'listed' } });
   const manifest = await call('GET', '/api/v1/artworks/smoke-artwork/iiif/manifest', { headers: { origin: 'https://museum.test' } });
   check(manifest.status === 200 && manifest.headers.get('access-control-allow-origin') === '*', `other sites can read the IIIF manifest: ${manifest.status}`);
+
+  for (const path of ['artworks', 'auctions', 'my/artworks']) {
+    const list = await call('GET', `/api/v1/${path}?page=0&per_page=-1`, { headers: { authorization: `Bearer ${token}` } });
+    check(list.status === 200 && (await list.json()).meta?.current_page === 1, `${path}: an impossible page is the first page: ${list.status}`);
+  }
 
   for (const route of routes) {
     const path = route.replace(/\{[^}]+\}/g, '1');

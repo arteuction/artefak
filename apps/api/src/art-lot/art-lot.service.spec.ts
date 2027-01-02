@@ -73,7 +73,7 @@ describe('Phase 0.3V — ArtLotService', () => {
     mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
     mockPrisma.sell_now_offers.findMany.mockResolvedValueOnce([{ id: BigInt(1) }, { id: BigInt(2) }]);
     const result = await svc.listSellNowOffers('1', 10, 'admin');
-    expect(result).toHaveLength(2);
+    expect(result.data).toHaveLength(2);
   });
 
   it('AL14: listSellNowOffers — buyer: filters by buyer_id', async () => {
@@ -83,6 +83,6 @@ describe('Phase 0.3V — ArtLotService', () => {
     expect(mockPrisma.sell_now_offers.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ buyer_id: BigInt(10) }) })
     );
-    expect(result).toHaveLength(1);
+    expect(result.data).toHaveLength(1);
   });
 });

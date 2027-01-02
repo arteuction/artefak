@@ -4,6 +4,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { CollectionService, CollectionsQuery } from './collection.service';
+import { ListQueryPipe } from '../common/list-query';
 
 @ApiTags('collections')
 @Controller('collections')
@@ -12,7 +13,7 @@ export class CollectionController {
 
   @Get()
   @ApiOperation({ summary: 'List public collections' })
-  list(@Query() query: CollectionsQuery) {
+  list(@Query(ListQueryPipe) query: CollectionsQuery) {
     return this.collectionService.listPublicCollections(query);
   }
 

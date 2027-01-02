@@ -14,6 +14,8 @@ import { AuthProvider, useAuth } from './AuthContext';
 // ── Mock ──────────────────────────────────────────────────────────────────────
 
 const mockGetAuthUser = vi.fn();
+const startOver = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/start-over', () => ({ startOver }));
 
 vi.mock('@/lib/auth', async (importOriginal) => {
     const mod = await importOriginal<typeof import('@/lib/auth')>();
@@ -37,7 +39,32 @@ function TestConsumer() {
 
 describe('AuthProvider', () => {
     beforeEach(() => {
-        mockGetAuthUser.mockClear();
+        mockGetAuthUser.mockReset();
+        startOver.mockClear();
+        localStorage.clear();
+    });
+
+    it('asks again when the API does not answer for a moment', async () => {
+        localStorage.setItem('signed_in', '1');
+        mockGetAuthUser.mockResolvedValueOnce(null).mockResolvedValue({ id: 1, name: 'Ana', email: 'a@b.c', role: 'buyer' });
+        render(<AuthProvider><TestConsumer /></AuthProvider>);
+        await act(async () => {});
+        expect(screen.getByTestId('loading').textContent).toBe('true'); // not "signed out"
+        await waitFor(() => expect(screen.getByTestId('user').textContent).toBe('Ana'), { timeout: 3000 });
+        expect(screen.getByTestId('loading').textContent).toBe('false');
+    });
+
+    it('starts over when the session ends, but not for a guest with an old mark', async () => {
+        mockGetAuthUser.mockResolvedValueOnce(null).mockResolvedValue({ id: 1, name: 'Ana', email: 'a@b.c', role: 'buyer' });
+        render(<AuthProvider><TestConsumer /></AuthProvider>);
+        await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'));
+        act(() => { window.dispatchEvent(new Event('session-refused')); });
+        expect(startOver).not.toHaveBeenCalled();
+
+        await userEvent.click(screen.getByText('Refresh'));
+        await waitFor(() => expect(screen.getByTestId('user').textContent).toBe('Ana'));
+        act(() => { window.dispatchEvent(new Event('session-refused')); });
+        expect(startOver).toHaveBeenCalledTimes(1);
     });
 
     it('starts with loading=true', () => {
