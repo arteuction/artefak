@@ -159,7 +159,7 @@ The full path to verify:
 
 **Stripe CLI command for local webhook replay:**
 ```bash
-stripe listen --forward-to localhost:3000/api/v1/webhooks/stripe
+stripe listen --forward-to localhost:3000/api/v1/stripe/webhook
 stripe trigger checkout.session.completed
 ```
 

@@ -17,6 +17,7 @@ async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
     new FastifyAdapter({ logger: true, trustProxy: trustProxy(), rewriteUrl: (req: { url?: string }) => laravelUrl(req.url ?? '/') }),
+    { rawBody: true }, // the signature of Stripe covers the exact bytes of the body
   );
 
   app.enableShutdownHooks();
