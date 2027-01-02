@@ -16,7 +16,7 @@ export class ArtistController {
   @Get(':artist')
   @ApiOperation({ summary: 'Get artist profile by ID or slug' })
   show(@Param('artist') artist: string) {
-    return this.artistService.getArtist(artist);
+    return this.artistService.showArtist(artist);
   }
 
   @Get(':artist/artworks')

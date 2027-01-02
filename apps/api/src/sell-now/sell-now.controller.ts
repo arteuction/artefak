@@ -107,7 +107,7 @@ export class SellNowController {
     throw new NotImplementedException('Payments are confirmed by Stripe.');
   }
 
-  // Laravel lets any signed-in user do the next two. Staff only, until it is decided who else may (L5).
+  // Staff only, until it is decided who else may do the next two (L5).
   @Post('sell-now-offers/:id/confirm-delivery')
   @HttpCode(200)
   @UseGuards(RolesGuard)

@@ -37,7 +37,7 @@ const STUB_AW = { id: 1, title: 'Blue Sky', slug: 'blue-sky', medium: 'oil', sta
 
 const mockService = {
   listArtworks: async () => ({ data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } }),
-  getVisibleArtwork: async () => STUB_AW,
+  showArtwork: async () => STUB_AW,
   listArtLots: async () => [],
   createArtwork: async (_uid: number, dto: { title: string }) => ({ ...STUB_AW, title: dto.title }),
   updateArtwork: async (_id: string, _uid: number, _role: string, dto: object) => ({ ...STUB_AW, ...dto }),

@@ -2,8 +2,9 @@ import { ForbiddenException, Injectable, NotFoundException, UnprocessableEntityE
 import type { art_lots, Prisma } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma.service';
+import { provenanceGraph } from './provenance-graph';
 import { appendDomainEvent } from '../settlement/append-domain-event';
-import { assertSaleMode, currentOwnerId, isStaffRole, lotPrices, worksAtGallery, type LotPrices } from './lot-rules';
+import { PUBLIC_LOT_STATUSES, assertSaleMode, currentOwnerId, isStaffRole, lotPrices, worksAtGallery, type LotPrices } from './lot-rules';
 
 export interface LotInput extends LotPrices {
   artwork_id: number; sale_mode?: string; currency?: string; gallery_id?: number | null;
@@ -68,15 +69,27 @@ export class ArtLotService {
     return lot;
   }
 
-  /** The lot for everybody, without the reserve price: bidders must not learn it. */
-  async getPublicArtLot(id: string) {
-    const { reserve_price_cents: _secret, ...lot } = await this.getArtLot(id);
+  /** A lot that is not announced yet does not exist for others. */
+  private async getVisibleArtLot(id: string, user: AuthenticatedUser | null) {
+    const lot = await this.getArtLot(id);
+    if ((PUBLIC_LOT_STATUSES as readonly string[]).includes(lot.status)) return lot;
+    if (user && (isStaffRole(user.role) || Number(lot.consignor_id) === user.id || await worksAtGallery(this.prisma, lot.gallery_id, user.id))) return lot;
+    throw new NotFoundException(`ArtLot "${id}" not found`);
+  }
+
+  /** The lot without the reserve price: bidders must not learn it. */
+  async getPublicArtLot(id: string, user: AuthenticatedUser | null = null) {
+    const { reserve_price_cents: _secret, ...lot } = await this.getVisibleArtLot(id, user);
     return lot;
   }
 
+  async artworkSlug(artworkId: bigint): Promise<string> {
+    return (await this.prisma.artworks.findUniqueOrThrow({ where: { id: artworkId }, select: { slug: true } })).slug;
+  }
+
   /** Amounts and times only, never who bid. */
-  async listBids(id: string) {
-    const lot = await this.getArtLot(id);
+  async listBids(id: string, user: AuthenticatedUser | null = null) {
+    const lot = await this.getVisibleArtLot(id, user);
     const data = await this.prisma.bid.findMany({
       where: { auction_item: { art_lot_id: lot.id }, status: 'accepted' },
       select: { id: true, amount_cents: true, created_at: true },
@@ -85,9 +98,17 @@ export class ArtLotService {
     return { data: data.map((bid) => ({ ...bid, currency: lot.currency })), meta: { total: data.length } };
   }
 
-  async getProvenance(idOrSlug: string) {
-    await this.getArtLot(idOrSlug);
-    return [];
+  async getProvenance(lotId: string, user: AuthenticatedUser | null = null) {
+    const { id } = await this.getVisibleArtLot(lotId, user);
+    const [lot, events] = await Promise.all([
+      this.prisma.art_lots.findUniqueOrThrow({
+        where: { id }, select: { id: true, status: true, created_at: true, artworks: { select: { id: true, user_id: true, title: true, created_at: true } } },
+      }),
+      this.prisma.domain_events.findMany({
+        where: { aggregate_type: 'ArtLot', aggregate_id: id }, orderBy: { id: 'asc' }, select: { id: true, event_type: true, payload: true, created_at: true },
+      }),
+    ]);
+    return provenanceGraph(lot, events);
   }
 
   /** The current owner of the artwork, or staff on their behalf, puts it up as a draft. */

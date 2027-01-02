@@ -6,7 +6,6 @@ import { RolesGuard } from '../auth/roles.guard';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/auth.types';
-import { notImplemented } from '../common/not-implemented';
 import { ApiClientsService } from './api-clients.service';
 import { BackOfficeService } from './back-office.service';
 
@@ -65,13 +64,3 @@ export class DomainEventController {
 
   @Get() @ApiOperation({ summary: 'List domain events (operator)' }) index(@Query() query: Json) { return this.office.domainEvents(query); }
 }
-
-@ApiTags('sdg-claims')
-@ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
-@Controller('sdg-claims')
-export class SdgClaimImpactController {
-  @Post(':claim/impact-events') @HttpCode(201) @ApiOperation({ summary: 'Record impact event against SDG claim' })
-  store() { return notImplemented('Recording an impact event'); }
-}
-

@@ -248,16 +248,22 @@ describe('Phase 0.3T — Route inventory', () => {
     await app.close();
   });
 
-  it.each(PUBLIC_ROUTES)('RI-public: %s is registered (not 404)', async (route) => {
-    const [method, url] = route.split(' ');
-    const res = await app.inject({ method: method as 'GET', url });
-    expect(res.statusCode).not.toBe(404);
+  // A route that exists may still answer 404 for a record that the mock does not have.
+  // Only the router itself answers "Cannot GET …".
+  const isMissing = (res: { statusCode: number; payload: string }) => res.statusCode === 404 && res.payload.includes('Cannot GET ');
+
+  it('RI-0: an unknown address is recognised as missing', async () => {
+    expect(isMissing(await app.inject({ method: 'GET', url: '/api/v1/no-such-route' }))).toBe(true);
   });
 
-  it.each(AUTH_ROUTES)('RI-auth: %s is registered (not 404)', async (route) => {
+  it.each(PUBLIC_ROUTES)('RI-public: %s is registered', async (route) => {
+    const [method, url] = route.split(' ');
+    expect(isMissing(await app.inject({ method: method as 'GET', url }))).toBe(false);
+  });
+
+  it.each(AUTH_ROUTES)('RI-auth: %s is registered', async (route) => {
     const [method, url] = route.split(' ');
     const token = makeToken('user');
-    const res = await app.inject({ method: method as 'GET', url, headers: { authorization: `Bearer ${token}` } });
-    expect(res.statusCode).not.toBe(404);
+    expect(isMissing(await app.inject({ method: method as 'GET', url, headers: { authorization: `Bearer ${token}` } }))).toBe(false);
   });
 });

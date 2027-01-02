@@ -1,7 +1,7 @@
 import {
   Controller, Get, Post, Patch, Delete,
   Query, Body, Param, ParseIntPipe, DefaultValuePipe,
-  UseGuards, HttpCode,
+  UseGuards, Header, HttpCode,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -156,12 +156,12 @@ export class ProfileController {
   @ApiOperation({ summary: 'Request account data erasure (GDPR Art. 17)' })
   requestErasure(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { reason?: string },
   ) {
-    return this.governanceService.requestErasure(user.id, body.reason);
+    return this.governanceService.requestErasure(user.id);
   }
 
   @Get('export')
+  @Header('Content-Disposition', 'attachment; filename="arteuction-export.json"')
   @ApiOperation({ summary: 'Request personal data export (GDPR Art. 20)' })
   exportData(@CurrentUser() user: AuthenticatedUser) {
     return this.governanceService.exportData(user.id);

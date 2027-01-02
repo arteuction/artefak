@@ -1,8 +1,6 @@
-﻿/**
+/**
  * Phase 0.3U â€” GovernanceService unit tests
  *
- * GV1   requestErasure â€” always returns scheduled status
- * GV2   exportData     â€” always returns queued status
  * GV3   myConsents     â€” delegates to prisma.user_consents.findMany
  * GV4   listPolicies   â€” delegates to prisma.governance_policies.findMany
  * GV5   giveConsent    â€” policy not found: throws NotFoundException
@@ -45,19 +43,6 @@ describe('Phase 0.3U â€” GovernanceService', () => {
   });
 
   beforeEach(() => { jest.clearAllMocks(); });
-
-  it('GV1: requestErasure returns scheduled status', async () => {
-    const result = await svc.requestErasure(1, 'GDPR request');
-    expect(result.status).toBe('scheduled');
-    expect(result.user_id).toBe(1);
-    expect(result).toHaveProperty('message');
-  });
-
-  it('GV2: exportData returns queued status', async () => {
-    const result = await svc.exportData(1);
-    expect(result.status).toBe('queued');
-    expect(result.user_id).toBe(1);
-  });
 
   it('GV3: myConsents delegates to prisma', async () => {
     const STUB = [{ id: BigInt(1), governance_policy_id: BigInt(10), consented_at: new Date(), withdrawn_at: null }];

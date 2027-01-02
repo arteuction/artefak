@@ -1,5 +1,6 @@
 import { Injectable, NotFoundException, ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
+import { PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
 
 export interface GalleriesQuery {
   status?: string;
@@ -171,7 +172,7 @@ export class GalleryService {
     const gallery = await this.getGallery(idOrSlug);
 
     return this.prisma.art_lots.findMany({
-      where: { gallery_id: gallery.id },
+      where: { gallery_id: gallery.id, status: { in: [...PUBLIC_LOT_STATUSES] } },
       select: {
         id: true, sale_mode: true, status: true,
         starting_bid_cents: true, buy_now_price_cents: true,

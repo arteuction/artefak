@@ -36,7 +36,7 @@ const mockArtistService = {
     data: [STUB_ARTIST],
     meta: { current_page: 1, last_page: 1, per_page: 20, total: 1 },
   }),
-  getArtist: async (id: string) => {
+  showArtist: async (id: string) => {
     if (id === 'not-found') throw new NotFoundException('Artist "not-found" not found');
     return STUB_ARTIST;
   },

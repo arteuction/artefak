@@ -1,6 +1,8 @@
 import { Injectable, NotFoundException, ForbiddenException, BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 import { S3Service } from '../s3/s3.service';
+import { PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
+import type { PublicArtwork } from './museum-formats';
 
 export interface ArtworksQuery {
   status?: string;
@@ -36,7 +38,7 @@ export class ArtworkService {
         where,
         select: {
           id: true, title: true, slug: true, medium: true, status: true,
-          primary_image_key: true, year_created: true, created_at: true,
+          year_created: true, created_at: true,
         },
         orderBy: [{ created_at: 'desc' }],
         skip,
@@ -68,6 +70,12 @@ export class ArtworkService {
     const artwork = await this.getArtwork(idOrSlug);
     if (!canEdit(artwork, { id: userId, role })) throw new ForbiddenException();
     return artwork;
+  }
+
+  /** The artwork for its page. Others do not learn where the original image is stored. */
+  async showArtwork(idOrSlug: string, user: Viewer | null) {
+    const { primary_image_key, ...artwork } = await this.getVisibleArtwork(idOrSlug, user);
+    return canEdit(artwork, user) ? { ...artwork, primary_image_key } : artwork;
   }
 
   async getArtwork(idOrSlug: string) {
@@ -125,7 +133,7 @@ export class ArtworkService {
 
   /** Guests and users see only verified public evidence; staff see all. */
   async listEvidence(idOrSlug: string, user: Viewer | null = null) {
-    const artwork = await this.getArtwork(idOrSlug);
+    const artwork = await this.getVisibleArtwork(idOrSlug, user);
     return this.prisma.artwork_evidence.findMany({
       where: { artwork_id: artwork.id, ...(isStaff(user) ? {} : { verification_status: 'verified', visibility: 'public' }) },
       select: { id: true, type: true, issuer: true, verification_status: true, visibility: true, created_at: true },
@@ -148,7 +156,7 @@ export class ArtworkService {
 
   /** Others see only approved claims; the owner and staff see all. */
   async listSdgClaims(idOrSlug: string, user: Viewer | null = null) {
-    const artwork = await this.getArtwork(idOrSlug);
+    const artwork = await this.getVisibleArtwork(idOrSlug, user);
     return this.prisma.artwork_sdg_claims.findMany({
       where: { artwork_id: artwork.id, ...(canEdit(artwork, user) ? {} : { status: 'approved' }) },
       select: { id: true, sdg_number: true, status: true, created_at: true },
@@ -156,28 +164,21 @@ export class ArtworkService {
     });
   }
 
-  async getLinkedArt(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return { '@context': 'https://linked.art/ns/v1/linked-art.json', id: `/artworks/${artwork.id}`, type: 'HumanMadeObject' };
+  /** A listed artwork for public formats. Everything else is hidden from them. */
+  async getListed(idOrSlug: string): Promise<PublicArtwork> {
+    const { id, status } = await this.getArtwork(idOrSlug);
+    if (status !== 'listed') throw new NotFoundException(`Artwork "${idOrSlug}" not found`);
+    return this.prisma.artworks.findUniqueOrThrow({
+      where: { id },
+      select: {
+        id: true, slug: true, title: true, medium: true, description: true, year_created: true, license_spdx: true, rights_statement: true,
+        primary_image_status: true, image_derivatives: true, users: { select: { name: true } },
+      },
+    });
   }
 
-  async getEdm(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return { type: 'ProvidedCHO', identifier: String(artwork.id) };
-  }
-
-  async getIiifManifest(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return { '@context': 'http://iiif.io/api/presentation/3/context.json', id: `/artworks/${artwork.id}/iiif/manifest`, type: 'Manifest' };
-  }
-
-  async getIiifInfo(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return { '@context': 'http://iiif.io/api/image/3/context.json', id: `/artworks/${artwork.id}/iiif/info.json`, type: 'ImageService3' };
-  }
-
-  async getRights(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
+  async getRights(idOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(idOrSlug, user);
     const row = await this.prisma.artworks.findUnique({
       where: { id: artwork.id },
       select: { id: true, rights_statement: true, license_spdx: true, provenance: true },
@@ -206,13 +207,8 @@ export class ArtworkService {
     return { artwork_id: artwork.id, ...updated };
   }
 
-  async getQr(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return { artwork_id: artwork.id, qr_url: `/artworks/${artwork.id}/qr.png` };
-  }
-
-  async listRevisions(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
+  async listRevisions(idOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(idOrSlug, user);
     return this.prisma.artwork_revisions.findMany({
       where: { artwork_id: artwork.id },
       select: { id: true, artwork_id: true, version: true, status: true, reason: true, created_at: true },
@@ -273,10 +269,16 @@ export class ArtworkService {
     });
   }
 
-  async getSdgClaim(_artworkIdOrSlug: string, claimId: string) {
-    const claim = await this.prisma.artwork_sdg_claims.findFirst({ where: { id: parseInt(claimId, 10) } });
+  /** A claim of this artwork. Others see it only after it was approved. */
+  async getSdgClaim(artworkIdOrSlug: string, claimId: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(artworkIdOrSlug, user);
+    const claim = await this.prisma.artwork_sdg_claims.findFirst({
+      where: { id: parseInt(claimId, 10), artwork_id: artwork.id, ...(canEdit(artwork, user) ? {} : { status: 'approved' }) },
+    });
     if (!claim) throw new NotFoundException(`SDG claim ${claimId} not found`);
-    return claim;
+    if (canEdit(artwork, user)) return claim;
+    const { id, artwork_id, sdg_number, rationale, status, created_at } = claim; // not the review and its evidence
+    return { id, artwork_id, sdg_number, rationale, status, created_at };
   }
 
   async reviewSdgClaim(artworkIdOrSlug: string, claimId: string, _userId: number, role: string, dto: { approved: boolean; notes?: string }) {
@@ -291,8 +293,8 @@ export class ArtworkService {
     });
   }
 
-  async getSalesHistory(artworkIdOrSlug: string) {
-    const artwork = await this.getArtwork(artworkIdOrSlug);
+  async getSalesHistory(artworkIdOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(artworkIdOrSlug, user);
     const data = await this.prisma.ownership_transfers.findMany({
       where: { art_lots: { artwork_id: artwork.id } },
       select: {
@@ -349,7 +351,7 @@ export class ArtworkService {
       where: { id: artwork.id },
       data: {
         primary_image_key: dto.key,
-        primary_image_status: 'processing' as any, // quarantine → processing → active
+        primary_image_status: 'processing', // quarantine → processing → confirmed
         updated_at: new Date(),
       },
     });
@@ -358,7 +360,7 @@ export class ArtworkService {
 
   /**
    * Called by the image-processing worker (or admin override) after content validation.
-   * Sets primary_image_key to the permanent (non-quarantine) key and marks active.
+   * Sets primary_image_key to the permanent (non-quarantine) key and marks it confirmed.
    */
   async approveImage(artworkIdOrSlug: string, role: string, dto: { approved_key: string }) {
     if (role !== 'admin' && role !== 'operator') throw new ForbiddenException('Insufficient permissions');
@@ -373,7 +375,7 @@ export class ArtworkService {
       where: { id: artwork.id },
       data: {
         primary_image_key: dto.approved_key,
-        primary_image_status: 'active' as any,
+        primary_image_status: 'confirmed',
         updated_at: new Date(),
       },
     });
@@ -382,13 +384,13 @@ export class ArtworkService {
 
   /**
    * Returns a presigned GET URL for an artwork image.
-   * Refuses if primary_image_status is not 'active' — originals are never
+   * Refuses if primary_image_status is not 'confirmed' — originals are never
    * publicly accessible before content validation passes.
    */
-  async getImageUrl(artworkIdOrSlug: string) {
-    const artwork = await this.getArtwork(artworkIdOrSlug);
+  async getImageUrl(artworkIdOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(artworkIdOrSlug, user);
 
-    if (artwork.primary_image_status !== 'active' as any) {
+    if (artwork.primary_image_status !== 'confirmed') {
       throw new ForbiddenException('Image is not yet approved for public access');
     }
     if (!artwork.primary_image_key) {
@@ -422,19 +424,18 @@ export class ArtworkService {
     return { queued: true };
   }
 
-  async listArtLots(artworkIdOrSlug: string) {
-    const artwork = await this.getArtwork(artworkIdOrSlug);
+  async listArtLots(artworkIdOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(artworkIdOrSlug, user);
 
-    return this.prisma.art_lots.findMany({
-      where: { artwork_id: artwork.id },
+    const data = await this.prisma.art_lots.findMany({
+      // Lots that are not announced yet are between the seller and the staff. The reserve price stays secret even then.
+      where: { artwork_id: artwork.id, ...(canEdit(artwork, user) ? {} : { status: { in: [...PUBLIC_LOT_STATUSES] } }) },
       select: {
-        id: true, sale_mode: true, status: true,
-        starting_bid_cents: true, buy_now_price_cents: true,
-        reserve_price_cents: true, currency: true,
-        estimate_low_cents: true, estimate_high_cents: true,
-        published_at: true, closed_at: true,
+        id: true, sale_mode: true, status: true, starting_bid_cents: true, buy_now_price_cents: true, currency: true,
+        estimate_low_cents: true, estimate_high_cents: true, published_at: true, closed_at: true,
       },
       orderBy: [{ created_at: 'desc' }],
     });
+    return { data };
   }
 }

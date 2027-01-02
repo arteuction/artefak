@@ -44,7 +44,7 @@ export class AuctionItemsController {
     return this.fulfillment.saveAddress(itemId, user.id, body);
   }
 
-  // Laravel lets any signed-in user do the next two. Staff only, until it is decided who else may (L5).
+  // Staff only, until it is decided who else may do the next two (L5).
   @Post(':item/ship')
   @HttpCode(200)
   @UseGuards(JwtAuthGuard, RolesGuard)

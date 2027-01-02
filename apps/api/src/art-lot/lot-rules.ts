@@ -4,6 +4,8 @@ import type { Prisma } from '@prisma/client';
 type Db = Pick<Prisma.TransactionClient, 'artworks' | 'ownership_transfers' | 'gallery_staff'>;
 
 export const SALE_MODES = ['auction', 'sell_now', 'gallery', 'private', 'hybrid'];
+/** Lots that everybody may see. Before `catalogued` a lot is between the seller, the gallery and the staff. */
+export const PUBLIC_LOT_STATUSES = ['catalogued', 'scheduled', 'active', 'sold', 'unsold'] as const;
 const PRICES = ['reserve_price_cents', 'starting_bid_cents', 'buy_now_price_cents', 'estimate_low_cents', 'estimate_high_cents'] as const;
 export type LotPrices = Partial<Record<typeof PRICES[number], number | null>>;
 

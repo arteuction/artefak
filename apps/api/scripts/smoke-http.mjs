@@ -124,6 +124,13 @@ try {
   const auctions = await (await call('GET', '/api/v1/auctions')).text();
   check(/"id":\d+/.test(auctions), 'ids are JSON numbers');
 
+  // ArtMetro clients use the Laravel address, and museum viewers run on other sites.
+  const label = await call('GET', '/api/artifacts/unknown');
+  check(label.status === 404 && (await label.text()).includes('Artifact not found'), 'ArtMetro answers at its Laravel address');
+  await db.artworks.update({ where: { id: artwork.id }, data: { status: 'listed' } });
+  const manifest = await call('GET', '/api/v1/artworks/smoke-artwork/iiif/manifest', { headers: { origin: 'https://museum.test' } });
+  check(manifest.status === 200 && manifest.headers.get('access-control-allow-origin') === '*', `other sites can read the IIIF manifest: ${manifest.status}`);
+
   for (const route of routes) {
     const path = route.replace(/\{[^}]+\}/g, '1');
     let status;

@@ -1,4 +1,6 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
 
 /** Laravel stores the model class as the type. Both applications read the same rows. */
@@ -136,26 +138,24 @@ export class ProfileService {
   }
 
   /** Offers on the lots that the user sells. */
-  async getGalleryOffers(userId: number, page = 1, perPage = 20) {
-    const where = { art_lots: { consignor_id: BigInt(userId) } };
-    const [data, total] = await this.prisma.$transaction([
-      this.prisma.sell_now_offers.findMany({
-        where,
-        select: {
-          id: true, art_lot_id: true, buyer_id: true, offered_price_cents: true, counter_price_cents: true, agreed_price_cents: true,
-          currency: true, status: true, expires_at: true, notes: true, created_at: true,
-          art_lots: { select: { artworks: { select: { id: true, title: true, slug: true } } } },
-        },
-        orderBy: [{ created_at: 'desc' }],
-        skip: (page - 1) * perPage,
-        take: perPage,
-      }),
-      this.prisma.sell_now_offers.count({ where }),
-    ]);
-    return {
-      data: data.map(({ art_lots, ...offer }) => ({ ...offer, artwork: art_lots.artworks })),
-      meta: { current_page: page, last_page: Math.max(1, Math.ceil(total / perPage)), per_page: perPage, total },
-    };
+  getMyOffers(userId: number, page = 1, perPage = 20) {
+    return this.offers({ buyer_id: BigInt(userId) }, page, perPage);
+  }
+
+  getGalleryOffers(userId: number, page = 1, perPage = 20) {
+    return this.offers({ art_lots: { consignor_id: BigInt(userId) } }, page, perPage);
+  }
+
+  private async offers(where: Prisma.sell_now_offersWhereInput, page: number, per_page: number) {
+    const { data, meta } = await paged(this.prisma.sell_now_offers, {
+      where, orderBy: [{ created_at: 'desc' }],
+      select: {
+        id: true, art_lot_id: true, buyer_id: true, offered_price_cents: true, counter_price_cents: true, agreed_price_cents: true,
+        currency: true, status: true, expires_at: true, notes: true, created_at: true, updated_at: true,
+        art_lots: { select: { artworks: { select: { id: true, title: true, slug: true } } } },
+      },
+    }, { page, per_page });
+    return { data: data.map(({ art_lots, ...offer }) => ({ ...offer, artwork: art_lots.artworks })), meta };
   }
 
   async getWonItems(userId: number, page = 1, perPage = 20) {

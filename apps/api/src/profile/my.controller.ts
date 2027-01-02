@@ -2,7 +2,7 @@
  * /my/* routes — mirrors /me/* Laravel paths for parity.
  * The canonical NestJS paths use /me/*; these aliases satisfy the parity check.
  */
-import { Controller, Get, Post, Patch, Body, UseGuards, HttpCode, Query, DefaultValuePipe, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Body, Header, UseGuards, HttpCode, Query, DefaultValuePipe, ParseIntPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -20,14 +20,14 @@ export class MyController {
     private readonly governanceService: GovernanceService,
   ) {}
 
-  @Get('my/export') @ApiOperation({ summary: 'Export user data (GDPR Art. 20)' })
+  @Get('my/export') @Header('Content-Disposition', 'attachment; filename="arteuction-export.json"') @ApiOperation({ summary: 'Export user data (GDPR Art. 20)' })
   export(@CurrentUser() user: AuthenticatedUser) { return this.governanceService.exportData(user.id); }
 
   @Get('my/consents') @ApiOperation({ summary: 'List my consents' })
   consents(@CurrentUser() user: AuthenticatedUser) { return this.governanceService.myConsents(user.id); }
 
   @Post('my/erasure-request') @HttpCode(200) @ApiOperation({ summary: 'Request data erasure (GDPR Art. 17)' })
-  erasure(@CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) { return this.governanceService.requestErasure(user.id, body['reason'] as string | undefined); }
+  erasure(@CurrentUser() user: AuthenticatedUser) { return this.governanceService.requestErasure(user.id); }
 
   @Get('my/artworks') @ApiOperation({ summary: "List my artworks" })
   artworks(@CurrentUser() user: AuthenticatedUser, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1, @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20) {
@@ -45,7 +45,9 @@ export class MyController {
   }
 
   @Get('my/sell-now-offers') @ApiOperation({ summary: "List my sell-now offers" })
-  sellNowOffers(@CurrentUser() user: AuthenticatedUser) { return { data: [] }; }
+  sellNowOffers(@CurrentUser() user: AuthenticatedUser, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1, @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20) {
+    return this.profileService.getMyOffers(user.id, page, perPage);
+  }
 
   @Get('my/gallery-offers') @ApiOperation({ summary: "List my gallery offers" })
   galleryOffers(@CurrentUser() user: AuthenticatedUser, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1, @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20) {

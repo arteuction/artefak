@@ -3,7 +3,7 @@
  *
  * Requires DATABASE_URL pointing to a migrated database named exactly arteuction_test.
  */
-import { ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/auth.types';
 import { ConsignmentService } from '../consignment/consignment.service';
 import { DisputeService } from '../dispute/dispute.service';
@@ -118,12 +118,19 @@ describeWithDb('Lots, consignments and disputes on MariaDB', () => {
       await expect(lots.updateArtLot(id, owner, { starting_bid_cents: 1 })).rejects.toThrow(UnprocessableEntityException);
     });
 
-    it('never shows the reserve price or unpublished lots to the public', async () => {
+    it('never shows the reserve price, and unpublished lots only to those who work on them', async () => {
       const id = await draftLot({ reserve_price_cents: 123_456 });
-      expect(await lots.getPublicArtLot(id)).not.toHaveProperty('reserve_price_cents');
-      const listed = await lots.listArtLots({ status: 'draft' });
-      expect(listed.data).toEqual([]);
-      expect(await lots.listBids(id)).toEqual({ data: [], meta: { total: 0 } });
+      const guest = null; const stranger = { ...owner, id: 999_999_999 };
+      for (const viewer of [guest, stranger])
+        for (const read of [() => lots.getPublicArtLot(id, viewer), () => lots.listBids(id, viewer), () => lots.getProvenance(id, viewer)])
+          await expect(read()).rejects.toThrow(NotFoundException);
+      expect((await lots.listArtLots({ status: 'draft' })).data).toEqual([]);
+      expect(await lots.getPublicArtLot(id, owner)).not.toHaveProperty('reserve_price_cents');
+      expect(await lots.listBids(id, owner)).toEqual({ data: [], meta: { total: 0 } });
+
+      await db.art_lots.update({ where: { id: BigInt(id) }, data: { status: 'catalogued' } });
+      expect(await lots.getPublicArtLot(id, guest)).toMatchObject({ status: 'catalogued' });
+      expect(await lots.getPublicArtLot(id, guest)).not.toHaveProperty('reserve_price_cents');
     });
 
     it('the seller sees all offers on the lot', async () => {

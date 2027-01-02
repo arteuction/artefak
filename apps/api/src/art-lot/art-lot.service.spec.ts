@@ -69,12 +69,6 @@ describe('Phase 0.3V — ArtLotService', () => {
     await expect(svc.getArtLot('999')).rejects.toThrow(NotFoundException);
   });
 
-  it('AL11: getProvenance — found: returns empty provenance array', async () => {
-    mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
-    const result = await svc.getProvenance('1');
-    expect(Array.isArray(result)).toBe(true);
-  });
-
   it('AL13: listSellNowOffers — admin: returns all offers', async () => {
     mockPrisma.art_lots.findFirst.mockResolvedValueOnce(STUB_LOT);
     mockPrisma.sell_now_offers.findMany.mockResolvedValueOnce([{ id: BigInt(1) }, { id: BigInt(2) }]);

@@ -58,12 +58,12 @@ export class CollectionService {
     const collection = await this.getCollection(idOrSlug);
 
     const items = await this.prisma.collection_artworks.findMany({
-      where: { collection_id: collection.id },
+      where: { collection_id: collection.id, artworks: { deleted_at: null, status: { notIn: ['draft', 'archived'] } } },
       select: {
         artworks: {
           select: {
             id: true, title: true, slug: true, medium: true, status: true,
-            primary_image_key: true, year_created: true,
+            year_created: true,
           },
         },
         position: true,
