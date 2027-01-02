@@ -9,6 +9,7 @@ const PROFILES: Record<string, { artist: number; fund: number; ops: number }> = 
   library_80_10_10:      { artist: 8000, fund: 1000, ops: 1000 },
 };
 
+export const SPLIT_PROFILE_KEYS = Object.keys(PROFILES);
 export const SPLIT_PROFILE_VERSION = 1;
 
 export class SplitProfile {

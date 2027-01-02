@@ -1,6 +1,7 @@
 import { Money } from './money';
 
-export type RecipientType = 'artist' | 'gallery' | 'fund' | 'platform' | 'ngo';
+/** Exactly the settlement_lines.recipient_type enum; the database rejects anything else. */
+export type RecipientType = 'artist' | 'fund' | 'ops' | 'author' | 'co_author';
 
 export interface RecipientLine {
   type:            RecipientType;

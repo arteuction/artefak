@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
-import { APP_GUARD } from '@nestjs/core';
+import { ActorInterceptor } from './common/activity-log';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { S3Module } from './s3/s3.module';
 import { StripeModule } from './stripe/stripe.module';
@@ -31,23 +32,25 @@ import { BookCategoryModule } from './book-category/book-category.module';
 import { PayoutModule } from './payout/payout.module';
 import { SettlementModule } from './settlement/settlement.module';
 import { SchedulerModule } from './scheduler/scheduler.module';
+import { ArtmetroModule } from './artmetro/artmetro.module';
 import { AdminModule } from './admin/admin.module';
 import { GatewayModule } from './realtime/gateway.module';
+import { SiteModule } from './site/site.module';
 import { HealthController } from './health.controller';
 import { AuctionService } from './auction/auction.service';
-import { PrismaService } from './prisma.service';
+import { PrismaModule } from './prisma.module';
 import { ConfigValidationService } from './config-validation.service';
 
 @Module({
   imports: [
-    ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
-    S3Module, StripeModule, EmailModule, GatewayModule, AuthModule, LibraryModule, AuctionModule, ProfileModule, ArtworkModule, GalleryModule, ArtistModule, CollectionModule, SellNowModule, ArtLotModule, VenueModule, ExhibitionModule, DisputeModule, DonationModule, ConsignmentModule, ImpactModule, DonationRecipientModule, OwnershipTransferModule, ReserveModule, SearchModule, InstitutionModule, ArtistApplicationModule, GovernanceModule, BookCategoryModule, PayoutModule, AdminModule, SettlementModule, SchedulerModule],
+    ThrottlerModule.forRoot([{ ttl: 60_000, limit: Number(process.env.THROTTLE_LIMIT ?? 120) }]),
+    PrismaModule, S3Module, StripeModule, EmailModule, GatewayModule, AuthModule, LibraryModule, AuctionModule, ProfileModule, ArtworkModule, GalleryModule, ArtistModule, CollectionModule, SellNowModule, ArtLotModule, VenueModule, ExhibitionModule, DisputeModule, DonationModule, ConsignmentModule, ImpactModule, DonationRecipientModule, OwnershipTransferModule, ReserveModule, SearchModule, InstitutionModule, ArtistApplicationModule, GovernanceModule, BookCategoryModule, PayoutModule, AdminModule, ArtmetroModule, SettlementModule, SchedulerModule, SiteModule],
   controllers: [HealthController],
   providers: [
     AuctionService,
-    PrismaService,
     ConfigValidationService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_INTERCEPTOR, useClass: ActorInterceptor },
   ],
 })
 export class AppModule {}

@@ -53,7 +53,7 @@ const prismaMock = {
   artworks: { findMany: emptyFindMany, count: emptyCount, findFirst: async () => ({ id: BigInt(1), title: 'Test', slug: '1', user_id: BigInt(1), status: 'published', deleted_at: null }), findUnique: async () => ({ id: BigInt(1), rights_statement: null, license_spdx: null, provenance: null }), create: async () => ({ id: BigInt(1) }), update: async () => ({ id: BigInt(1) }) },
   art_lots: { findMany: emptyFindMany },
   galleries: { findMany: emptyFindMany, count: emptyCount, findUnique: async () => ({ id: BigInt(1), name: 'Test Gallery', slug: '1', type: 'private', status: 'active', gallery_staff: [] }), create: async () => ({ id: BigInt(1) }), update: async () => ({ id: BigInt(1) }) },
-  gallery_staff: { findMany: emptyFindMany, findFirst: notFound, create: async () => ({ id: BigInt(1) }), update: async () => ({ id: BigInt(1) }), delete: async () => ({}) },
+  gallery_staff: { findMany: emptyFindMany, findFirst: async () => null, create: async () => ({ id: BigInt(1) }), update: async () => ({ id: BigInt(1) }), delete: async () => ({}) },
   artist_profiles: { findMany: emptyFindMany, count: emptyCount, findUnique: notFound, findFirst: async () => ({ id: 1, display_name: 'Test Artist', slug: 'test-artist', bio: null, website: null, instagram_handle: null, status: 'active', terms_accepted_at: null, created_at: new Date() }), create: async () => ({ id: 1 }), update: async () => ({ id: 1 }) },
   collections: { findMany: emptyFindMany, count: emptyCount, findFirst: notFound },
   collection_artworks: { findMany: emptyFindMany, aggregate: async () => ({ _max: { position: 0 } }), create: async () => ({ id: 1 }), findFirst: notFound, delete: async () => ({}) },
@@ -143,14 +143,10 @@ const PUBLIC_ROUTES = [
   'GET /api/v1/institutions',
   // Governance (public policy list)
   'GET /api/v1/governance/policies',
-  // Active consignments (public)
-  'GET /api/v1/active-consignments',
   // Book categories (public)
   'GET /api/v1/book-categories',
   // Book reviews (public)
   'GET /api/v1/books/test/reviews',
-  // Auction items bid-history (public)
-  'GET /api/v1/auction-items/1/bid-history',
   // Search show (public)
   'GET /api/v1/search/artworks/1',
   // Artwork sdg-claim show (public)
@@ -164,13 +160,13 @@ const PUBLIC_ROUTES = [
   'GET /api/v1/lots/1/qr',
   // ArtMetro legacy stubs (public)
   'GET /api/v1/artmetro/artifacts/test-token',
-  // Artwork image URL (public, returns 403 for non-active but not 404)
-  'GET /api/v1/artworks/1/images/url',
 ];
 
 const AUTH_ROUTES = [
+  'GET /api/v1/artworks/1/images/url',
   'GET /api/v1/me',
   'GET /api/v1/me/bids',
+  'GET /api/v1/auction-items/1/bid-history',
   'GET /api/v1/me/watchlist',
   'GET /api/v1/me/collections',
   'GET /api/v1/me/consignments',
@@ -198,6 +194,7 @@ const AUTH_ROUTES = [
   'GET /api/v1/payouts/gallery/1',
   // Ops (stub)
   'GET /api/v1/ops/summary',
+  'GET /api/v1/ops/alerts',
   'GET /api/v1/ops/pending-events',
   'GET /api/v1/ops/failed-outbox',
   'GET /api/v1/ops/open-reserves',
@@ -248,16 +245,22 @@ describe('Phase 0.3T — Route inventory', () => {
     await app.close();
   });
 
-  it.each(PUBLIC_ROUTES)('RI-public: %s is registered (not 404)', async (route) => {
-    const [method, url] = route.split(' ');
-    const res = await app.inject({ method: method as 'GET', url });
-    expect(res.statusCode).not.toBe(404);
+  // A route that exists may still answer 404 for a record that the mock does not have.
+  // Only the router itself answers "Cannot GET …".
+  const isMissing = (res: { statusCode: number; payload: string }) => res.statusCode === 404 && res.payload.includes('Cannot GET ');
+
+  it('RI-0: an unknown address is recognised as missing', async () => {
+    expect(isMissing(await app.inject({ method: 'GET', url: '/api/v1/no-such-route' }))).toBe(true);
   });
 
-  it.each(AUTH_ROUTES)('RI-auth: %s is registered (not 404)', async (route) => {
+  it.each(PUBLIC_ROUTES)('RI-public: %s is registered', async (route) => {
+    const [method, url] = route.split(' ');
+    expect(isMissing(await app.inject({ method: method as 'GET', url }))).toBe(false);
+  });
+
+  it.each(AUTH_ROUTES)('RI-auth: %s is registered', async (route) => {
     const [method, url] = route.split(' ');
     const token = makeToken('user');
-    const res = await app.inject({ method: method as 'GET', url, headers: { authorization: `Bearer ${token}` } });
-    expect(res.statusCode).not.toBe(404);
+    expect(isMissing(await app.inject({ method: method as 'GET', url, headers: { authorization: `Bearer ${token}` } }))).toBe(false);
   });
 });

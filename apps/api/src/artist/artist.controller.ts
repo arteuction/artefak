@@ -1,6 +1,7 @@
 import { Controller, Get, Param, Query, ParseIntPipe, DefaultValuePipe } from '@nestjs/common';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ArtistService, ArtistsQuery } from './artist.service';
+import { ListQueryPipe } from '../common/list-query';
 
 @ApiTags('artists')
 @Controller('artists')
@@ -9,14 +10,14 @@ export class ArtistController {
 
   @Get()
   @ApiOperation({ summary: 'List approved artists' })
-  list(@Query() query: ArtistsQuery) {
+  list(@Query(ListQueryPipe) query: ArtistsQuery) {
     return this.artistService.listArtists(query);
   }
 
   @Get(':artist')
-  @ApiOperation({ summary: 'Get artist profile by ID or slug' })
-  show(@Param('artist') artist: string) {
-    return this.artistService.getArtist(artist);
+  @ApiOperation({ summary: 'Page of an artist: profile, works for sale and last sales' })
+  show(@Param('artist') artist: string, @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1) {
+    return this.artistService.showArtist(artist, page);
   }
 
   @Get(':artist/artworks')

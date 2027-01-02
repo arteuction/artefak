@@ -1,37 +1,62 @@
-import { Injectable, NotFoundException, ForbiddenException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, BadRequestException, UnprocessableEntityException } from '@nestjs/common';
+import { recordAudit } from '../admin/audit';
+import { logged, loggedCreate } from '../common/activity-log';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
-import { S3Service } from '../s3/s3.service';
+import { assertSameEdition, PUBLIC_LOT_STATUSES } from '../art-lot/lot-rules';
+import type { PublicArtwork } from './museum-formats';
+import { ARTWORK_EVIDENCE_TYPES, ARTWORK_FIELDS, artworkInput, artworkSlug, artworkView, MEDIUMS, WITH_ARTIST } from './artwork-view';
+import { moment, oneOf, optionalDay, optionalText, optionalWhole, text, whole } from '../common/input';
+import { containing } from '../common/paged';
 
 export interface ArtworksQuery {
   status?: string;
   medium?: string;
+  artist_id?: string;
+  /** Part of the title. `search` is the name that the website uses, `q` that of Laravel. */
+  search?: string;
+  q?: string;
   page?: number;
   perPage?: number;
 }
 
+export interface Viewer { id: number; role: string }
+
+type Json = Record<string, unknown>;
+
+const REVISION_REASONS = ['initial', 'correction', 'restoration_documented', 'attribution_updated', 'provenance_expanded', 'certificate_added'] as const;
+
+/** A name from the SPDX list, such as CC-BY-4.0. It goes into the formats for museums, which only know those. */
+function licence(value: unknown): string | null {
+  const name = optionalText(value, 'license_spdx', 100);
+  if (name !== null && !/^[A-Za-z0-9][A-Za-z0-9.+-]*(\s+WITH\s+[A-Za-z0-9][A-Za-z0-9.+-]*)?$/.test(name)) throw new UnprocessableEntityException('license_spdx must be a name such as CC-BY-4.0.');
+  return name;
+}
+
+const HIDDEN_STATUSES = ['draft', 'archived'];
+const isStaff = (user: Viewer | null) => user?.role === 'admin' || user?.role === 'operator';
+const canEdit = (artwork: { user_id: bigint }, user: Viewer | null) =>
+  isStaff(user) || (user !== null && Number(artwork.user_id) === user.id);
+
 @Injectable()
 export class ArtworkService {
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly s3: S3Service,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   async listArtworks(query: ArtworksQuery = {}) {
-    const { status, medium, page = 1, perPage = 20 } = query;
+    const { status, medium, artist_id: artistId, search = query.q, page = 1, perPage = 20 } = query;
     const skip = (page - 1) * perPage;
 
-    const where: Record<string, unknown> = { deleted_at: null };
-    if (status) where['status'] = status;
-    if (medium) where['medium'] = medium;
+    const where: Record<string, unknown> = { deleted_at: null, status: { notIn: HIDDEN_STATUSES } };
+    if (status) where['status'] = HIDDEN_STATUSES.includes(status) ? { in: [] } : oneOf(status, 'status', ['listed', 'in_auction', 'sold']);
+    if (medium) where['medium'] = oneOf(medium, 'medium', MEDIUMS);
+    if (artistId) where['user_id'] = /^\d{1,18}$/.test(artistId) ? BigInt(artistId) : { in: [] };
+    if (search) where['title'] = containing(String(search));
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.artworks.findMany({
         where,
-        select: {
-          id: true, title: true, slug: true, medium: true, status: true,
-          primary_image_key: true, year_created: true, created_at: true,
-        },
-        orderBy: [{ created_at: 'desc' }],
+        select: ARTWORK_FIELDS,
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
         skip,
         take: perPage,
       }),
@@ -39,7 +64,7 @@ export class ArtworkService {
     ]);
 
     return {
-      data,
+      data: data.map(artworkView),
       meta: {
         current_page: page,
         last_page: Math.max(1, Math.ceil(total / perPage)),
@@ -47,6 +72,27 @@ export class ArtworkService {
         total,
       },
     };
+  }
+
+  /** Drafts and archived works are visible only to their owner and staff. `user` is null for guests. */
+  async getVisibleArtwork(idOrSlug: string, user: Viewer | null) {
+    const artwork = await this.getArtwork(idOrSlug);
+    if (HIDDEN_STATUSES.includes(artwork.status) && !canEdit(artwork, user)) throw new ForbiddenException();
+    return artwork;
+  }
+
+  /** The owner, admins and operators may change an artwork (Laravel ArtworkPolicy). */
+  async getEditableArtwork(idOrSlug: string, userId: number, role: string) {
+    const artwork = await this.getArtwork(idOrSlug);
+    if (!canEdit(artwork, { id: userId, role })) throw new ForbiddenException();
+    return artwork;
+  }
+
+  /** The artwork for its page. Others do not learn where the original image is stored. */
+  async showArtwork(idOrSlug: string, user: Viewer | null) {
+    const { id } = await this.getVisibleArtwork(idOrSlug, user);
+    const { primary_image_key, ...artwork } = await this.prisma.artworks.findUniqueOrThrow({ where: { id }, include: WITH_ARTIST });
+    return { ...artworkView(artwork), ...(canEdit(artwork, user) ? { primary_image_key } : {}) };
   }
 
   async getArtwork(idOrSlug: string) {
@@ -62,203 +108,238 @@ export class ArtworkService {
     return artwork;
   }
 
-  async createArtwork(userId: number, dto: { title: string; slug: string; medium?: string; description?: string; year_created?: number; dimensions?: string }) {
-    return this.prisma.artworks.create({
-      data: {
-        user_id: BigInt(userId),
-        title: dto.title,
-        slug: dto.slug,
-        medium: (dto.medium as any) ?? 'painting',
-        description: dto.description ?? null,
-        year_created: dto.year_created ?? null,
-        dimensions: dto.dimensions ?? null,
-        status: 'draft',
-      },
-      select: { id: true, title: true, slug: true, medium: true, status: true, created_at: true },
-    });
+  async createArtwork(userId: number, dto: Record<string, unknown>) {
+    const { title, ...data } = artworkInput({ ...dto, title: dto?.title ?? null }) as Prisma.artworksUncheckedCreateInput;
+    const now = new Date();
+    return this.saved(() => loggedCreate(this.prisma, 'artworks', (tx) => tx.artworks.create({
+      data: { medium: 'other', ...data, title, slug: artworkSlug(dto.slug, title), user_id: BigInt(userId), status: 'draft', created_at: now, updated_at: now },
+      select: ARTWORK_FIELDS,
+    })));
   }
 
-  async updateArtwork(idOrSlug: string, userId: number, role: string, dto: { title?: string; description?: string; dimensions?: string; year_created?: number }) {
-    const artwork = await this.getArtwork(idOrSlug);
-    if (role !== 'admin' && Number(artwork.user_id) !== userId) throw new ForbiddenException();
-    return this.prisma.artworks.update({
-      where: { id: artwork.id },
-      data: {
-        ...(dto.title !== undefined ? { title: dto.title } : {}),
-        ...(dto.description !== undefined ? { description: dto.description } : {}),
-        ...(dto.dimensions !== undefined ? { dimensions: dto.dimensions } : {}),
-        ...(dto.year_created !== undefined ? { year_created: dto.year_created } : {}),
-      },
-      select: { id: true, title: true, slug: true, status: true, updated_at: true },
-    });
+  async updateArtwork(idOrSlug: string, userId: number, role: string, dto: Record<string, unknown>) {
+    const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
+    const fields = artworkInput(dto, artwork);
+    return this.saved(() => this.prisma.$transaction(async (db) => {
+      await assertSameEdition(db, artwork.id, fields);
+      return logged(db, 'artworks', artwork.id, (tx) => tx.artworks.update({
+        where: { id: artwork.id }, data: { ...fields, updated_at: new Date() }, select: ARTWORK_FIELDS,
+      }));
+    }, { isolationLevel: 'ReadCommitted' }));
+  }
+
+  private async saved<T extends Parameters<typeof artworkView>[0]>(write: () => Promise<T>) {
+    try {
+      return artworkView(await write());
+    } catch (err: any) {
+      if (err?.code === 'P2002') throw new UnprocessableEntityException('This slug is already used.');
+      throw err;
+    }
   }
 
   async submitArtwork(idOrSlug: string, userId: number, role: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    if (role !== 'admin' && Number(artwork.user_id) !== userId) throw new ForbiddenException();
-    return this.prisma.artworks.update({
+    const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
+    if (artwork.status !== 'draft') throw new UnprocessableEntityException('Only draft artworks can be submitted.');
+    return logged(this.prisma, 'artworks', artwork.id, (tx) => tx.artworks.update({
       where: { id: artwork.id },
-      data: { status: 'review' as any },
+      data: { status: 'listed', updated_at: new Date() },
       select: { id: true, status: true, updated_at: true },
-    });
+    }));
   }
 
-  async listEvidence(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
+  /** Guests and users see only verified public evidence; staff see all. */
+  async listEvidence(idOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(idOrSlug, user);
     return this.prisma.artwork_evidence.findMany({
-      where: { artwork_id: artwork.id },
-      select: { id: true, type: true, issuer: true, verification_status: true, visibility: true, created_at: true },
-      orderBy: [{ created_at: 'desc' }],
+      where: { artwork_id: artwork.id, ...(isStaff(user) ? {} : { verification_status: 'verified', visibility: 'public' }) },
+      select: { id: true, type: true, issuer: true, issued_at: true, verification_status: true, visibility: true, created_at: true, ...(isStaff(user) && { document_path: true, notes: true }) },
+      orderBy: [{ issued_at: 'desc' }, { id: 'desc' }],
     });
   }
 
-  async createEvidence(idOrSlug: string, _userId: number, dto: { type: string; issuer?: string; notes?: string }) {
-    const artwork = await this.getArtwork(idOrSlug);
+  async createEvidence(idOrSlug: string, userId: number, role: string, dto: Record<string, unknown>) {
+    const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
+    const now = new Date();
     return this.prisma.artwork_evidence.create({
       data: {
         artwork_id: artwork.id,
-        type: dto.type as any,
-        issuer: dto.issuer ?? null,
-        notes: dto.notes ?? null,
+        type: oneOf(dto?.type, 'type', ARTWORK_EVIDENCE_TYPES),
+        issuer: optionalText(dto.issuer, 'issuer', 200),
+        issued_at: optionalDay(dto.issued_at, 'issued_at'),
+        document_path: optionalText(dto.document_path, 'document_path', 500),
+        notes: optionalText(dto.notes, 'notes', 2000),
+        created_at: now, updated_at: now,
       },
-      select: { id: true, type: true, issuer: true, verification_status: true, created_at: true },
+      select: { id: true, type: true, issuer: true, issued_at: true, verification_status: true, created_at: true },
     });
   }
 
-  async listSdgClaims(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
+  /** Others see only approved claims; the owner and staff see all. */
+  async listSdgClaims(idOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(idOrSlug, user);
     return this.prisma.artwork_sdg_claims.findMany({
-      where: { artwork_id: artwork.id },
+      where: { artwork_id: artwork.id, ...(canEdit(artwork, user) ? {} : { status: 'approved' }) },
       select: { id: true, sdg_number: true, status: true, created_at: true },
       orderBy: [{ created_at: 'desc' }],
     });
   }
 
-  async getLinkedArt(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return { '@context': 'https://linked.art/ns/v1/linked-art.json', id: `/artworks/${artwork.id}`, type: 'HumanMadeObject' };
+  /** A listed artwork for public formats. Everything else is hidden from them. */
+  async getListed(idOrSlug: string): Promise<PublicArtwork> {
+    const { id, status } = await this.getArtwork(idOrSlug);
+    if (status !== 'listed') throw new NotFoundException(`Artwork "${idOrSlug}" not found`);
+    return this.prisma.artworks.findUniqueOrThrow({
+      where: { id },
+      select: {
+        id: true, slug: true, title: true, medium: true, description: true, year_created: true, license_spdx: true, rights_statement: true,
+        primary_image_status: true, image_derivatives: true, users: { select: { name: true } },
+      },
+    });
   }
 
-  async getEdm(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return { type: 'ProvidedCHO', identifier: String(artwork.id) };
-  }
-
-  async getIiifManifest(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return { '@context': 'http://iiif.io/api/presentation/3/context.json', id: `/artworks/${artwork.id}/iiif/manifest`, type: 'Manifest' };
-  }
-
-  async getIiifInfo(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return { '@context': 'http://iiif.io/api/image/3/context.json', id: `/artworks/${artwork.id}/iiif/info.json`, type: 'ImageService3' };
-  }
-
-  async getRights(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
+  async getRights(idOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(idOrSlug, user);
     const row = await this.prisma.artworks.findUnique({
       where: { id: artwork.id },
-      select: { id: true, rights_statement: true, license_spdx: true, provenance: true },
+      select: { id: true, rights_statement: true, license_spdx: true, resale_royalty_bps: true, provenance: true },
     });
     return {
       artwork_id:       artwork.id,
       rights_statement: row?.rights_statement ?? null,
       license_spdx:     row?.license_spdx     ?? null,
+      resale_royalty_bps: row?.resale_royalty_bps ?? null,
       provenance:       row?.provenance        ?? null,
     };
   }
 
-  async updateRights(idOrSlug: string, _userId: number, role: string, dto: { rights_statement?: string; license_spdx?: string; provenance?: string }) {
-    if (role !== 'admin' && role !== 'operator') throw new ForbiddenException('Insufficient permissions');
+  /** The owner or an admin, not operators (Laravel RightsController). */
+  async updateRights(idOrSlug: string, userId: number, role: string, dto: Json) {
     const artwork = await this.getArtwork(idOrSlug);
-    const updated = await this.prisma.artworks.update({
-      where: { id: artwork.id },
-      data:  {
-        ...(dto.rights_statement !== undefined ? { rights_statement: dto.rights_statement } : {}),
-        ...(dto.license_spdx     !== undefined ? { license_spdx:     dto.license_spdx     } : {}),
-        ...(dto.provenance       !== undefined ? { provenance:       dto.provenance       } : {}),
-      },
-      select: { id: true, rights_statement: true, license_spdx: true, provenance: true, updated_at: true },
-    });
+    if (role !== 'admin' && Number(artwork.user_id) !== userId) throw new ForbiddenException('Only the artist or an admin may update rights.');
+    const data = {
+      ...(dto?.rights_statement !== undefined && { rights_statement: optionalText(dto.rights_statement, 'rights_statement', 512) }),
+      ...(dto?.license_spdx !== undefined && { license_spdx: licence(dto.license_spdx) }),
+      ...(dto?.resale_royalty_bps !== undefined && { resale_royalty_bps: optionalWhole(dto.resale_royalty_bps, 'resale_royalty_bps', 0, 5000) }),
+      ...(dto?.provenance !== undefined && { provenance: optionalText(dto.provenance, 'provenance', 255) }),
+    };
+    const updated = await logged(this.prisma, 'artworks', artwork.id, (tx) => tx.artworks.update({
+      where: { id: artwork.id }, data: { ...data, updated_at: new Date() },
+      select: { id: true, rights_statement: true, license_spdx: true, resale_royalty_bps: true, provenance: true, updated_at: true },
+    }));
     return { artwork_id: artwork.id, ...updated };
   }
 
-  async getQr(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return { artwork_id: artwork.id, qr_url: `/artworks/${artwork.id}/qr.png` };
-  }
-
-  async listRevisions(idOrSlug: string) {
-    const artwork = await this.getArtwork(idOrSlug);
+  async listRevisions(idOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(idOrSlug, user);
     return this.prisma.artwork_revisions.findMany({
       where: { artwork_id: artwork.id },
       select: { id: true, artwork_id: true, version: true, status: true, reason: true, created_at: true },
-      orderBy: [{ created_at: 'desc' }],
+      orderBy: [{ version: 'desc' }],
     });
   }
 
-  async createRevision(idOrSlug: string, userId: number, dto: { title: string; version?: number; medium?: string; description?: string; reason?: string }) {
-    const artwork = await this.getArtwork(idOrSlug);
-    const lastRevision = await this.prisma.artwork_revisions.findFirst({ where: { artwork_id: artwork.id }, orderBy: [{ version: 'desc' }] });
-    const nextVersion = lastRevision ? Number(lastRevision.version) + 1 : 1;
-    return this.prisma.artwork_revisions.create({
-      data: {
-        artwork_id: artwork.id,
-        revised_by: BigInt(userId),
-        version: nextVersion,
-        title: dto.title,
-        medium: dto.medium,
-        description: dto.description,
-        reason: (dto.reason as any) ?? 'correction',
-      },
-      select: { id: true, artwork_id: true, version: true, status: true, created_at: true },
-    });
+  /** A record of the work as it was described at one time. A sale refers to it. */
+  async createRevision(idOrSlug: string, userId: number, role: string, dto: Json) {
+    const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
+    const data = {
+      title: text(dto?.title, 'title', 255), reason: oneOf(dto.reason, 'reason', REVISION_REASONS),
+      year_created: optionalWhole(dto.year_created, 'year_created', 1000, 2100), medium: optionalText(dto.medium, 'medium', 200),
+      dimensions_notes: optionalText(dto.dimensions_notes, 'dimensions_notes', 200), description: optionalText(dto.description, 'description', 15_000),
+      edition_info: optionalText(dto.edition_info, 'edition_info', 100),
+    };
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM artworks WHERE id = ${artwork.id} FOR UPDATE`; // two people at once would take the same version
+      const last = await tx.artwork_revisions.findFirst({ where: { artwork_id: artwork.id }, orderBy: [{ version: 'desc' }], select: { version: true } });
+      const now = new Date();
+      return tx.artwork_revisions.create({
+        data: { ...data, artwork_id: artwork.id, revised_by: BigInt(userId), version: (last?.version ?? 0) + 1, status: 'draft', created_at: now, updated_at: now },
+      });
+    }, { isolationLevel: 'ReadCommitted' });
   }
 
-  async activateRevision(idOrSlug: string, revisionId: number, _userId: number, role: string) {
-    if (role !== 'admin' && role !== 'operator') throw new ForbiddenException('Insufficient permissions');
-    const artwork = await this.getArtwork(idOrSlug);
+  async activateRevision(idOrSlug: string, revisionId: number, userId: number, role: string) {
+    const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
     const revision = await this.prisma.artwork_revisions.findFirst({ where: { id: BigInt(revisionId), artwork_id: artwork.id } });
     if (!revision) throw new NotFoundException(`Revision ${revisionId} not found`);
-    return this.prisma.artwork_revisions.update({
-      where: { id: revision.id },
-      data: { status: 'active' as any },
-      select: { id: true, artwork_id: true, version: true, status: true, updated_at: true },
+    if (revision.status !== 'draft' && revision.status !== 'active') {
+      throw new UnprocessableEntityException(`Cannot activate a revision with status '${revision.status}'.`);
+    }
+    // An artwork has one active revision, so the previous one is superseded.
+    const [, activated] = await this.prisma.$transaction([
+      this.prisma.artwork_revisions.updateMany({
+        where: { artwork_id: artwork.id, status: 'active', id: { not: revision.id } },
+        data: { status: 'superseded', updated_at: new Date() },
+      }),
+      this.prisma.artwork_revisions.update({
+        where: { id: revision.id },
+        data: { status: 'active', effective_from: revision.effective_from ?? new Date(), updated_at: new Date() },
+        select: { id: true, artwork_id: true, version: true, status: true, updated_at: true },
+      }),
+    ]);
+    return activated;
+  }
+
+  /**
+   * How the work serves one of the 17 goals of the United Nations. There is one claim for each goal: sending it again
+   * replaces the text, and staff must look at it again, also when they had approved the old one.
+   */
+  async createSdgClaim(idOrSlug: string, userId: number, role: string, dto: Json) {
+    const artwork = await this.getEditableArtwork(idOrSlug, userId, role);
+    const sdg_number = whole(dto?.sdg_number, 'sdg_number', 1, 17);
+    const now = new Date();
+    const claim = {
+      rationale: text(dto.rationale, 'rationale', 5000), evidence: optionalText(dto.evidence, 'evidence', 5000),
+      status: 'pending' as const, reviewed_by: null, reviewed_at: null, review_note: null, updated_at: now,
+    };
+    const save = () => this.prisma.artwork_sdg_claims.upsert({
+      where: { artwork_id_sdg_number: { artwork_id: artwork.id, sdg_number } },
+      create: { artwork_id: artwork.id, sdg_number, ...claim, created_at: now }, update: claim,
+      select: { id: true, sdg_number: true, rationale: true, evidence: true, status: true, created_at: true, updated_at: true },
+    });
+    return save().catch((error) => { // the first claim for this goal was sent twice at once: replace the other one
+      if (error?.code !== 'P2002') throw error;
+      return save();
     });
   }
 
-  async createSdgClaim(idOrSlug: string, _userId: number, dto: { sdg_number: number; rationale: string }) {
-    const artwork = await this.getArtwork(idOrSlug);
-    return this.prisma.artwork_sdg_claims.create({
-      data: {
-        artwork_id: artwork.id,
-        sdg_number: dto.sdg_number,
-        rationale: dto.rationale,
-        status: 'pending' as any,
-      },
-      select: { id: true, sdg_number: true, status: true, created_at: true },
+  /** A claim of this artwork. Others see it only after it was approved. */
+  async getSdgClaim(artworkIdOrSlug: string, claimId: number, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(artworkIdOrSlug, user);
+    const claim = await this.prisma.artwork_sdg_claims.findFirst({
+      where: { id: BigInt(claimId), artwork_id: artwork.id, ...(canEdit(artwork, user) ? {} : { status: 'approved' }) },
     });
-  }
-
-  async getSdgClaim(_artworkIdOrSlug: string, claimId: string) {
-    const claim = await this.prisma.artwork_sdg_claims.findFirst({ where: { id: parseInt(claimId, 10) } });
     if (!claim) throw new NotFoundException(`SDG claim ${claimId} not found`);
-    return claim;
+    if (canEdit(artwork, user)) return claim;
+    const { id, artwork_id, sdg_number, rationale, status, created_at } = claim; // not the review and its evidence
+    return { id, artwork_id, sdg_number, rationale, status, created_at };
   }
 
-  async reviewSdgClaim(_artworkIdOrSlug: string, claimId: string, _userId: number, role: string, dto: { approved: boolean; notes?: string }) {
+  /**
+   * Staff decide once. The artist reads the note and can send a better text. They can also do that while somebody reads
+   * the old one, so the reviewer sends the `updated_at` of the text that they have read.
+   */
+  async reviewSdgClaim(artworkIdOrSlug: string, claimId: number, userId: number, role: string, dto: Json) {
     if (role !== 'admin' && role !== 'operator') throw new ForbiddenException();
-    const claim = await this.prisma.artwork_sdg_claims.findFirst({ where: { id: parseInt(claimId, 10) } });
-    if (!claim) throw new NotFoundException(`SDG claim ${claimId} not found`);
-    return this.prisma.artwork_sdg_claims.update({
-      where: { id: claim.id },
-      data: { status: (dto.approved ? 'approved' : 'rejected') as any },
-      select: { id: true, sdg_number: true, status: true, updated_at: true },
+    const decision = oneOf(dto?.decision, 'decision', ['approved', 'rejected']);
+    const review_note = optionalText(dto.review_note, 'review_note', 2000);
+    const read = dto.updated_at == null ? null : moment(dto.updated_at, 'updated_at');
+    const artwork = await this.getArtwork(artworkIdOrSlug);
+    const id = BigInt(claimId);
+    return this.prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const { count } = await tx.artwork_sdg_claims.updateMany({
+        where: { id, artwork_id: artwork.id, status: 'pending', ...(read && { updated_at: read }) }, data: { status: decision, reviewed_by: BigInt(userId), reviewed_at: now, review_note, updated_at: now },
+      });
+      const claim = await tx.artwork_sdg_claims.findFirst({ where: { id, artwork_id: artwork.id } });
+      if (!claim) throw new NotFoundException(`SDG claim ${claimId} not found`);
+      if (count === 0) throw new UnprocessableEntityException(claim.status === 'pending' ? 'The text was changed after you read it. Please read it again.' : `The claim is already '${claim.status}'.`);
+      await recordAudit(tx, userId, 'ArtworkSdgClaim', id, `sdg_claim.${decision}`, { sdg_number: claim.sdg_number, artwork_id: Number(artwork.id) });
+      return claim;
     });
   }
 
-  async getSalesHistory(artworkIdOrSlug: string) {
-    const artwork = await this.getArtwork(artworkIdOrSlug);
+  async getSalesHistory(artworkIdOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(artworkIdOrSlug, user);
     const data = await this.prisma.ownership_transfers.findMany({
       where: { art_lots: { artwork_id: artwork.id } },
       select: {
@@ -270,137 +351,18 @@ export class ArtworkService {
     return { data };
   }
 
-  private static readonly ALLOWED_IMAGE_TYPES = new Set([
-    'image/jpeg', 'image/png', 'image/webp', 'image/tiff',
-  ]);
-  private static readonly MAX_IMAGE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
+  async listArtLots(artworkIdOrSlug: string, user: Viewer | null = null) {
+    const artwork = await this.getVisibleArtwork(artworkIdOrSlug, user);
 
-  async presignImage(artworkIdOrSlug: string, userId: number, dto: { filename: string; content_type: string; size_bytes?: number }) {
-    const artwork = await this.getArtwork(artworkIdOrSlug);
-    if (Number(artwork.user_id) !== userId) throw new ForbiddenException('Only the artwork owner may upload images');
-
-    if (!ArtworkService.ALLOWED_IMAGE_TYPES.has(dto.content_type)) {
-      throw new BadRequestException(
-        `Unsupported image type "${dto.content_type}". Allowed: ${[...ArtworkService.ALLOWED_IMAGE_TYPES].join(', ')}`
-      );
-    }
-    if (dto.size_bytes !== undefined && dto.size_bytes > ArtworkService.MAX_IMAGE_SIZE_BYTES) {
-      throw new BadRequestException(`Image exceeds 50 MB limit (received ${dto.size_bytes} bytes)`);
-    }
-
-    // Upload to a private quarantine prefix — originals are never publicly accessible
-    // until content validation (magic bytes, decode check) has passed.
-    // See S3_SECURITY_VALIDATION.md for the full quarantine pipeline design.
-    const ext = dto.filename.split('.').pop() ?? 'bin';
-    const quarantineKey = `quarantine/${String(artwork.id)}/${Date.now()}.${ext}`;
-    const upload_url = this.s3.enabled
-      ? await this.s3.presignUpload(quarantineKey, dto.content_type)
-      : this.s3.stubUploadUrl(quarantineKey);
-    return { upload_url, key: quarantineKey, expires_in: 3600 };
-  }
-
-  async confirmImage(artworkIdOrSlug: string, userId: number, dto: { key: string }) {
-    const artwork = await this.getArtwork(artworkIdOrSlug);
-    if (Number(artwork.user_id) !== userId) throw new ForbiddenException('Only the artwork owner may confirm an upload');
-
-    // Validate the key belongs to this artwork's quarantine prefix
-    if (!dto.key.startsWith(`quarantine/${String(artwork.id)}/`)) {
-      throw new BadRequestException('key must be a quarantine key for this artwork');
-    }
-
-    // Image is uploaded but not yet verified — status remains pending_verification.
-    // It will not be served publicly until approveImage() is called by admin/operator
-    // after content validation (magic bytes, decode check).
-    await this.prisma.artworks.update({
-      where: { id: artwork.id },
-      data: {
-        primary_image_key: dto.key,
-        primary_image_status: 'processing' as any, // quarantine → processing → active
-        updated_at: new Date(),
-      },
-    });
-    return { confirmed: true, status: 'processing', updated_at: new Date().toISOString() };
-  }
-
-  /**
-   * Called by the image-processing worker (or admin override) after content validation.
-   * Sets primary_image_key to the permanent (non-quarantine) key and marks active.
-   */
-  async approveImage(artworkIdOrSlug: string, role: string, dto: { approved_key: string }) {
-    if (role !== 'admin' && role !== 'operator') throw new ForbiddenException('Insufficient permissions');
-    const artwork = await this.getArtwork(artworkIdOrSlug);
-
-    // Approved key must be in the permanent artworks/ prefix, not quarantine/
-    if (dto.approved_key.startsWith('quarantine/')) {
-      throw new BadRequestException('approved_key must be a permanent (non-quarantine) key');
-    }
-
-    await this.prisma.artworks.update({
-      where: { id: artwork.id },
-      data: {
-        primary_image_key: dto.approved_key,
-        primary_image_status: 'active' as any,
-        updated_at: new Date(),
-      },
-    });
-    return { approved: true, key: dto.approved_key, updated_at: new Date().toISOString() };
-  }
-
-  /**
-   * Returns a presigned GET URL for an artwork image.
-   * Refuses if primary_image_status is not 'active' — originals are never
-   * publicly accessible before content validation passes.
-   */
-  async getImageUrl(artworkIdOrSlug: string) {
-    const artwork = await this.getArtwork(artworkIdOrSlug);
-
-    if (artwork.primary_image_status !== 'active' as any) {
-      throw new ForbiddenException('Image is not yet approved for public access');
-    }
-    if (!artwork.primary_image_key) {
-      throw new NotFoundException('No image uploaded for this artwork');
-    }
-
-    const url = this.s3.enabled
-      ? await this.s3.presignDownload(artwork.primary_image_key)
-      : this.s3.stubDownloadUrl(artwork.primary_image_key);
-    return { url, expires_in: 3600 };
-  }
-
-  async generateDerivatives(artworkIdOrSlug: string, _userId: number, role: string) {
-    if (role !== 'admin' && role !== 'operator') throw new ForbiddenException();
-    const artwork = await this.getArtwork(artworkIdOrSlug);
-    if (!artwork) throw new NotFoundException(`Artwork not found: ${artworkIdOrSlug}`);
-
-    await this.prisma.domain_events.create({
-      data: {
-        event_type: 'artwork.derivatives_requested',
-        aggregate_type: 'artwork',
-        aggregate_id: artwork.id,
-        idempotency_key: `artwork.derivatives_requested:${String(artwork.id)}:${Date.now()}`,
-        payload: JSON.stringify({ artwork_id: Number(artwork.id), slug: artwork.slug }),
-        status: 'pending' as any,
-        attempt: 0,
-        next_attempt_at: new Date(),
-      },
-    });
-
-    return { queued: true };
-  }
-
-  async listArtLots(artworkIdOrSlug: string) {
-    const artwork = await this.getArtwork(artworkIdOrSlug);
-
-    return this.prisma.art_lots.findMany({
-      where: { artwork_id: artwork.id },
+    const data = await this.prisma.art_lots.findMany({
+      // Lots that are not announced yet are between the seller and the staff. The reserve price stays secret even then.
+      where: { artwork_id: artwork.id, ...(canEdit(artwork, user) ? {} : { status: { in: [...PUBLIC_LOT_STATUSES] } }) },
       select: {
-        id: true, sale_mode: true, status: true,
-        starting_bid_cents: true, buy_now_price_cents: true,
-        reserve_price_cents: true, currency: true,
-        estimate_low_cents: true, estimate_high_cents: true,
-        published_at: true, closed_at: true,
+        id: true, sale_mode: true, status: true, starting_bid_cents: true, buy_now_price_cents: true, currency: true,
+        estimate_low_cents: true, estimate_high_cents: true, published_at: true, closed_at: true,
       },
       orderBy: [{ created_at: 'desc' }],
     });
+    return { data };
   }
 }

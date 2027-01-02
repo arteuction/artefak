@@ -19,6 +19,7 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { Injectable } from '@nestjs/common';
 import { ArtworkController } from './artwork.controller';
 import { ArtworkService } from './artwork.service';
+import { ArtworkImageService } from './artwork-image.service';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 
 const JWT_SECRET = 'test-artwork-mutations-secret';
@@ -37,7 +38,7 @@ const STUB_AW = { id: 1, title: 'Blue Sky', slug: 'blue-sky', medium: 'oil', sta
 
 const mockService = {
   listArtworks: async () => ({ data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } }),
-  getArtwork: async () => STUB_AW,
+  showArtwork: async () => STUB_AW,
   listArtLots: async () => [],
   createArtwork: async (_uid: number, dto: { title: string }) => ({ ...STUB_AW, title: dto.title }),
   updateArtwork: async (_id: string, _uid: number, _role: string, dto: object) => ({ ...STUB_AW, ...dto }),
@@ -50,7 +51,7 @@ const mockService = {
 
 import jwt from 'jsonwebtoken';
 const { sign } = jwt;
-function makeToken(role = 'user') {
+function makeToken(role = 'artist') {
   return sign({ sub: 1, email: 'user@example.com', role }, JWT_SECRET, { expiresIn: '1h' });
 }
 
@@ -61,7 +62,8 @@ describe('Phase 0.3S — Artwork mutations controller', () => {
     const module: TestingModule = await Test.createTestingModule({
       imports: [PassportModule, JwtModule.register({ secret: JWT_SECRET })],
       controllers: [ArtworkController],
-      providers: [{ provide: ArtworkService, useValue: mockService }, TestJwtStrategy],
+      providers: [{ provide: ArtworkService, useValue: mockService },
+{ provide: ArtworkImageService, useValue: {} }, TestJwtStrategy],
     }).compile();
 
     app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());

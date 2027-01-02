@@ -1,142 +1,39 @@
-# ARTeuCtion — S3 Security Validation
+# ARTeuCtion — Uploaded images
 
-**Date:** 2026-11-03  
-**Service:** `apps/api/src/artwork/artwork.service.ts`
+_Updated 2026-12-30. Describes the NestJS API: `artwork-image.service.ts` and `artwork-picture.ts` in `apps/api/src/artwork`, and `apps/api/src/s3/s3.service.ts`._
 
----
+An upload is private until the API has opened it. This happens in the request that confirms the upload, so the artist learns at once why a file was refused.
 
-## Current Implementation
+1. `POST /artworks/{artwork}/images/presign` with `content_type` and `size_bytes` gives an address in `quarantine/{artwork}/`. The type and size are part of the signature. The storage refuses anything else.
+2. The browser sends the file to that address.
+3. `POST /artworks/{artwork}/images/confirm` with the `key` reads the file and decodes the whole picture.
+   - A real picture is stored as `artworks/{artwork}/images/{upload}.{jpg,png,webp,tif}`. Its type comes from its content.
+   - Three WebP copies are stored next to it, in `derivatives/`: `thumb` (400 × 400), `medium` (800 wide) and `large` (1600 wide).
+   - Then the artwork gets the new image. If a step fails, the artwork keeps its old one, and the same upload can be confirmed again.
+   - A file that is not a picture is deleted.
 
-### What Is Validated (Server-Side, Before Presign)
-
-| Check | Status | Implementation |
-|---|---|---|
-| Content-type allowlist (jpeg/png/webp/tiff) | ✅ | `ALLOWED_IMAGE_TYPES` set in `presignImage` |
-| File size declared limit (≤50MB) | ✅ | `if (size_bytes > 50 * 1024 * 1024) throw BadRequestException` |
-| Unique object key per upload | ✅ | `${Date.now()}-${nanoid()}` in presign key |
-| User entitlement check before presign | ✅ | `artwork.user_id === requestingUserId` |
-
-### What Is NOT Validated (Current Gap)
-
-| Gap | Risk | Status |
-|---|---|---|
-| Actual file content (magic bytes) | Client can declare `image/jpeg`, upload a PHP shell | ⚠ Not yet implemented |
-| Actual upload size (S3 confirms, we do not) | Client declares 1MB, uploads 50MB | ⚠ Not yet implemented |
-| Image can actually be decoded | Corrupted files, polyglot payloads | ⚠ Not yet implemented |
-| Post-upload validation step | No server-side confirmation gate | ⚠ Not yet implemented |
-
-**Note:** A presigned PUT URL authorizes the upload operation. It does not inspect actual file contents. The declared `Content-Type` header from the client is used for storage metadata; it does not prove the file is that type.
-
----
-
-## Recommended Architecture: Quarantine Pattern
-
-```
-Client                   NestJS                  S3                    Worker
-  │                        │                       │                       │
-  │  POST /artwork/presign │                       │                       │
-  │───────────────────────►│                       │                       │
-  │                        │  Generate key:        │                       │
-  │                        │  quarantine/{id}/{uuid}│                      │
-  │  presignedUrl ◄────────│                       │                       │
-  │                        │                       │                       │
-  │  PUT presignedUrl      │                       │                       │
-  │──────────────────────────────────────────────►│                       │
-  │  200 OK ◄──────────────────────────────────────│                       │
-  │                        │                       │                       │
-  │  POST /artwork/confirm │                       │  S3 Event →           │
-  │───────────────────────►│                       │  process-image worker │
-  │                        │  verify upload exists │◄──────────────────────│
-  │                        │──────────────────────►│  HEAD quarantine key  │
-  │                        │  size, etag ◄──────────│                       │
-  │                        │                       │  GET quarantine key   │
-  │                        │                       │──────────────────────►│
-  │                        │                       │  stream to worker     │
-  │                        │                       │                       │
-  │                        │                       │  Validate:            │
-  │                        │                       │  1. Magic bytes       │
-  │                        │                       │  2. Sharp.metadata()  │
-  │                        │                       │  3. Dimensions        │
-  │                        │                       │                       │
-  │                        │                       │  On success:          │
-  │                        │                       │  COPY to artworks/{id}│
-  │                        │                       │  DELETE quarantine    │
-  │                        │                       │                       │
-  │                        │                       │  POST /artwork/approved│
-  │                        │◄───────────────────────────────────────────────│
-  │                        │  mark artwork approved│                       │
-```
-
-### Implementation Steps
-
-1. **Presign to quarantine prefix**
-   ```typescript
-   const quarantineKey = `quarantine/${artworkId}/${crypto.randomUUID()}`;
-   // Issue PUT presigned URL to quarantine/ prefix (not artworks/)
-   ```
-
-2. **Post-upload confirmation endpoint** (`POST /artwork/:id/confirm`)
-   ```typescript
-   // HEAD the quarantine key — confirms actual upload happened
-   const head = await s3.headObject({ Bucket, Key: quarantineKey });
-   if (head.ContentLength > MAX_SIZE) throw new BadRequestException();
-   // Queue validation job or invoke synchronously for small files
-   ```
-
-3. **Content validation worker**
-   ```typescript
-   import sharp from 'sharp';
-   
-   const buffer = await downloadFromS3(quarantineKey);
-   
-   // Validate magic bytes
-   const ALLOWED_MAGIC = {
-     jpeg: [0xFF, 0xD8, 0xFF],
-     png:  [0x89, 0x50, 0x4E, 0x47],
-     webp: [0x52, 0x49, 0x46, 0x46],  // RIFF....WEBP
-   };
-   // Check buffer[0..3] against allowlist
-   
-   // Validate image can be decoded
-   const meta = await sharp(buffer).metadata();
-   if (!meta.width || !meta.height) throw new ValidationError();
-   if (meta.width > 10000 || meta.height > 10000) throw new ValidationError();
-   
-   // Generate trusted derivative
-   const thumbnail = await sharp(buffer).resize(400, 400, { fit: 'inside' }).webp().toBuffer();
-   await uploadToS3(`artworks/${artworkId}/thumb.webp`, thumbnail);
-   
-   // Move original to permanent location
-   await s3.copyObject({ CopySource: quarantineKey, Key: `artworks/${artworkId}/original` });
-   await s3.deleteObject({ Key: quarantineKey });
-   ```
-
-4. **Mark artwork as approved**
-   - Update `artwork.status = 'active'` only after worker confirms
-   - Rejected uploads: `artwork.status = 'image_rejected'`, quarantine key deleted
-
----
-
-## Library Book Downloads
-
-| Check | Status |
+| Risk | Protection |
 |---|---|
-| `user_book_access` entitlement required | ✅ |
-| Presigned GET URL TTL: 1 hour | ✅ |
-| PDF content validation | ⚠ Not yet implemented |
+| A script or page sent as an image | The whole picture is decoded. Only the JPEG, PNG, WebP and TIFF decoders are enabled |
+| A larger file than announced | The size is signed, at most 50 MB. The API also stops reading at that size |
+| A small file with a huge picture | At most 65 million pixels, 30 seconds, one picture at a time |
+| The place where a photo was taken | The copies have no metadata. The original is only for its artist and the staff |
+| An upload for another artwork | The API chooses the key, and the artist must be able to edit the artwork |
 
-PDF validation follows same quarantine pattern: upload to quarantine, validate with `pdf-parse` or `pdfinfo` magic bytes check, then approve to permanent location.
+## Settings of the bucket
 
----
+`node dist/commands/prepare-storage.js` in the image of the API makes the bucket and these settings. It keeps those that exist already, sets the rest also when one of them fails, and then ends with an error.
 
-## Status Summary
+- **Public reading only for `artworks/*/images/derivatives/*`.** Originals, `quarantine/` and `books/` must stay private. The API sets no ACL, because new buckets do not accept one.
+- **Block public access (Amazon):** `BlockPublicPolicy` and `RestrictPublicBuckets` off, or Amazon refuses the policy above. `BlockPublicAcls` and `IgnorePublicAcls` stay on. The command does this for a bucket that it makes, and with `--replace`. If the whole account blocks public access, only you can change that.
+- **CORS:** allow `PUT` from the address of the website, with the header `content-type`. MinIO has no such setting for one bucket. There it is `MINIO_API_CORS_ALLOW_ORIGIN` for the whole server.
+- **Lifecycle:** delete what stays in `quarantine/` and `books/staging/` for more than a day. These are uploads that nobody confirmed.
+- `AWS_URL` is the public address of the bucket or its CDN. The website needs the same address in `VITE_STORAGE_URL`.
+- MinIO and similar storages also need `AWS_ENDPOINT_URL` and `AWS_USE_PATH_STYLE_ENDPOINT=true`.
 
-| Item | Status |
-|---|---|
-| Declared content-type validation | ✅ Implemented |
-| Unique key per upload attempt | ✅ Implemented |
-| File size declaration limit | ✅ Implemented |
-| Actual content validation (magic bytes + decode) | ⏭ M2 infrastructure task |
-| Quarantine prefix + worker pipeline | ⏭ M2 infrastructure task |
-| Image dimension limits | ⏭ M2 infrastructure task |
-| Trusted derivative generation | ⏭ M2 infrastructure task |
+## Not verified
+
+- CI uploads an image from outside to an S3 server of its own (Versity) with these settings. No upload has reached a bucket of a cloud provider, and the answer to a wrong size or type is not verified.
+- An image that was replaced stays in the storage. Nothing deletes it yet.
+- There is no virus scan. Browsers get only the new WebP copies, never the uploaded bytes, except the artist and the staff.
+- One picture of 65 million pixels needs up to 500 MB of memory in the worst case. Common photos need far less.

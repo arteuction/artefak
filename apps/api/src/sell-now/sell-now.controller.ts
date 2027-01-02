@@ -1,19 +1,23 @@
+import { PerMinute } from '../common/rate-limit';
 import {
   Controller, Get, Post, Param, Query, Body,
-  UseGuards, ParseIntPipe, DefaultValuePipe, HttpCode,
+  UseGuards, ParseIntPipe, DefaultValuePipe, HttpCode, NotImplementedException,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { SellNowService, CreateSellNowOfferDto } from './sell-now.service';
+import { UnpaidSaleService } from './unpaid-sale.service';
 
 @ApiTags('sell-now')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
 @Controller()
 export class SellNowController {
-  constructor(private readonly sellNowService: SellNowService) {}
+  constructor(private readonly sellNowService: SellNowService, private readonly unpaidSales: UnpaidSaleService) {}
 
   /** POST /api/v1/art-lots/:id/sell-now-offers — submit a buy-now offer */
   @Post('art-lots/:id/sell-now-offers')
@@ -56,7 +60,7 @@ export class SellNowController {
     @CurrentUser() user: AuthenticatedUser,
     @Body() body: { counter_price_cents: number },
   ) {
-    return this.sellNowService.counterOffer(offerId, user.id, body.counter_price_cents);
+    return this.sellNowService.counterOffer(offerId, user, body.counter_price_cents);
   }
 
   @Post('sell-now-offers/:id/accept')
@@ -66,7 +70,7 @@ export class SellNowController {
     @Param('id', ParseIntPipe) offerId: number,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.sellNowService.acceptOffer(offerId, user.id);
+    return this.sellNowService.acceptOffer(offerId, user);
   }
 
   @Post('sell-now-offers/:id/reject')
@@ -76,10 +80,11 @@ export class SellNowController {
     @Param('id', ParseIntPipe) offerId: number,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.sellNowService.rejectOffer(offerId, user.id);
+    return this.sellNowService.rejectOffer(offerId, user);
   }
 
   @Post('sell-now-offers/:id/checkout-session')
+  @PerMinute(10)
   @HttpCode(200)
   @ApiOperation({ summary: 'Create Stripe checkout session for sell-now offer' })
   checkoutSession(
@@ -89,24 +94,47 @@ export class SellNowController {
     return this.sellNowService.checkoutSession(offerId, user.id);
   }
 
-  @Post('sell-now-offers/:id/confirm-payment')
-  @HttpCode(200)
-  @ApiOperation({ summary: 'Confirm payment for sell-now offer' })
-  confirmPayment(@Param('id', ParseIntPipe) _offerId: number, @CurrentUser() _user: AuthenticatedUser) {
-    return { status: 'payment_confirmed', updated_at: new Date().toISOString() };
+  @Post('art-lots/:id/purchase-now')
+  @HttpCode(201)
+  @ApiOperation({ summary: 'Buy an art lot at its fixed price' })
+  purchaseNow(@Param('id', ParseIntPipe) artLotId: number, @CurrentUser() user: AuthenticatedUser) {
+    return this.sellNowService.purchaseAtFixedPrice(artLotId, user.id);
   }
 
+  @Post('art-lots/:id/end-unpaid-sale')
+  @HttpCode(200)
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'operator')
+  @ApiOperation({ summary: 'End a sale that nobody paid, so that the work can be sold again' })
+  endUnpaidSale(@Param('id', ParseIntPipe) artLotId: number, @CurrentUser() user: AuthenticatedUser) {
+    return this.unpaidSales.end(artLotId, user.id);
+  }
+
+  // Stripe's webhook marks an offer as paid and settles it. Without a payment there is nothing to settle.
+  @Post('sell-now-offers/:id/confirm-payment')
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'operator')
+  @ApiOperation({ summary: 'Not available: Stripe confirms payments' })
+  confirmPayment(@Param('id', ParseIntPipe) _offerId: number): never {
+    throw new NotImplementedException('Payments are confirmed by Stripe.');
+  }
+
+  // Staff only, until it is decided who else may do the next two (L5).
   @Post('sell-now-offers/:id/confirm-delivery')
   @HttpCode(200)
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'operator')
   @ApiOperation({ summary: 'Confirm delivery for sell-now offer' })
-  confirmDelivery(@Param('id', ParseIntPipe) _offerId: number, @CurrentUser() _user: AuthenticatedUser) {
-    return { status: 'delivery_confirmed', updated_at: new Date().toISOString() };
+  confirmDelivery(@Param('id', ParseIntPipe) offerId: number) {
+    return this.sellNowService.confirmDelivery(offerId);
   }
 
   @Post('sell-now-offers/:id/close')
   @HttpCode(200)
-  @ApiOperation({ summary: 'Close a sell-now offer' })
-  close(@Param('id', ParseIntPipe) _offerId: number, @CurrentUser() _user: AuthenticatedUser) {
-    return { status: 'closed', updated_at: new Date().toISOString() };
+  @UseGuards(RolesGuard)
+  @Roles('admin', 'operator')
+  @ApiOperation({ summary: 'Close a delivered sale and record the new owner' })
+  close(@Param('id', ParseIntPipe) offerId: number, @Body() body?: { notes?: string }) {
+    return this.sellNowService.closeSale(offerId, body?.notes);
   }
 }

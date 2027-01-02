@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api';
-import type { Artwork } from '@/lib/api';
+import { api, imageUrl, type Artwork } from '@/lib/api';
+import { errorMessage } from '@/lib/errors';
 import { Button, Input, Spinner, Badge } from '@/components/ui';
 import ArtworkImageUpload from '@/components/ArtworkImageUpload';
 
@@ -34,6 +34,8 @@ export default function ArtworkEditPage() {
     const { slug } = useParams<{ slug: string }>();
     const queryClient = useQueryClient();
     const [uploadDone, setUploadDone] = useState(false);
+    /** Null until the artist changes it. */
+    const [isOriginal, setIsOriginal] = useState<boolean | null>(null);
     const [submitRequested, setSubmitRequested] = useState(false);
 
     const { data: artwork, isLoading } = useQuery({
@@ -44,6 +46,11 @@ export default function ArtworkEditPage() {
         },
         enabled: !!slug,
     });
+
+    const imageChanged = () => {
+        void queryClient.invalidateQueries({ queryKey: ['artwork-edit', slug] });
+        void queryClient.invalidateQueries({ queryKey: ['my-artworks'] });
+    };
 
     const saveMutation = useMutation({
         mutationFn: async (data: Partial<EditPayload>) => {
@@ -81,20 +88,21 @@ export default function ArtworkEditPage() {
     }
 
     const canSubmit = artwork.status === 'draft';
+    const image = imageUrl(artwork.image_derivatives?.thumb);
+    const original = isOriginal ?? artwork.is_original;
 
     const handleSave = (e: FormEvent<HTMLFormElement>) => {
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
-        const isOriginal = fd.get('is_original') === 'on';
         saveMutation.mutate({
             title:          String(fd.get('title') ?? ''),
             medium:         String(fd.get('medium') ?? ''),
             dimensions:     String(fd.get('dimensions') ?? ''),
             year_created:   fd.get('year_created') ? parseInt(String(fd.get('year_created'))) : null,
             description:    String(fd.get('description') ?? ''),
-            is_original:    isOriginal,
-            edition_number: !isOriginal && fd.get('edition_number') ? parseInt(String(fd.get('edition_number'))) : null,
-            edition_total:  !isOriginal && fd.get('edition_total') ? parseInt(String(fd.get('edition_total'))) : null,
+            is_original:    original,
+            edition_number: !original && fd.get('edition_number') ? parseInt(String(fd.get('edition_number'))) : null,
+            edition_total:  !original && fd.get('edition_total') ? parseInt(String(fd.get('edition_total'))) : null,
         });
     };
 
@@ -119,14 +127,19 @@ export default function ArtworkEditPage() {
             {canSubmit && (
                 <section className="mb-8">
                     <h2 className="text-base font-medium mb-3">Artwork image</h2>
+                    {image && <img src={image} alt={artwork.title} className="mb-3 h-40 w-40 rounded-[var(--radius-sm)] object-cover" />}
                     {uploadDone ? (
                         <div className="rounded-[var(--radius-lg)] border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">
-                            Image uploaded successfully. It will be processed for display shortly.
+                            Image uploaded successfully.
                         </div>
                     ) : (
                         <ArtworkImageUpload
                             artworkId={artwork.id}
-                            onComplete={() => setUploadDone(true)}
+                            onComplete={() => {
+                                setUploadDone(true);
+                                imageChanged();
+                            }}
+                            onLateChange={imageChanged}
                         />
                     )}
                 </section>
@@ -160,7 +173,7 @@ export default function ArtworkEditPage() {
                         label="Year"
                         name="year_created"
                         type="number"
-                        min={1000}
+                        min={1901}
                         max={2100}
                         defaultValue={artwork.year_created ?? ''}
                     />
@@ -188,14 +201,36 @@ export default function ArtworkEditPage() {
                     <input
                         type="checkbox"
                         name="is_original"
-                        defaultChecked={artwork.is_original}
+                        checked={original}
+                        onChange={(e) => setIsOriginal(e.target.checked)}
                         className="h-4 w-4 rounded border-[var(--color-border)] accent-[var(--color-accent)]"
                     />
                     <span className="text-sm text-[var(--color-text)]">Original work (not an edition)</span>
                 </label>
 
+                {!original && (
+                    <div className="grid grid-cols-2 gap-4">
+                        <Input
+                            label="Edition number"
+                            name="edition_number"
+                            type="number"
+                            min={1}
+                            defaultValue={artwork.edition_number ?? ''}
+                        />
+                        <Input
+                            label="Total in edition"
+                            name="edition_total"
+                            type="number"
+                            min={1}
+                            defaultValue={artwork.edition_total ?? ''}
+                        />
+                    </div>
+                )}
+
                 {saveMutation.isError && (
-                    <p className="text-sm text-red-600">Failed to save. Please try again.</p>
+                    <p className="text-sm text-red-600">
+                        {errorMessage(saveMutation.error, 'Failed to save. Please try again.')}
+                    </p>
                 )}
                 {saveMutation.isSuccess && (
                     <p className="text-sm text-green-700">Saved.</p>

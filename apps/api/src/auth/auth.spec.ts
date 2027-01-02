@@ -40,7 +40,9 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import * as bcrypt from 'bcrypt';
+import { createHash } from 'node:crypto';
 import { PrismaService } from '../prisma.service';
+import { EmailService } from '../email/email.service';
 import { AuthService } from './auth.service';
 import { AuthorizationService } from './authorization.service';
 import { JwtStrategy } from './jwt.strategy';
@@ -131,7 +133,9 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
           signOptions: { expiresIn: '15m' },
         }),
       ],
-      providers: [AuthService, AuthorizationService, JwtStrategy, JwtRefreshStrategy, PrismaService],
+      providers: [AuthService, AuthorizationService, JwtStrategy, JwtRefreshStrategy, PrismaService,
+        // Delivery is not under test; never send mail from the suite.
+        { provide: EmailService, useValue: new Proxy({}, { get: (_t, key) => (key === 'then' ? undefined : async () => undefined) }) }],
     }).compile();
 
     authService  = module.get(AuthService);
@@ -301,6 +305,9 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     ).toThrow();
   });
 
+  const usedLongAgo = (token: string) => prisma.$executeRaw`
+    UPDATE refresh_tokens SET revoked_at = revoked_at - INTERVAL 1 MINUTE WHERE token_hash = ${createHash('sha256').update(token).digest('hex')}`;
+
   // ── A5. Refresh token rotation ────────────────────────────────────────────────
 
   it('A5: rotateRefreshToken revokes old token and issues a new pair', async () => {
@@ -311,14 +318,32 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     const { refreshToken: first } = await authService.issueTokenPair(user);
 
     const { accessToken: newAccess, refreshToken: newRefresh } =
-      await authService.rotateRefreshToken(user.id, first);
+      await authService.rotateRefreshToken(first);
 
     expect(typeof newAccess).toBe('string');
     expect(typeof newRefresh).toBe('string');
     expect(newRefresh).not.toBe(first);
 
-    // Old token is now revoked — rotation must fail
-    await expect(authService.rotateRefreshToken(user.id, first)).rejects.toThrow();
+    // Once the few seconds for a lost answer are over, the old token must fail.
+    await usedLongAgo(first);
+    await expect(authService.rotateRefreshToken(first)).rejects.toThrow('reuse detected');
+  });
+
+  it('A5b: a page that lost the answer may send the same token again', async () => {
+    const user = await authService.validateCredentials(`${TEST_PREFIX}artist@test.invalid`, PASSWORD);
+    const { refreshToken } = await authService.issueTokenPair(user);
+    const { refreshToken: lost } = await authService.rotateRefreshToken(refreshToken);
+    const { refreshToken: received } = await authService.rotateRefreshToken(refreshToken);
+    expect(received).not.toBe(lost);
+    await authService.rotateRefreshToken(received); // the session goes on
+  });
+
+  it('A5c: signing out leaves no such seconds', async () => {
+    const user = await authService.validateCredentials(`${TEST_PREFIX}artist@test.invalid`, PASSWORD);
+    const { refreshToken: used } = await authService.issueTokenPair(user);
+    await authService.rotateRefreshToken(used);
+    await authService.revokeAllForUser(user.id);
+    await expect(authService.rotateRefreshToken(used)).rejects.toThrow('reuse detected');
   });
 
   // ── A6. Refresh token reuse detection ────────────────────────────────────────
@@ -330,17 +355,25 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     );
     const { refreshToken: original } = await authService.issueTokenPair(user);
     // Rotate once — original is now revoked
-    const { refreshToken: rotated } = await authService.rotateRefreshToken(user.id, original);
+    const { refreshToken: rotated } = await authService.rotateRefreshToken(original);
 
+    await usedLongAgo(original);
     // Reuse the revoked original — should revoke everything including `rotated`
     await expect(
-      authService.rotateRefreshToken(user.id, original),
+      authService.rotateRefreshToken(original),
     ).rejects.toThrow();
 
     // The rotated token is also now revoked
     await expect(
-      authService.rotateRefreshToken(user.id, rotated),
+      authService.rotateRefreshToken(rotated),
     ).rejects.toThrow();
+  });
+
+  it('A6b: two concurrent uses of one refresh token both continue the session', async () => {
+    const user = await authService.validateCredentials(`${TEST_PREFIX}admin@test.invalid`, PASSWORD);
+    const { refreshToken } = await authService.issueTokenPair(user);
+    const pairs = await Promise.all([authService.rotateRefreshToken(refreshToken), authService.rotateRefreshToken(refreshToken)]);
+    expect(new Set(pairs.map((pair) => pair.refreshToken)).size).toBe(2);
   });
 
   // ── A7. Logout ────────────────────────────────────────────────────────────────
@@ -355,7 +388,7 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     await authService.revokeToken(refreshToken);
 
     await expect(
-      authService.rotateRefreshToken(user.id, refreshToken),
+      authService.rotateRefreshToken(refreshToken),
     ).rejects.toThrow();
   });
 
@@ -372,9 +405,9 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     const [row] = await prisma.$queryRaw<[{ password: string }]>`
       SELECT password FROM users WHERE email = ${email} LIMIT 1
     `;
-    expect(row.password.startsWith('$2b$')).toBe(true);
-    const valid = await bcrypt.compare(PASSWORD, row.password);
-    expect(valid).toBe(true);
+    // Laravel reads the same table and refuses any other prefix.
+    expect(row.password).toMatch(/^\$2y\$12\$/);
+    expect(await authService.validateCredentials(email, PASSWORD)).toMatchObject({ id: newUser.id });
 
     // Cleanup
     await prisma.$executeRaw`DELETE FROM users WHERE email = ${email}`;

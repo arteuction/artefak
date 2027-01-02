@@ -1,5 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import nodemailer, { Transporter } from 'nodemailer';
+import { moneyText } from '../common/money-text';
+import { appUrl } from '../common/public-urls';
 
 export interface SendEmailParams {
   to: string | string[];
@@ -7,6 +9,9 @@ export interface SendEmailParams {
   html: string;
   text?: string;
 }
+
+/** Names and titles are typed by users. In a message they must stay text. */
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 @Injectable()
 export class EmailService {
@@ -31,6 +36,9 @@ export class EmailService {
         port,
         secure: port === 465,
         auth: { user, pass },
+        connectionTimeout: 15_000,
+        greetingTimeout: 15_000,
+        socketTimeout: 60_000,
       });
     } else {
       this.transport = null;
@@ -39,7 +47,7 @@ export class EmailService {
 
   async send(params: SendEmailParams): Promise<void> {
     if (!this.transport) {
-      this.logger.warn(`Email not configured — suppressing "${params.subject}" to ${params.to}`);
+      this.logger.warn(`Email not configured — suppressing "${params.subject}"`);
       return;
     }
 
@@ -52,32 +60,102 @@ export class EmailService {
     });
   }
 
-  async sendRegistrationConfirmation(to: string, name: string): Promise<void> {
-    await this.send({
+  /** `lines` and the label are plain text. No name: a new account can have the address of somebody else and any text as its name. */
+  private letter(to: string, subject: string, lines: string[], link: { label: string; path: string }): Promise<void> {
+    const all = ['Hello,', ...lines];
+    const url = `${appUrl()}${link.path}`;
+    return this.send({
       to,
-      subject: 'Welcome to ARTeuCtion — confirm your email',
-      html: `<h2>Welcome, ${name}!</h2><p>Thank you for registering with ARTeuCtion. Your account is now active.</p>`,
-      text: `Welcome, ${name}! Thank you for registering with ARTeuCtion.`,
+      subject,
+      html: `${all.map((line) => `<p>${escapeHtml(line)}</p>`).join('')}<p><a href="${escapeHtml(url)}">${escapeHtml(link.label)}</a></p>`,
+      text: `${all.join('\n\n')}\n\n${link.label}: ${url}`,
     });
   }
 
-  async sendOutbidNotification(to: string, artworkTitle: string, newBidCents: number, currency: string): Promise<void> {
-    const amount = (newBidCents / 100).toFixed(2);
-    await this.send({
-      to,
-      subject: `You've been outbid on "${artworkTitle}"`,
-      html: `<p>Someone placed a higher bid of <strong>${currency} ${amount}</strong> on <em>${artworkTitle}</em>.</p><p>Visit ARTeuCtion to place a new bid.</p>`,
-      text: `You've been outbid on "${artworkTitle}". New highest bid: ${currency} ${amount}.`,
-    });
+  sendOutbidNotification(to: string, lot: { title: string; auctionId: bigint; bestCents: bigint; nextCents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `You have been outbid: ${lot.title}`, [
+      `Somebody placed a higher bid on "${lot.title}".`,
+      `Highest bid now: ${moneyText(lot.bestCents, lot.currency)}. Your next bid must be at least ${moneyText(lot.nextCents, lot.currency)}.`,
+    ], { label: 'Bid again', path: `/auctions/${lot.auctionId}/live` });
+  }
+
+  sendOfferAccepted(to: string, offer: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `Offer accepted: ${offer.title}`, [
+      `The offer for "${offer.title}" was accepted.`,
+      `Agreed price: ${moneyText(offer.cents, offer.currency)}.`,
+      'Please pay for it on the page of your offers.',
+    ], { label: 'Pay for it', path: '/offers' });
+  }
+
+  sendLotWon(to: string, lot: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `You have won: ${lot.title}`, [
+      `The auction of "${lot.title}" is over, and your bid of ${moneyText(lot.cents, lot.currency)} has won.`,
+      'The page of your won works shows the payment. There you also tell us where to send the work.',
+    ], { label: 'See your won works', path: '/wins' });
+  }
+
+  sendLotSold(to: string, lot: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `Sold in the auction: ${lot.title}`, [
+      `"${lot.title}" was sold for ${moneyText(lot.cents, lot.currency)}.`, 'Please keep the work ready, but do not send it before we have agreed on the delivery with you.',
+    ], { label: 'See your sales', path: '/dashboard/sales' });
+  }
+
+  sendReserveNotMet(to: string, lot: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `Please decide about the highest bid: ${lot.title}`, [
+      `The auction of "${lot.title}" is over. The highest bid is ${moneyText(lot.cents, lot.currency)}, less than your reserve price.`,
+      'You can accept it or keep the work. The bidder waits for your answer.',
+    ], { label: 'Decide', path: '/dashboard/sales' });
+  }
+
+  sendShipped(to: string, shipment: { title: string; carrier: string; trackingNumber: string }): Promise<void> {
+    return this.letter(to, `On its way: ${shipment.title}`, [
+      `We have sent "${shipment.title}" to you.`, `Carrier: ${shipment.carrier}. Tracking number: ${shipment.trackingNumber}.`,
+    ], { label: 'See your won works', path: '/wins' });
+  }
+
+  sendOfferReceived(to: string, offer: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `An offer for ${offer.title}`, [
+      `Somebody offers ${moneyText(offer.cents, offer.currency)} for "${offer.title}".`, 'You can accept it, name another price or refuse.',
+    ], { label: 'Answer', path: '/gallery/offers' });
+  }
+
+  sendOfferCountered(to: string, offer: { title: string; cents: bigint; currency: string }): Promise<void> {
+    return this.letter(to, `Another price for ${offer.title}`, [
+      `The seller answered your offer for "${offer.title}" with ${moneyText(offer.cents, offer.currency)}.`, 'You can accept this price or refuse.',
+    ], { label: 'Answer', path: '/offers' });
+  }
+
+  sendConsignmentChanges(to: string, consignment: { title: string; gallery: string | null; reason: string }): Promise<void> {
+    return this.letter(to, `Changes requested: ${consignment.title}`, [
+      `${consignment.gallery ?? 'The gallery'} looked at your consignment of "${consignment.title}" and asks for changes.`,
+      `Reason: ${consignment.reason}`,
+    ], { label: 'See your consignments', path: '/gallery/consignments' });
+  }
+
+  /** `sells`: the role can add works. The one of a curator, for example, cannot. */
+  sendApplicationReviewed(to: string, { approved, note, sells }: { approved: boolean; note: string | null; sells: boolean }): Promise<void> {
+    const remark = note ? [`A note from us: ${note}`] : [];
+    if (!approved) return this.letter(to, 'Your application as an artist', [
+      'We have looked at your application and cannot accept it as it is.', `Reason: ${note ?? 'none was given'}`, 'You can change it and send it again.',
+    ], { label: 'See your application', path: '/dashboard/profile' });
+    return sells
+      ? this.letter(to, 'You can now sell your art on ARTeuCtion', ['We have approved your application as an artist. Your profile is public now, and you can add your works.', ...remark], { label: 'Add a work', path: '/dashboard/artworks/new' })
+      : this.letter(to, 'Your profile as an artist is public', ['We have approved your application as an artist. Your profile is public now. Your account cannot add works yet. Please write to us if you want to sell here.', ...remark], { label: 'See your profile', path: '/dashboard/profile' });
+  }
+
+  sendOperationalAlerts(to: string, messages: string[]): Promise<void> {
+    return this.letter(to, `ARTeuCtion needs you: ${messages.length === 1 ? 'one thing' : `${messages.length} things`} to look at`, [
+      ...messages, 'You get this once a day for as long as it stays so.',
+    ], { label: 'See what is open', path: '/admin/operations' });
   }
 
   async sendPaymentConfirmation(to: string, artworkTitle: string, amountCents: number, currency: string): Promise<void> {
-    const amount = (amountCents / 100).toFixed(2);
+    const amount = moneyText(amountCents, currency);
     await this.send({
       to,
       subject: `Payment confirmed for "${artworkTitle}"`,
-      html: `<p>Your payment of <strong>${currency} ${amount}</strong> for <em>${artworkTitle}</em> has been confirmed.</p>`,
-      text: `Payment of ${currency} ${amount} confirmed for "${artworkTitle}".`,
+      html: `<p>Your payment of <strong>${amount}</strong> for <em>${escapeHtml(artworkTitle)}</em> has been confirmed.</p>`,
+      text: `Payment of ${amount} confirmed for "${artworkTitle}".`,
     });
   }
 
@@ -85,19 +163,51 @@ export class EmailService {
     await this.send({
       to,
       subject: `Your book is ready: "${bookTitle}"`,
-      html: `<p>You can now access <em>${bookTitle}</em> in your ARTeuCtion library.</p>`,
+      html: `<p>You can now access <em>${escapeHtml(bookTitle)}</em> in your ARTeuCtion library.</p>`,
       text: `"${bookTitle}" is now available in your library.`,
     });
   }
 
+  /** Anybody can register with the address of somebody else, so the message carries no text of theirs, also not the name. */
   async sendEmailVerification(to: string, token: string): Promise<void> {
-    const appUrl = process.env.APP_URL ?? 'https://arteuction.com';
-    const link = `${appUrl}/verify-email?token=${token}`;
+    const link = `${appUrl()}/verify-email?token=${token}`;
     await this.send({
       to,
-      subject: 'Verify your ARTeuCtion email address',
-      html: `<p>Please verify your email address by clicking the link below:</p><p><a href="${link}">Verify email</a></p><p>This link expires in 24 hours.</p>`,
-      text: `Verify your email: ${link} (expires in 24 hours)`,
+      subject: 'Confirm your ARTeuCtion e-mail address',
+      html: `<p>Hello,</p><p>Please confirm that this address is yours:</p><p><a href="${link}">Confirm the address</a></p><p>The link works for 24 hours. If you have no ARTeuCtion account, ignore this message.</p>`,
+      text: `Hello,\n\nPlease confirm that this address is yours: ${link}\n\nThe link works for 24 hours. If you have no ARTeuCtion account, ignore this message.`,
     });
+  }
+
+  /** The code is behind a `#`, which browsers do not send. So it is in no log of a server. */
+  sendPasswordReset(to: string, token: string): Promise<void> {
+    return this.letter(to, 'Choose a new ARTeuCtion password', [
+      'Somebody asked for a new password for your ARTeuCtion account. The link below works once and for one hour.',
+      'If it was not you, ignore this message. Your password stays as it is.',
+    ], { label: 'Choose a new password', path: `/reset-password#token=${token}` });
+  }
+
+  sendPasswordChanged(to: string, byLink: boolean): Promise<void> {
+    return this.letter(to, 'Your ARTeuCtion password was changed', [
+      byLink ? 'The password of your ARTeuCtion account was changed, and every device was signed out.'
+        : 'The password of your ARTeuCtion account was changed on its account page, and every other device was signed out.',
+      `If it was not you, choose a new password now.${byLink ? ' Also change the password of this mailbox, because the change was made with a link that was sent to it.' : ''}`,
+    ], { label: 'Choose a new password', path: '/forgot-password' });
+  }
+
+  /** To the new address. Anybody can type the address of somebody else, so the message carries no text of theirs. */
+  sendEmailChange(to: string, token: string): Promise<void> {
+    return this.letter(to, 'Confirm your new ARTeuCtion e-mail address', [
+      'Somebody wants to use this address for their ARTeuCtion account. If it was you, open the link below while you are signed in. It works once and for one hour.',
+      'If it was not you, ignore this message. Then nothing changes.',
+    ], { label: 'Use this address', path: `/confirm-email#token=${token}` });
+  }
+
+  /** To the old address. It does not name the new one, because this mailbox may have a new owner. */
+  sendEmailChanged(to: string): Promise<void> {
+    return this.letter(to, 'Your ARTeuCtion e-mail address was changed', [
+      'Your ARTeuCtion account has a new e-mail address. Sign in with that one from now on. We will not write to this address again.',
+      'If it was not you, please contact us at once.',
+    ], { label: 'Open ARTeuCtion', path: '/' });
   }
 }

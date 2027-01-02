@@ -1,7 +1,4 @@
-import {
-  Controller, Get, Param, Query,
-  DefaultValuePipe, ParseIntPipe, UseGuards,
-} from '@nestjs/common';
+import { Controller, Get, Param, Query, ParseIntPipe, UseGuards } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -16,13 +13,9 @@ export class OwnershipTransferController {
   constructor(private readonly ownershipTransferService: OwnershipTransferService) {}
 
   @Get()
-  @ApiOperation({ summary: 'List ownership transfers (own, or all for admin/operator)' })
-  list(
-    @CurrentUser() user: AuthenticatedUser,
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.ownershipTransferService.listTransfers(user.id, user.role, page, perPage);
+  @ApiOperation({ summary: 'The transfers from and to the caller, or all for an admin; filters: art_lot_id, channel' })
+  list(@CurrentUser() user: AuthenticatedUser, @Query() query: Record<string, unknown>) {
+    return this.ownershipTransferService.listTransfers(user.id, user.role, query);
   }
 
   @Get(':ownershipTransfer')

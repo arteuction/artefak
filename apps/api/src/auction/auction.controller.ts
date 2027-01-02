@@ -1,16 +1,8 @@
-import {
-  Controller,
-  Get, Post,
-  Param,
-  Query, Body,
-  ParseIntPipe,
-  DefaultValuePipe,
-  UseGuards, HttpCode,
-} from '@nestjs/common';
+import { Controller, Get, Param, Query, ParseIntPipe, DefaultValuePipe, UseGuards } from '@nestjs/common';
 import { ApiOperation, ApiQuery, ApiTags, ApiBearerAuth } from '@nestjs/swagger';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { CurrentUser } from '../auth/current-user.decorator';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuctionService } from './auction.service';
 
 @ApiTags('auctions')
@@ -36,7 +28,7 @@ export class AuctionController {
   @Get(':auction')
   @ApiOperation({ summary: 'Show an auction by ID or slug' })
   async show(@Param('auction') auction: string) {
-    return this.auctionService.getAuction(auction);
+    return this.auctionService.showAuction(auction);
   }
 
   /** GET /api/v1/auctions/:auction/items/:item */
@@ -59,17 +51,12 @@ export class AuctionController {
     return this.auctionService.listBidsForItem(auction, item);
   }
 
-  @Post(':auction/items/:item/max-bid')
-  @HttpCode(200)
+  /** GET /api/v1/auctions/:auction/my-bids — on which lots the user leads, and with which maximum */
+  @Get(':auction/my-bids')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Place proxy (max) bid on auction item' })
-  maxBid(
-    @Param('auction') _auction: string,
-    @Param('item', ParseIntPipe) _item: number,
-    @Body() _body: Record<string, unknown>,
-    @CurrentUser() _user: AuthenticatedUser,
-  ) {
-    return { status: 'max_bid_placed', proxy_active: true };
+  @ApiOperation({ summary: 'The lots of an auction on which the user has bid' })
+  async myBids(@Param('auction') auction: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.auctionService.myBids(auction, user.id);
   }
 }

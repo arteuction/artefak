@@ -1,7 +1,9 @@
 import { useState, useMemo } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { toCents } from '@/lib/money';
+import { api, imageUrl } from '@/lib/api';
+import { errorMessage } from '@/lib/errors';
 import { useAuth } from '@/context/AuthContext';
 import type { Artwork, SellNowOffer } from '@/lib/api';
 import { Badge, Button, Input, Spinner } from '@/components/ui';
@@ -72,7 +74,7 @@ export default function ArtworkDetailPage() {
     const offerMutation = useMutation({
         mutationFn: async () => {
             const res = await api.post(`/art-lots/${activeLot!.id}/sell-now-offers`, {
-                offered_price_cents: Math.round(parseFloat(offerPrice) * 100),
+                offered_price_cents: toCents(offerPrice),
                 notes: offerNote || undefined,
             });
             return res.data;
@@ -99,7 +101,7 @@ export default function ArtworkDetailPage() {
         };
     }, [artwork]);
     useJsonLd(jsonLd);
-    useDocTitle(artwork?.title ?? null);
+    useDocTitle(artwork?.title ?? null, artwork && { path: `/artworks/${artwork.slug}`, description: artwork.description });
 
     if (isLoading) {
         return (
@@ -112,6 +114,8 @@ export default function ArtworkDetailPage() {
     if (isError || !artwork) {
         return <p className="text-red-600">Artwork not found.</p>;
     }
+
+    const image = imageUrl(artwork.image_derivatives?.large ?? artwork.image_derivatives?.medium);
 
     const metaRows = [
         artwork.medium && { label: 'Medium', value: artwork.medium },
@@ -140,9 +144,13 @@ export default function ArtworkDetailPage() {
             <div className="grid md:grid-cols-2 gap-10">
                 {/* Image panel */}
                 <div className="aspect-artwork bg-[var(--color-bg-subtle)] rounded-[var(--radius-lg)] flex items-center justify-center overflow-hidden">
-                    <svg className="h-20 w-20 text-[var(--color-border-strong)]" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
-                    </svg>
+                    {image ? (
+                        <img src={image} alt={artwork.title} className="h-full w-full object-contain" />
+                    ) : (
+                        <svg className="h-20 w-20 text-[var(--color-border-strong)]" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z" />
+                        </svg>
+                    )}
                 </div>
 
                 {/* Info panel */}
@@ -254,7 +262,9 @@ export default function ArtworkDetailPage() {
                             </div>
 
                             {offerMutation.isError && (
-                                <p className="text-xs text-red-600">Failed to submit offer. Please try again.</p>
+                                <p className="text-xs text-red-600">
+                                    {errorMessage(offerMutation.error, 'Failed to submit offer. Please try again.')}
+                                </p>
                             )}
                             {offerMutation.isSuccess && (
                                 <p className="text-xs text-green-700">Offer submitted successfully!</p>

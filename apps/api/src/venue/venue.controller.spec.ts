@@ -53,7 +53,7 @@ const mockVenueService = {
     meta: { current_page: 1, last_page: 1, per_page: 20, total: 1 },
   }),
   getVenueMap: async () => [{ id: 1, name: 'Sofia Art Center', lat: 42.6977, lng: 23.3219, slug: 'sofia-art-center' }],
-  getVenue: async (id: string) => {
+  showVenue: async (id: string) => {
     if (id === '999') throw new NotFoundException('Venue "999" not found');
     return STUB_VENUE;
   },

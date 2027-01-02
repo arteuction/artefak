@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import Pages from '@/components/Pages';
+import { errorMessage } from '@/lib/errors';
+import { toCents } from '@/lib/money';
 import { api } from '@/lib/api';
 import type { PaginatedResponse, SellNowOffer } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
@@ -44,7 +47,7 @@ function CounterOfferForm({
     const counterMutation = useMutation({
         mutationFn: async () =>
             api.post(`/sell-now-offers/${offer.id}/counter`, {
-                counter_price_cents: Math.round(parseFloat(price) * 100),
+                counter_price_cents: toCents(price),
                 currency: offer.currency,
             }),
         onSuccess: onDone,
@@ -108,7 +111,7 @@ function CounterOfferForm({
             </div>
 
             {(counterMutation.isError || acceptMutation.isError || rejectMutation.isError) && (
-                <p className="text-xs text-red-600">Action failed. Please try again.</p>
+                <p role="alert" className="text-xs text-red-600">{errorMessage(counterMutation.error ?? acceptMutation.error ?? rejectMutation.error, 'Action failed. Please try again.')}</p>
             )}
         </div>
     );
@@ -118,17 +121,22 @@ export default function OfferManagePage() {
     const { user } = useAuth();
     const queryClient = useQueryClient();
     const [expandedId, setExpandedId] = useState<number | null>(null);
+    const [page, setPage] = useState(1);
 
     const { data, isLoading } = useQuery({
-        queryKey: ['gallery-offers'],
+        queryKey: ['gallery-offers', page],
+        placeholderData: keepPreviousData,
         queryFn: async () => {
-            const res = await api.get<PaginatedResponse<SellNowOffer>>('/my/gallery-offers');
+            const res = await api.get<PaginatedResponse<SellNowOffer>>('/my/gallery-offers', { params: { page } });
             return res.data;
         },
         enabled: !!user,
     });
 
-    const refresh = () => void queryClient.invalidateQueries({ queryKey: ['gallery-offers'] });
+    const refresh = () => {
+        void queryClient.invalidateQueries({ queryKey: ['gallery-offers'] });
+        void queryClient.invalidateQueries({ queryKey: ['my-lots'] });
+    };
 
     if (!user) {
         return (
@@ -220,6 +228,7 @@ export default function OfferManagePage() {
                     ))}
                 </div>
             )}
+            {data && <Pages page={page} last={data.meta.last_page} onChange={setPage} />}
         </div>
     );
 }

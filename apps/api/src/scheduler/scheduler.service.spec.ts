@@ -2,22 +2,16 @@
  * Phase 0.5 — SchedulerService
  *
  * SC1  closeExpiredLots — no-ops when no expired items
- * SC2  closeExpiredLots — closes item with winning bid (sold + won/outbid)
- * SC3  closeExpiredLots — closes item without bids (unsold)
- * SC4  closeExpiredLots — skips item already not open (idempotent)
- * SC5  closeExpiredLots — continues after per-item error
+ * SC2  closeExpiredLots — closes every expired lot, also after a failure (outcomes: lots-and-transfers-db.spec.ts)
  * SC6  expireBidAuthorizations — no-ops when none expired
  * SC7  expireBidAuthorizations — marks expired bids authorization_expired
- * SC8  expireBidAuthorizations — logs warning for won bid
- * SC9  dispatchDomainEvents — no-ops when no pending events
- * SC10 dispatchDomainEvents — dispatches event (atomic claim via $executeRaw)
- * SC11 dispatchDomainEvents — back-offs and logs on error
+ * SC8  expireBidAuthorizations — alerts the operators for a won bid
  * SC12 dispatchTransferOutbox — no-ops when Stripe disabled
  * SC13 dispatchTransferOutbox — dispatches pending entry: outbox 'dispatched', line 'transferred' + transfer id
- * SC14 dispatchDomainEvents — skips event when atomic claim returns 0 (already claimed)
  * SC15 dispatchTransferOutbox — reconciles existing Stripe transfer on retry
- * SC16 recoverStaleClaims — resets stale processing entries in both tables
+ * SC16 recoverStaleClaims — resets stale processing entries in both transfer tables
  * SC17 dispatchTransferOutbox — finds orphaned transfer via findTransferByGroup, marks dispatched
+ * SC19 dispatchTransferOutbox — an unclear or missing answer of Stripe never leads to a second transfer
  * SC20 dispatchTransferOutbox — Stripe failure: outbox back to pending, line lease released
  * SC21 dispatchTransferOutbox — Stripe returns no transfer id: not marked dispatched
  * SC22 dispatchTransferOutbox — never writes an invalid transfer_outbox status
@@ -34,30 +28,42 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { SchedulerService } from './scheduler.service';
 import { PrismaService } from '../prisma.service';
 import { StripeService } from '../stripe/stripe.service';
+import { CloseAuctionItemService } from '../auction/close-auction-item.service';
+import { OperationalAlertsService } from './operational-alerts.service';
 
 const fn = () => jest.fn() as any;
 
-const mockTx = {
-  auctionItem: { findUnique: fn(), update: fn() },
-  bid:         { findFirst: fn(), update: fn(), updateMany: fn() },
-};
+const mockClose = { execute: fn() };
+const mockAlerts = { alert: fn() };
 
 const mockPrisma = {
   $queryRaw:    fn(),
   $executeRaw:  fn(),
   $transaction: fn(),
-  bid:          { findMany: fn(), update: fn() },
+  bid:          { findMany: fn(), updateMany: fn() },
   auctionItem:  { update: fn() },
-  domain_events:   { findMany: fn(), update: fn() },
-  transfer_outbox: { findMany: fn(), update: fn() },
+  transfer_outbox: { findMany: fn(), findUniqueOrThrow: fn(), update: fn() },
   transfer_reversal_orders: { findMany: fn() },
+  settlement_lines: { findUnique: fn(), findUniqueOrThrow: fn() },
+  payment_disputes: { count: fn() },
 };
 
-const mockStripe = { enabled: false, createTransfer: jest.fn() as any, createTransferReversal: jest.fn() as any, retrieveTransfer: jest.fn() as any, findTransferByGroup: jest.fn() as any };
-const mockStripeEnabled = { enabled: true, createTransfer: jest.fn() as any, createTransferReversal: jest.fn() as any, retrieveTransfer: jest.fn() as any, findTransferByGroup: jest.fn() as any };
+const mockStripe = { enabled: false, createTransfer: jest.fn() as any, createTransferReversal: jest.fn() as any, retrieveTransfer: jest.fn() as any, findTransferByGroup: jest.fn() as any, listReversals: jest.fn() as any };
+const mockStripeEnabled = { enabled: true, createTransfer: jest.fn() as any, createTransferReversal: jest.fn() as any, retrieveTransfer: jest.fn() as any, findTransferByGroup: jest.fn() as any, listReversals: jest.fn() as any };
+
+/** A transfer that waits. The claim counts the attempt and marks the first one, and the worker reads the row after it. */
+const due = (entry: { id: bigint; attempt: number; external_ref?: string | null } & Record<string, unknown>) => {
+  mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([{ id: entry.id }]);
+  mockPrisma.transfer_outbox.findUniqueOrThrow.mockResolvedValueOnce({ ...entry, attempt: entry.attempt + 1, external_ref: entry.external_ref ?? (entry.attempt === 0 ? `to-${entry.id}-1` : null) });
+};
 
 const rawSql = (): string[] =>
   (mockPrisma.$executeRaw.mock.calls as any[]).map((c) => (c[0] as string[]).join('?').replace(/\s+/g, ' '));
+
+/** Statuses bound as a value in `UPDATE transfer_outbox SET status = ${...}`. */
+const statusValues = (): unknown[] =>
+  (mockPrisma.$executeRaw.mock.calls as any[])
+    .filter((c) => /UPDATE transfer_outbox\s+SET status = $/.test(c[0][0])).map((c) => c[1]);
 
 describe('Phase 0.5 — SchedulerService', () => {
   let svc: SchedulerService;
@@ -68,80 +74,37 @@ describe('Phase 0.5 — SchedulerService', () => {
         SchedulerService,
         { provide: PrismaService, useValue: mockPrisma },
         { provide: StripeService, useValue: mockStripe },
+        { provide: CloseAuctionItemService, useValue: mockClose },
+        { provide: OperationalAlertsService, useValue: mockAlerts },
       ],
     }).compile();
     svc = module.get(SchedulerService);
   });
 
-  beforeEach(() => { jest.resetAllMocks(); });
+  beforeEach(() => {
+    jest.resetAllMocks();
+    // The claim runs in a transaction; the lists of statements are recorded by $executeRaw.
+    mockPrisma.$transaction.mockImplementation(async (work: any) => (typeof work === 'function' ? work(mockPrisma) : work));
+    mockPrisma.settlement_lines.findUnique.mockResolvedValue({ status: 'processing' });
+    mockPrisma.settlement_lines.findUniqueOrThrow.mockResolvedValue({ settlements: { stripe_payment_intent_id: 'pi_1' } });
+    mockPrisma.payment_disputes.count.mockResolvedValue(0);
+    mockPrisma.$queryRaw.mockResolvedValue([{ status: 'processing' }]); // the locked line
+    mockStripeEnabled.listReversals.mockResolvedValue([]);
+  });
 
   // ── closeExpiredLots ────────────────────────────────────────────────────────
 
   it('SC1: closeExpiredLots — no-ops when no expired items', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([]);
     await svc.closeExpiredLots();
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(mockClose.execute).not.toHaveBeenCalled();
   });
 
-  it('SC2: closeExpiredLots — closes item with winning bid', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{ id: BigInt(1) }]);
-    mockPrisma.$transaction.mockImplementationOnce(async (cb: any) => cb(mockTx));
-    mockTx.auctionItem.findUnique.mockResolvedValueOnce({ id: BigInt(1), status: 'open' });
-    mockTx.bid.findFirst.mockResolvedValueOnce({
-      id: BigInt(10), user_id: BigInt(5), amount_cents: BigInt(5000),
-    });
-    mockTx.bid.update.mockResolvedValueOnce(undefined);
-    mockTx.bid.updateMany.mockResolvedValueOnce(undefined);
-    mockTx.auctionItem.update.mockResolvedValueOnce(undefined);
-
+  it('SC2: closeExpiredLots — closes every expired lot, also after a failure', async () => {
+    mockPrisma.$queryRaw.mockResolvedValueOnce([{ id: 4n }, { id: 5n }]);
+    mockClose.execute.mockRejectedValueOnce(new Error('DB timeout')).mockResolvedValueOnce('sold');
     await svc.closeExpiredLots();
-
-    expect(mockTx.bid.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'won' }) })
-    );
-    expect(mockTx.bid.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'outbid' }) })
-    );
-    expect(mockTx.auctionItem.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'sold' }) })
-    );
-  });
-
-  it('SC3: closeExpiredLots — closes item without bids (unsold)', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{ id: BigInt(2) }]);
-    mockPrisma.$transaction.mockImplementationOnce(async (cb: any) => cb(mockTx));
-    mockTx.auctionItem.findUnique.mockResolvedValueOnce({ id: BigInt(2), status: 'open' });
-    mockTx.bid.findFirst.mockResolvedValueOnce(null);
-    mockTx.auctionItem.update.mockResolvedValueOnce(undefined);
-
-    await svc.closeExpiredLots();
-
-    expect(mockTx.auctionItem.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'unsold' }) })
-    );
-  });
-
-  it('SC4: closeExpiredLots — skips item already not open', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{ id: BigInt(3) }]);
-    mockPrisma.$transaction.mockImplementationOnce(async (cb: any) => cb(mockTx));
-    mockTx.auctionItem.findUnique.mockResolvedValueOnce({ id: BigInt(3), status: 'sold' });
-
-    await svc.closeExpiredLots();
-
-    expect(mockTx.bid.findFirst).not.toHaveBeenCalled();
-  });
-
-  it('SC5: closeExpiredLots — continues after per-item error', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{ id: BigInt(4) }, { id: BigInt(5) }]);
-    mockPrisma.$transaction
-      .mockRejectedValueOnce(new Error('DB timeout'))
-      .mockImplementationOnce(async (cb: any) => cb(mockTx));
-    mockTx.auctionItem.findUnique.mockResolvedValueOnce({ id: BigInt(5), status: 'open' });
-    mockTx.bid.findFirst.mockResolvedValueOnce(null);
-    mockTx.auctionItem.update.mockResolvedValueOnce(undefined);
-
-    await expect(svc.closeExpiredLots()).resolves.not.toThrow();
-    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(2);
+    expect(mockClose.execute.mock.calls).toEqual([[4n], [5n]]);
   });
 
   // ── expireBidAuthorizations ─────────────────────────────────────────────────
@@ -149,63 +112,31 @@ describe('Phase 0.5 — SchedulerService', () => {
   it('SC6: expireBidAuthorizations — no-ops when none expired', async () => {
     mockPrisma.bid.findMany.mockResolvedValueOnce([]);
     await svc.expireBidAuthorizations();
-    expect(mockPrisma.bid.update).not.toHaveBeenCalled();
+    expect(mockPrisma.bid.updateMany).not.toHaveBeenCalled();
   });
 
   it('SC7: expireBidAuthorizations — marks bids authorization_expired', async () => {
     mockPrisma.bid.findMany.mockResolvedValueOnce([
       { id: BigInt(20), status: 'accepted', auction_item_id: BigInt(1), amount_cents: BigInt(3000), user_id: BigInt(2) },
     ]);
-    mockPrisma.bid.update.mockResolvedValueOnce(undefined);
+    mockPrisma.bid.updateMany.mockResolvedValueOnce({ count: 1 });
 
     await svc.expireBidAuthorizations();
 
-    expect(mockPrisma.bid.update).toHaveBeenCalledWith(
+    expect(mockPrisma.bid.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ payment_status: 'authorization_expired' }) })
     );
   });
 
-  it('SC8: expireBidAuthorizations — logs warning for won bid', async () => {
-    const warnSpy = jest.spyOn((svc as any).logger, 'warn').mockImplementation(() => {});
+  it('SC8: expireBidAuthorizations — alerts the operators for a won bid', async () => {
     mockPrisma.bid.findMany.mockResolvedValueOnce([
       { id: BigInt(21), status: 'won', auction_item_id: BigInt(2), amount_cents: BigInt(9900), user_id: BigInt(3) },
     ]);
-    mockPrisma.bid.update.mockResolvedValueOnce(undefined);
+    mockPrisma.bid.updateMany.mockResolvedValueOnce({ count: 1 });
 
     await svc.expireBidAuthorizations();
 
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('authorization expired'));
-  });
-
-  // ── dispatchDomainEvents ────────────────────────────────────────────────────
-
-  it('SC9: dispatchDomainEvents — no-ops when no pending events', async () => {
-    mockPrisma.domain_events.findMany.mockResolvedValueOnce([]);
-    await svc.dispatchDomainEvents();
-    expect(mockPrisma.domain_events.update).not.toHaveBeenCalled();
-  });
-
-  it('SC10: dispatchDomainEvents — atomic claim, dispatches, marks dispatched via $executeRaw', async () => {
-    const event = { id: BigInt(1), event_type: 'artwork.published', payload: '{}', attempt: 0, next_attempt_at: new Date() };
-    mockPrisma.domain_events.findMany.mockResolvedValueOnce([event]);
-    // $executeRaw called twice: (1) atomic claim, (2) mark dispatched
-    mockPrisma.$executeRaw.mockResolvedValue(1);
-
-    await svc.dispatchDomainEvents();
-
-    expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(2);
-  });
-
-  it('SC11: dispatchDomainEvents — back-offs on handler error (raw SQL)', async () => {
-    const event = { id: BigInt(2), event_type: 'bid.won', payload: 'invalid json', attempt: 1, next_attempt_at: new Date() };
-    mockPrisma.domain_events.findMany.mockResolvedValueOnce([event]);
-    // $executeRaw called twice: (1) atomic claim, (2) reset to pending with backoff
-    mockPrisma.$executeRaw.mockResolvedValue(1);
-
-    await svc.dispatchDomainEvents();
-
-    // Both calls should succeed — second call resets status to pending
-    expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(mockAlerts.alert).toHaveBeenCalledWith('winner_authorization_expired', expect.stringContaining('bid 21'), expect.objectContaining({ amount_cents: 9900 }));
   });
 
   // ── dispatchTransferOutbox ──────────────────────────────────────────────────
@@ -218,11 +149,11 @@ describe('Phase 0.5 — SchedulerService', () => {
   it('SC13: dispatchTransferOutbox — claim, lease mirror, transfer, dispatched + transferred', async () => {
     (svc as any).stripe = mockStripeEnabled;
     const entry = {
-      id: BigInt(1), settlement_line_id: BigInt(11), amount_cents: 5000, currency: 'EUR', attempt: 0,
+      id: BigInt(1), settlement_line_id: BigInt(11), stripe_idempotency_key: 'key_1', amount_cents: 5000, currency: 'EUR', attempt: 0,
       next_attempt_at: new Date(), settlement_lines: { stripe_account_id: 'acct_test' },
       stripe_transfer_id: null, external_ref: null,
     };
-    mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([entry]);
+    due(entry);
     // $executeRaw: claim, line lease, external_ref, persist transfer id, outbox dispatched, line transferred
     mockPrisma.$executeRaw.mockResolvedValue(1);
     mockStripeEnabled.findTransferByGroup.mockResolvedValueOnce(null); // no orphaned transfer
@@ -231,10 +162,10 @@ describe('Phase 0.5 — SchedulerService', () => {
     await svc.dispatchTransferOutbox();
 
     expect(mockStripeEnabled.createTransfer).toHaveBeenCalledWith(
-      expect.objectContaining({ destination: 'acct_test', idempotency_key: 'transfer_outbox:1' })
+      expect.objectContaining({ destination: 'acct_test', idempotency_key: 'key_1' })
     );
     expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(6);
-    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(2); // the claim and the result
     const sql = rawSql();
     expect(sql.some((q) => q.includes("UPDATE settlement_lines SET status = 'processing'"))).toBe(true);
     expect(sql.some((q) => q.includes("UPDATE transfer_outbox SET status = 'dispatched'"))).toBe(true);
@@ -242,24 +173,14 @@ describe('Phase 0.5 — SchedulerService', () => {
     (svc as any).stripe = mockStripe;
   });
 
-  it('SC14: dispatchDomainEvents — skips event when atomic claim returns 0 (concurrent instance)', async () => {
-    const event = { id: BigInt(3), event_type: 'bid.won', payload: '{}', attempt: 0, next_attempt_at: new Date() };
-    mockPrisma.domain_events.findMany.mockResolvedValueOnce([event]);
-    mockPrisma.$executeRaw.mockResolvedValueOnce(0); // another instance claimed it
-
-    await svc.dispatchDomainEvents();
-
-    expect(mockPrisma.domain_events.update).not.toHaveBeenCalled();
-  });
-
   it('SC15: dispatchTransferOutbox — reconciles existing Stripe transfer, skips new transfer', async () => {
     (svc as any).stripe = mockStripeEnabled;
     const entry = {
-      id: BigInt(2), settlement_line_id: BigInt(12), amount_cents: 9900, currency: 'EUR', attempt: 1,
+      id: BigInt(2), settlement_line_id: BigInt(12), stripe_idempotency_key: 'key_2', amount_cents: 9900, currency: 'EUR', attempt: 1,
       next_attempt_at: new Date(), settlement_lines: { stripe_account_id: 'acct_test' },
       stripe_transfer_id: 'tr_already_created',
     };
-    mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([entry]);
+    due(entry);
     // $executeRaw: claim, line lease, then outbox dispatched + line transferred
     mockPrisma.$executeRaw.mockResolvedValue(1);
     mockStripeEnabled.retrieveTransfer.mockResolvedValueOnce({ transfer_id: 'tr_already_created', amount: 9900 });
@@ -267,18 +188,18 @@ describe('Phase 0.5 — SchedulerService', () => {
     await svc.dispatchTransferOutbox();
 
     expect(mockStripeEnabled.createTransfer).not.toHaveBeenCalled(); // no new transfer!
-    expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(4); // claim + lease + dispatched + transferred
+    expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(5); // claim, lease, dispatched, transferred, reversal orders
     (svc as any).stripe = mockStripe;
   });
 
   it('SC17: dispatchTransferOutbox — finds verified orphaned transfer via findTransferByGroup, skips new transfer', async () => {
     (svc as any).stripe = mockStripeEnabled;
     const entry = {
-      id: BigInt(5), settlement_line_id: BigInt(15), amount_cents: 7700, currency: 'EUR', attempt: 1,
+      id: BigInt(5), settlement_line_id: BigInt(15), stripe_idempotency_key: 'key_5', amount_cents: 7700, currency: 'EUR', attempt: 1,
       next_attempt_at: new Date(), settlement_lines: { stripe_account_id: 'acct_test' },
       stripe_transfer_id: null, external_ref: 'to-5-1234567890',
     };
-    mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([entry]);
+    due(entry);
     // $executeRaw: claim, line lease, then outbox dispatched + line transferred with the found transfer id
     mockPrisma.$executeRaw.mockResolvedValue(1);
     mockStripeEnabled.findTransferByGroup.mockResolvedValueOnce({ transfer_id: 'tr_orphaned', amount: 7700 });
@@ -289,51 +210,47 @@ describe('Phase 0.5 — SchedulerService', () => {
     expect(mockStripeEnabled.findTransferByGroup).toHaveBeenCalledWith(
       expect.objectContaining({ externalRef: 'to-5-1234567890', amountCents: 7700, destination: 'acct_test' })
     );
-    expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(4);
+    expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(5);
     (svc as any).stripe = mockStripe;
   });
 
-  it('SC19: dispatchTransferOutbox — ambiguous findTransferByGroup result: does NOT create new transfer', async () => {
+  it.each([
+    ['several or strange transfers in the group', null, () => mockStripeEnabled.findTransferByGroup.mockRejectedValueOnce(new Error('Check Stripe by hand'))],
+    ['a stored transfer that Stripe cannot show', 'tr_stored', () => mockStripeEnabled.retrieveTransfer.mockRejectedValueOnce(new Error('timeout'))],
+  ])('SC19: dispatchTransferOutbox — %s: no second transfer, the row waits', async (_case, stored, answer) => {
     (svc as any).stripe = mockStripeEnabled;
-    const entry = {
-      id: BigInt(7), settlement_line_id: BigInt(17), amount_cents: 5000, currency: 'EUR', attempt: 2,
-      next_attempt_at: new Date(), settlement_lines: { stripe_account_id: 'acct_test' },
-      stripe_transfer_id: null, external_ref: 'to-7-9999',
-    };
-    mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([entry]);
+    due({
+      id: BigInt(7), settlement_line_id: BigInt(17), stripe_idempotency_key: 'key_7', amount_cents: 5000, currency: 'EUR', attempt: 2,
+      next_attempt_at: new Date(), settlement_lines: { stripe_account_id: 'acct_test' }, stripe_transfer_id: stored, external_ref: 'to-7-9999',
+    });
     mockPrisma.$executeRaw.mockResolvedValue(1);
-    // Ambiguous: findTransferByGroup returns null (multiple matches logged as incident)
-    mockStripeEnabled.findTransferByGroup.mockResolvedValueOnce(null);
+    answer();
 
     await svc.dispatchTransferOutbox();
 
-    // When findTransferByGroup returns null (ambiguous or no match), create a new transfer
-    // is attempted with idempotency_key (Stripe deduplicates) — or the transfer is skipped
-    // depending on the implementation. Current impl: proceeds to createTransfer with idempotency_key.
-    expect(mockStripeEnabled.createTransfer).toHaveBeenCalledWith(
-      expect.objectContaining({ idempotency_key: 'transfer_outbox:7' })
-    );
+    expect(mockStripeEnabled.createTransfer).not.toHaveBeenCalled();
+    expect(statusValues()).toEqual(['pending']);
     (svc as any).stripe = mockStripe;
   });
 
   it('SC18: dispatchTransferOutbox — generates external_ref on first attempt before Stripe call', async () => {
     (svc as any).stripe = mockStripeEnabled;
     const entry = {
-      id: BigInt(6), settlement_line_id: BigInt(16), amount_cents: 3300, currency: 'EUR', attempt: 0,
+      id: BigInt(6), settlement_line_id: BigInt(16), stripe_idempotency_key: 'key_6', amount_cents: 3300, currency: 'EUR', attempt: 0,
       next_attempt_at: new Date(), settlement_lines: { stripe_account_id: 'acct_test' },
       stripe_transfer_id: null, external_ref: null,
     };
-    mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([entry]);
+    due(entry);
     mockPrisma.$executeRaw.mockResolvedValue(1);
     mockStripeEnabled.findTransferByGroup.mockResolvedValueOnce(null);
     mockStripeEnabled.createTransfer.mockResolvedValueOnce({ transfer_id: 'tr_new' });
 
     await svc.dispatchTransferOutbox();
 
-    // Second $executeRaw call should set external_ref before Stripe createTransfer
     const calls: any[] = mockPrisma.$executeRaw.mock.calls;
-    // external_ref is written (index 2, after claim and line lease) before createTransfer
-    expect(calls.length).toBe(6); // claim + line lease + external_ref + persist transfer_id + dispatched + transferred
+    expect(calls[0][0].join('?')).toContain('CASE WHEN attempt = 0 AND external_ref IS NULL THEN'); // stored by the claim
+    expect(calls[0][1]).toMatch(/^to-6-\d+$/);
+    expect(calls.length).toBe(6); // claim, lease, transfer_id, transferred, reversal orders, dispatched
     expect(mockStripeEnabled.createTransfer).toHaveBeenCalledWith(
       expect.objectContaining({ metadata: expect.objectContaining({ external_ref: expect.stringContaining('to-6-') }) })
     );
@@ -343,11 +260,11 @@ describe('Phase 0.5 — SchedulerService', () => {
   it('SC20: dispatchTransferOutbox — Stripe failure: outbox back to pending, line lease released', async () => {
     (svc as any).stripe = mockStripeEnabled;
     const entry = {
-      id: BigInt(8), settlement_line_id: BigInt(18), amount_cents: 2500, currency: 'EUR', attempt: 0,
+      id: BigInt(8), settlement_line_id: BigInt(18), stripe_idempotency_key: 'key_8', amount_cents: 2500, currency: 'EUR', attempt: 0,
       next_attempt_at: new Date(), settlement_lines: { stripe_account_id: 'acct_test' },
       stripe_transfer_id: null, external_ref: 'to-8-1',
     };
-    mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([entry]);
+    due(entry);
     mockPrisma.$executeRaw.mockResolvedValue(1);
     mockStripeEnabled.findTransferByGroup.mockResolvedValueOnce(null);
     mockStripeEnabled.createTransfer.mockRejectedValueOnce(new Error('stripe down'));
@@ -355,40 +272,53 @@ describe('Phase 0.5 — SchedulerService', () => {
     await svc.dispatchTransferOutbox();
 
     const sql = rawSql();
-    expect(sql.some((q) => q.includes("UPDATE transfer_outbox SET status = 'pending'"))).toBe(true);
+    expect(statusValues().includes('pending')).toBe(true);
     expect(sql.some((q) => q.includes("UPDATE settlement_lines SET status = 'pending'") && q.includes("status = 'processing'"))).toBe(true);
     expect(sql.some((q) => q.includes("'dispatched'"))).toBe(false);
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(2); // the claim and its end
+    (svc as any).stripe = mockStripe;
+  });
+
+  it('SC20b: dispatchTransferOutbox — tried before without a mark: nobody can find that transfer, so an operator decides', async () => {
+    (svc as any).stripe = mockStripeEnabled;
+    due({
+      id: BigInt(8), settlement_line_id: BigInt(18), stripe_idempotency_key: 'key_8', amount_cents: 2500, currency: 'EUR', attempt: 1,
+      settlement_lines: { stripe_account_id: 'acct_test' }, stripe_transfer_id: null, external_ref: null,
+    });
+    mockPrisma.$executeRaw.mockResolvedValue(1);
+    await svc.dispatchTransferOutbox();
+    expect(mockStripeEnabled.createTransfer).not.toHaveBeenCalled();
+    expect(rawSql().some((q) => q.includes("SET status = 'failed'"))).toBe(true);
     (svc as any).stripe = mockStripe;
   });
 
   it('SC21: dispatchTransferOutbox — Stripe returns no transfer id: not marked dispatched', async () => {
     (svc as any).stripe = mockStripeEnabled;
     const entry = {
-      id: BigInt(9), settlement_line_id: BigInt(19), amount_cents: 2500, currency: 'EUR', attempt: 0,
+      id: BigInt(9), settlement_line_id: BigInt(19), stripe_idempotency_key: 'key_9', amount_cents: 2500, currency: 'EUR', attempt: 0,
       next_attempt_at: new Date(), settlement_lines: { stripe_account_id: 'acct_test' },
       stripe_transfer_id: null, external_ref: 'to-9-1',
     };
-    mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([entry]);
+    due(entry);
     mockPrisma.$executeRaw.mockResolvedValue(1);
     mockStripeEnabled.findTransferByGroup.mockResolvedValueOnce(null);
     mockStripeEnabled.createTransfer.mockResolvedValueOnce(null);
 
     await svc.dispatchTransferOutbox();
 
-    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
-    expect(rawSql().some((q) => q.includes("UPDATE transfer_outbox SET status = 'pending'"))).toBe(true);
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(2); // the claim and its end
+    expect(statusValues().includes('pending')).toBe(true);
     (svc as any).stripe = mockStripe;
   });
 
   it('SC22: dispatchTransferOutbox — never writes a status outside the transfer_outbox enum', async () => {
     (svc as any).stripe = mockStripeEnabled;
     const entry = {
-      id: BigInt(10), settlement_line_id: BigInt(20), amount_cents: 2500, currency: 'EUR', attempt: 0,
+      id: BigInt(10), settlement_line_id: BigInt(20), stripe_idempotency_key: 'key_10', amount_cents: 2500, currency: 'EUR', attempt: 0,
       next_attempt_at: new Date(), settlement_lines: { stripe_account_id: null },
       stripe_transfer_id: null, external_ref: null,
     };
-    mockPrisma.transfer_outbox.findMany.mockResolvedValueOnce([entry]);
+    due(entry);
     mockPrisma.$executeRaw.mockResolvedValue(1);
 
     await svc.dispatchTransferOutbox();
@@ -425,13 +355,41 @@ describe('Phase 0.5 — SchedulerService', () => {
     await svc.dispatchTransferReversals();
 
     expect(mockStripeEnabled.createTransferReversal).toHaveBeenCalledWith({
-      transfer_id: 'tr_artist', amount_cents: 4500, idempotency_key: 'rev_re_1_line_101',
+      transfer_id: 'tr_artist', amount_cents: 4500, idempotency_key: 'rev_re_1_line_101', order_id: '30',
     });
     expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
     const sql = rawSql();
     expect(sql.some((q) => q.includes("UPDATE transfer_reversal_orders SET status = 'reversed'"))).toBe(true);
     expect(sql.some((q) => q.includes("UPDATE refund_lines SET status = 'reversed'"))).toBe(true);
     expect(sql.some((q) => q.includes("UPDATE settlement_lines SET status = 'reversed'"))).toBe(true);
+    (svc as any).stripe = mockStripe;
+  });
+
+  it.each([
+    ['its own', [{ reversal_id: 'trr_x', amount_cents: 4500, order_id: '30' }], [], 'trr_x'],
+    ['one without a mark', [{ reversal_id: 'trr_y', amount_cents: 4500, order_id: null }], [], 'trr_y'],
+    ['one that another order has', [{ reversal_id: 'trr_y', amount_cents: 4500, order_id: null }], [{ stripe_reversal_id: 'trr_y' }], null],
+    ['one of another order or amount', [{ reversal_id: 'trr_z', amount_cents: 4500, order_id: '29' }, { reversal_id: 'trr_w', amount_cents: 1, order_id: null }], [{ id: 29n, stripe_reversal_id: null }], null],
+    ['one of an order from before a restore', [{ reversal_id: 'trr_v', amount_cents: 4500, order_id: '29' }], [], 'trr_v'],
+  ])('SC24b: dispatchTransferReversals — a reversal that is there already counts once: %s', async (_case, made, taken, counts) => {
+    (svc as any).stripe = mockStripeEnabled;
+    mockPrisma.transfer_reversal_orders.findMany.mockResolvedValueOnce([reversalOrder({ attempt: 1 })]).mockResolvedValueOnce(taken);
+    mockPrisma.$executeRaw.mockResolvedValue(1);
+    mockStripeEnabled.listReversals.mockResolvedValueOnce(made);
+    mockStripeEnabled.createTransferReversal.mockResolvedValueOnce({ reversal_id: 'trr_new' });
+    await svc.dispatchTransferReversals();
+    expect(mockStripeEnabled.createTransferReversal).toHaveBeenCalledTimes(counts ? 0 : 1);
+    expect((mockPrisma.$executeRaw.mock.calls as any[]).flat()).toContain(counts ?? 'trr_new');
+    (svc as any).stripe = mockStripe;
+  });
+
+  it.each([[Object.assign(new Error('insufficient funds'), { statusCode: 400 }), /^rev_re_1_line_101_retry_\d+$/], [new Error('connection lost'), /^rev_re_1_line_101$/]])('SC24c: after a refusal the next attempt has a new key, after a lost answer the same: %s', async (error, key) => {
+    (svc as any).stripe = mockStripeEnabled;
+    mockPrisma.transfer_reversal_orders.findMany.mockResolvedValueOnce([reversalOrder()]);
+    mockPrisma.$executeRaw.mockResolvedValue(1);
+    mockStripeEnabled.createTransferReversal.mockRejectedValueOnce(error);
+    await svc.dispatchTransferReversals();
+    expect((mockPrisma.$executeRaw.mock.calls as any[]).at(-1)).toContainEqual(expect.stringMatching(key));
     (svc as any).stripe = mockStripe;
   });
 
@@ -480,15 +438,14 @@ describe('Phase 0.5 — SchedulerService', () => {
     (svc as any).stripe = mockStripe;
   });
 
-  it('SC16: recoverStaleClaims — resets stale processing entries in all three tables', async () => {
+  it('SC16: recoverStaleClaims — resets stale processing entries in both transfer tables', async () => {
     mockPrisma.$executeRaw
-      .mockResolvedValueOnce(2)  // domain_events rows recovered
       .mockResolvedValueOnce(1)  // transfer_outbox rows recovered
       .mockResolvedValueOnce(1); // transfer_reversal_orders rows recovered
 
     await svc.recoverStaleClaims();
 
-    expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(3);
+    expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(2);
     expect(rawSql().some((q) => q.includes('UPDATE transfer_reversal_orders') && q.includes("status = 'processing'"))).toBe(true);
   });
 });

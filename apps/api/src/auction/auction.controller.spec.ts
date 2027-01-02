@@ -12,7 +12,7 @@
  * AC6  GET  /auctions/:a/items/:i         — show item
  * AC7  GET  /health                       — health
  * AC8  GET  /auctions/:a/items/:i/bids    — bid history
- * AC9  POST /auctions/:a/items/:i/max-bid — 200 inline stub (auth)
+ * AC9  GET  /auctions/:a/my-bids      — own bids (auth)
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
@@ -84,12 +84,13 @@ const STUB_BID = {
 
 const mockAuctionService = {
   listAuctions: async () => ({ data: [STUB_AUCTION], meta: { current_page: 1, last_page: 1, per_page: 20, total: 1 } }),
-  getAuction: async (id: string) => {
+  showAuction: async (id: string) => {
     if (id === 'not-found') throw new NotFoundException('Auction "not-found" not found');
     return STUB_AUCTION;
   },
   getAuctionItem: async (_auction: string, _item: number) => STUB_ITEM,
   listBidsForItem: async (_auction: string, _item: number) => [STUB_BID],
+  myBids: async (_auction: string, user: number) => ({ data: user === 1 ? [{ auction_item_id: 1, leading: true, maximum_cents: null }] : [] }),
   health: async () => ({ status: 'ok', db: 'connected', timestamp: new Date().toISOString() }),
 };
 
@@ -180,17 +181,12 @@ describe('Phase 0.3C — Auction controller', () => {
     expect(body).toHaveProperty('timestamp');
   });
 
-  // ── AC9: max-bid (inline stub) ────────────────────────────────────────────
+  // ── AC9: my-bids ────────────────────────────────────────────
 
-  it('AC9: POST /auctions/:a/items/:i/max-bid returns 200 (inline stub)', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/auctions/1/items/1/max-bid',
-      headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' },
-      payload: JSON.stringify({ max_amount_cents: 200000 }),
-    });
+  it('AC9: GET /auctions/:a/my-bids answers only a signed-in user, about their own bids', async () => {
+    expect((await app.inject({ method: 'GET', url: '/api/v1/auctions/1/my-bids' })).statusCode).toBe(401);
+    const res = await app.inject({ method: 'GET', url: '/api/v1/auctions/1/my-bids', headers: { authorization: `Bearer ${makeToken()}` } });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.status).toBe('max_bid_placed');
-    expect(body.proxy_active).toBe(true);
+    expect(res.json()).toMatchObject({ data: [{ auction_item_id: 1 }] });
   });
 });

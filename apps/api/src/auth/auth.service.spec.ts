@@ -5,14 +5,14 @@
  * AS2  validateCredentials — wrong password: throws UnauthorizedException
  * AS3  validateCredentials — correct credentials: returns AuthenticatedUser
  * AS4  register — email exists: throws ConflictException
- * AS5  register — new email: creates user and returns AuthenticatedUser
+ * AS5  register — new email: creates user and returns CheckedUser
  * AS6  rotateRefreshToken — token not found: throws UnauthorizedException
  * AS7  rotateRefreshToken — token revoked: throws ForbiddenException
  * AS8  rotateRefreshToken — token expired: throws UnauthorizedException
  * AS9  revokeToken — calls $executeRaw
  * AS10 revokeAllForUser — calls $executeRaw
  * AS11 sendVerificationEmail — already verified: throws BadRequestException
- * AS12 sendVerificationEmail — unverified: returns token
+ * AS12 sendVerificationEmail — unverified: sends the code, and never returns it
  * AS13 verifyEmail — invalid token: throws BadRequestException
  * AS14 verifyEmail — valid token: returns { verified: true }
  * AS15 sendVerificationEmail — user not found: throws NotFoundException
@@ -27,6 +27,7 @@ import { jest } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   UnauthorizedException, ConflictException, ForbiddenException, BadRequestException, NotFoundException,
+  ServiceUnavailableException, UnprocessableEntityException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
@@ -34,7 +35,7 @@ import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma.service';
 import { EmailService } from '../email/email.service';
 
-const HASH = await bcrypt.hash('password123', 12);
+const HASH = bcrypt.hashSync('password123', 12);
 
 const STUB_USER = {
   id: BigInt(1), email: 'user@test.com', role: 'buyer',
@@ -43,13 +44,15 @@ const STUB_USER = {
 
 const fn = () => jest.fn() as any;
 const mockPrisma = {
-  user: { findUnique: fn() },
+  user: { findUnique: fn(), findFirst: fn(), create: fn(), update: fn() },
+  refresh_tokens: { count: fn() },
   $executeRaw: fn(),
   $queryRaw: fn(),
+  $transaction: fn(),
 };
 
-const mockJwt = { sign: jest.fn() as any };
-const mockEmail = { enabled: false, sendEmailVerification: jest.fn(async () => void 0) as any };
+const jwt = new JwtService({ secret: 'access-secret-0123456789' });
+const mockEmail = { enabled: true, sendEmailVerification: jest.fn(async () => void 0) as any };
 
 describe('Phase 0.3V — AuthService', () => {
   let svc: AuthService;
@@ -59,14 +62,19 @@ describe('Phase 0.3V — AuthService', () => {
       providers: [
         AuthService,
         { provide: PrismaService, useValue: mockPrisma },
-        { provide: JwtService, useValue: mockJwt },
+        { provide: JwtService, useValue: jwt },
         { provide: EmailService, useValue: mockEmail },
       ],
     }).compile();
     svc = module.get(AuthService);
   });
 
-  beforeEach(() => { jest.resetAllMocks(); });
+  beforeEach(() => {
+    jest.resetAllMocks();
+    mockEmail.enabled = true;
+    mockEmail.sendEmailVerification.mockResolvedValue(undefined);
+    mockPrisma.$transaction.mockImplementation((run: any) => run(mockPrisma));
+  });
 
   it('AS1: validateCredentials — user not found: throws UnauthorizedException', async () => {
     mockPrisma.user.findUnique.mockResolvedValueOnce(null);
@@ -91,33 +99,63 @@ describe('Phase 0.3V — AuthService', () => {
     await expect(svc.register('Test', 'user@test.com', 'password123')).rejects.toThrow(ConflictException);
   });
 
-  it('AS5: register — new email: creates user and returns it', async () => {
-    mockPrisma.user.findUnique
-      .mockResolvedValueOnce(null)   // check existing
-      .mockResolvedValueOnce(STUB_USER); // after insert
-    mockPrisma.$executeRaw.mockResolvedValueOnce(1);
+  it('AS5: register — new email: creates a buyer and sends the confirmation link', async () => {
+    mockPrisma.user.findUnique.mockResolvedValueOnce(null);
+    mockPrisma.user.create.mockResolvedValueOnce(STUB_USER);
     const result = await svc.register('Test', 'user@test.com', 'password123');
-    expect(result.email).toBe('user@test.com');
+    const { data } = mockPrisma.user.create.mock.calls[0][0];
+    expect(result).toEqual({ id: 1, email: 'user@test.com', role: 'buyer', emailVerifiedAt: null, passwordHash: data.password });
+    expect(data).toMatchObject({ role: 'buyer', email: 'user@test.com', password: expect.stringMatching(/^\$2y\$12\$/) });
+    expect(mockEmail.sendEmailVerification).toHaveBeenCalledWith('user@test.com', expect.any(String));
+  });
+
+  it('AS5c: register — works when the message cannot be sent', async () => {
+    mockPrisma.user.findUnique.mockResolvedValueOnce(null);
+    mockPrisma.user.create.mockResolvedValueOnce(STUB_USER);
+    mockEmail.sendEmailVerification.mockRejectedValueOnce(new Error('SMTP down'));
+    await expect(svc.register('Test', 'user@test.com', 'password123')).resolves.toMatchObject({ id: 1 });
+  });
+
+  it('AS5d: register — the second of two simultaneous requests is a conflict', async () => {
+    mockPrisma.user.findUnique.mockResolvedValueOnce(null);
+    mockPrisma.user.create.mockRejectedValueOnce(Object.assign(new Error('Unique'), { code: 'P2002' }));
+    await expect(svc.register('Test', 'user@test.com', 'password123')).rejects.toThrow(ConflictException);
+  });
+
+  it('AS5b: register — refuses the addresses of erased accounts', async () => {
+    await expect(svc.register('Test', 'erased_user_57@Erased.invalid', 'password123')).rejects.toThrow(UnprocessableEntityException);
+    expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
   });
 
   it('AS6: rotateRefreshToken — token not found: throws UnauthorizedException', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([]);
-    await expect(svc.rotateRefreshToken(1, 'bad-token')).rejects.toThrow(UnauthorizedException);
+    await expect(svc.rotateRefreshToken('bad-token')).rejects.toThrow(UnauthorizedException);
   });
 
   it('AS7: rotateRefreshToken — token revoked: throws ForbiddenException', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([{
       id: 1, user_id: 1, revoked_at: new Date(), expires_at: new Date(Date.now() + 10000),
     }]);
-    mockPrisma.$executeRaw.mockResolvedValueOnce(1); // revokeAll
-    await expect(svc.rotateRefreshToken(1, 'revoked-token')).rejects.toThrow(ForbiddenException);
+    mockPrisma.$queryRaw.mockResolvedValueOnce([]); // used too long ago
+    mockPrisma.$executeRaw.mockResolvedValue(1);
+    mockPrisma.refresh_tokens.count.mockResolvedValueOnce(1);
+    await expect(svc.rotateRefreshToken('revoked-token')).rejects.toThrow(ForbiddenException);
+  });
+
+  it('AS7b: rotateRefreshToken — a token that is deleted at this moment is no theft', async () => {
+    mockPrisma.$queryRaw.mockResolvedValueOnce([{ id: 1, user_id: 1, revoked_at: null, expires_at: new Date(Date.now() + 10000) }]);
+    mockPrisma.$queryRaw.mockResolvedValueOnce([]);
+    mockPrisma.$executeRaw.mockClear().mockResolvedValue(0);
+    mockPrisma.refresh_tokens.count.mockResolvedValueOnce(0);
+    await expect(svc.rotateRefreshToken('deleted-token')).rejects.toThrow(UnauthorizedException);
+    expect(mockPrisma.$executeRaw).toHaveBeenCalledTimes(1); // the sessions that were opened meanwhile are not ended
   });
 
   it('AS8: rotateRefreshToken — token expired: throws UnauthorizedException', async () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([{
       id: 1, user_id: 1, revoked_at: null, expires_at: new Date(Date.now() - 10000),
     }]);
-    await expect(svc.rotateRefreshToken(1, 'expired-token')).rejects.toThrow(UnauthorizedException);
+    await expect(svc.rotateRefreshToken('expired-token')).rejects.toThrow(UnauthorizedException);
   });
 
   it('AS9: revokeToken — calls $executeRaw', async () => {
@@ -137,25 +175,54 @@ describe('Phase 0.3V — AuthService', () => {
     await expect(svc.sendVerificationEmail(1)).rejects.toThrow(BadRequestException);
   });
 
-  it('AS12: sendVerificationEmail — unverified user: returns token', async () => {
-    mockPrisma.user.findUnique.mockResolvedValueOnce({ id: BigInt(1), email: 'u@u.com', email_verified_at: null });
-    mockPrisma.$executeRaw.mockResolvedValueOnce(1);
-    const result = await svc.sendVerificationEmail(1);
-    expect(typeof result.token).toBe('string');
-    expect(result.token.length).toBeGreaterThan(10);
+  const unverified = { id: BigInt(1), name: 'Ana', email: 'u@u.com', email_verified_at: null };
+  /** The code that the user finds in the mailbox. */
+  const mailedToken = async () => {
+    mockPrisma.user.findUnique.mockResolvedValueOnce(unverified);
+    const answer = await svc.sendVerificationEmail(1);
+    const token: string = mockEmail.sendEmailVerification.mock.calls[0][1];
+    return { answer, token };
+  };
+
+  it('AS12: sendVerificationEmail — the code goes to the mailbox and not to the answer', async () => {
+    const { answer, token } = await mailedToken();
+    expect(answer).toEqual({ sent: true });
+    expect(token.length).toBeGreaterThan(20);
   });
 
-  it('AS13: verifyEmail — invalid token: throws BadRequestException', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([]);
+  it('AS12b: sendVerificationEmail — says so when nothing was sent', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue(unverified);
+    mockEmail.sendEmailVerification.mockRejectedValueOnce(new Error('SMTP down'));
+    await expect(svc.sendVerificationEmail(1)).rejects.toThrow(ServiceUnavailableException);
+    mockEmail.enabled = false;
+    await expect(svc.sendVerificationEmail(1)).rejects.toThrow(ServiceUnavailableException);
+  });
+
+  it('AS13: verifyEmail — refuses a wrong code and an access token', async () => {
     await expect(svc.verifyEmail('bad-token')).rejects.toThrow(BadRequestException);
+    await expect(svc.verifyEmail(jwt.sign({ sub: 1, email: 'u@u.com' }))).rejects.toThrow(BadRequestException);
+    expect(mockPrisma.user.findFirst).not.toHaveBeenCalled();
   });
 
-  it('AS14: verifyEmail — valid token: returns { verified: true }', async () => {
-    const future = new Date(Date.now() + 60_000);
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{ user_id: 1, expires_at: future }]);
-    mockPrisma.$executeRaw.mockResolvedValue(1);
-    const result = await svc.verifyEmail('valid-token');
-    expect(result.verified).toBe(true);
+  it('AS13b: the code is not an access token', async () => {
+    const { token } = await mailedToken();
+    expect(() => jwt.verify(token)).toThrow();
+  });
+
+  it('AS14: verifyEmail — confirms the address, also when the link is opened twice', async () => {
+    const { token } = await mailedToken();
+    mockPrisma.user.findFirst.mockResolvedValueOnce(unverified).mockResolvedValueOnce({ ...unverified, email_verified_at: new Date() });
+    expect(await svc.verifyEmail(token)).toEqual({ verified: true });
+    expect(await svc.verifyEmail(token)).toEqual({ verified: true });
+    expect(mockPrisma.user.findFirst.mock.calls[0][0].where).toEqual({ id: BigInt(1), email: 'u@u.com' });
+    expect(mockPrisma.user.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('AS14b: verifyEmail — a link to an address that the account no longer has confirms nothing', async () => {
+    const { token } = await mailedToken();
+    mockPrisma.user.findFirst.mockResolvedValueOnce(null);
+    await expect(svc.verifyEmail(token)).rejects.toThrow(BadRequestException);
+    expect(mockPrisma.user.update).not.toHaveBeenCalled();
   });
 
   it('AS15: sendVerificationEmail — user not found: throws NotFoundException', async () => {
@@ -167,14 +234,16 @@ describe('Phase 0.3V — AuthService', () => {
     mockPrisma.$queryRaw.mockResolvedValueOnce([{
       id: 1, user_id: 1, revoked_at: null, expires_at: new Date(Date.now() + 60_000),
     }]);
+    mockPrisma.$queryRaw.mockResolvedValueOnce([{ id: 1 }]);
     mockPrisma.$executeRaw.mockResolvedValueOnce(1); // revoke used token
     mockPrisma.user.findUnique.mockResolvedValueOnce(null); // user gone
-    await expect(svc.rotateRefreshToken(1, 'valid-token')).rejects.toThrow(UnauthorizedException);
+    await expect(svc.rotateRefreshToken('valid-token')).rejects.toThrow(UnauthorizedException);
   });
 
-  it('AS17: verifyEmail — expired token: throws BadRequestException', async () => {
-    mockPrisma.$queryRaw.mockResolvedValueOnce([{ user_id: 1, expires_at: new Date(Date.now() - 60_000) }]);
-    await expect(svc.verifyEmail('expired-token')).rejects.toThrow(BadRequestException);
+  it('AS17: verifyEmail — expired link: throws BadRequestException', async () => {
+    const { token } = await mailedToken();
+    jest.useFakeTimers({ now: Date.now() + 25 * 60 * 60 * 1000 });
+    try { await expect(svc.verifyEmail(token)).rejects.toThrow(BadRequestException); } finally { jest.useRealTimers(); }
   });
 
   // PHP bcrypt compatibility — $2y$ prefix normalization

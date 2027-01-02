@@ -19,7 +19,7 @@ const mockProfile = {
   removeFromWatchlist: fn(),
 };
 
-const makeReq = (sub = 42) => ({ user: { sub } });
+const makeReq = (id = 42) => ({ user: { id } }); // the shape JwtStrategy returns
 
 describe('Phase 0.5 — WatchlistController', () => {
   let ctrl: WatchlistController;
@@ -37,8 +37,8 @@ describe('Phase 0.5 — WatchlistController', () => {
   it('WL1: list — returns watchlist entries', async () => {
     const entries = [{ id: BigInt(1), subject_type: 'artwork', subject_id: BigInt(5) }];
     mockProfile.getWatchlist.mockResolvedValueOnce(entries);
-    const result = await ctrl.list(makeReq());
-    expect(mockProfile.getWatchlist).toHaveBeenCalledWith(42);
+    const result = await ctrl.list(makeReq(), { page: '2' });
+    expect(mockProfile.getWatchlist).toHaveBeenCalledWith(42, { page: '2' });
     expect(result).toEqual(entries);
   });
 
@@ -46,7 +46,7 @@ describe('Phase 0.5 — WatchlistController', () => {
     const entry = { id: BigInt(2), subject_type: 'auction', subject_id: BigInt(3) };
     mockProfile.addToWatchlist.mockResolvedValueOnce(entry);
     const result = await ctrl.add(makeReq(), { subject_type: 'auction', subject_id: 3 });
-    expect(mockProfile.addToWatchlist).toHaveBeenCalledWith(42, 'auction', 3);
+    expect(mockProfile.addToWatchlist).toHaveBeenCalledWith(42, { subject_type: 'auction', subject_id: 3 });
     expect(result).toEqual(entry);
   });
 

@@ -1,121 +1,66 @@
-/**
- * Phase 179 — auth.ts function tests.
- *
- * Tests: loginWithSanctum fetches CSRF cookie then posts credentials,
- * loginWithSanctum propagates errors, logout posts to /logout,
- * getAuthUser returns user data on success, returns null on error.
- */
-
-import { vi, describe, it, expect, beforeEach } from 'vitest';
+/** What the pages get from auth.ts. The token handling itself is tested in session.test.ts. */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { getAuthUser, logout, requestPasswordReset, resetPassword } from './auth';
+import { currentToken, hasSession, setAccessToken } from './session';
 
-// ── Mocks ─────────────────────────────────────────────────────────────────────
+const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+vi.mock('./api', () => ({ api: { get, post } }));
+vi.mock('./session', async (original) => ({ ...(await original<typeof import('./session')>()), currentToken: vi.fn() }));
 
-const mockApiGet  = vi.fn();
-const mockApiPost = vi.fn();
-
-vi.mock('./api', () => ({
-    api: {
-        get:  (...args: unknown[]) => mockApiGet(...args),
-        post: (...args: unknown[]) => mockApiPost(...args),
-    },
-}));
-
-vi.mock('axios', () => ({
-    default: {
-        get: vi.fn(),
-    },
-}));
-
-const mockedAxios = vi.mocked(axios, true);
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
+beforeEach(() => {
+    vi.resetAllMocks();
+    vi.mocked(currentToken).mockResolvedValue('token');
+});
 
 describe('getAuthUser', () => {
-    beforeEach(() => {
-        mockApiGet.mockReset();
-    });
-
-    it('returns user data when /me responds with 200', async () => {
+    it('returns the user of /me', async () => {
         const user = { id: 1, name: 'Иван', email: 'ivan@example.com', role: 'artist' };
-        mockApiGet.mockResolvedValue({ data: user });
-
-        const { getAuthUser } = await import('./auth');
-        const result = await getAuthUser();
-
-        expect(result).toEqual(user);
-        expect(mockApiGet).toHaveBeenCalledWith('/me');
+        get.mockResolvedValue({ data: user });
+        expect(await getAuthUser()).toEqual(user);
+        expect(get).toHaveBeenCalledWith('/me');
     });
 
-    it('returns null when /me throws (unauthenticated)', async () => {
-        mockApiGet.mockRejectedValue(new Error('401 Unauthorized'));
+    it('returns null when /me fails', async () => {
+        get.mockRejectedValue(new Error('Network Error'));
+        expect(await getAuthUser()).toBeNull();
+    });
 
-        const { getAuthUser } = await import('./auth');
-        const result = await getAuthUser();
-
-        expect(result).toBeNull();
+    it('returns null for a guest without asking', async () => {
+        vi.mocked(currentToken).mockResolvedValue(null);
+        expect(await getAuthUser()).toBeNull();
+        expect(get).not.toHaveBeenCalled();
     });
 });
 
-describe('loginWithSanctum', () => {
-    beforeEach(() => {
-        (mockedAxios.get as ReturnType<typeof vi.fn>).mockReset();
-        mockApiPost.mockReset();
-    });
+describe('a forgotten password', () => {
+    it('is changed without a session, and signs this browser out only when it was changed', async () => {
+        const send = vi.spyOn(axios, 'post');
+        setAccessToken('a.b.c');
+        send.mockRejectedValueOnce(new Error('refused'));
+        await expect(resetPassword('code', 'new-password')).rejects.toThrow('refused');
+        expect(hasSession()).toBe(true);
 
-    it('fetches the CSRF cookie before posting credentials', async () => {
-        (mockedAxios.get as ReturnType<typeof vi.fn>).mockResolvedValue({});
-        mockApiPost.mockResolvedValue({});
-
-        const { loginWithSanctum } = await import('./auth');
-        await loginWithSanctum('ivan@example.com', 's3cret');
-
-        expect(mockedAxios.get).toHaveBeenCalledWith(
-            '/sanctum/csrf-cookie',
-            { withCredentials: true },
-        );
-    });
-
-    it('posts email and password to /login after CSRF', async () => {
-        (mockedAxios.get as ReturnType<typeof vi.fn>).mockResolvedValue({});
-        mockApiPost.mockResolvedValue({});
-
-        const { loginWithSanctum } = await import('./auth');
-        await loginWithSanctum('ivan@example.com', 's3cret');
-
-        expect(mockApiPost).toHaveBeenCalledWith('/login', {
-            email:    'ivan@example.com',
-            password: 's3cret',
-        });
-    });
-
-    it('propagates errors from the login API call', async () => {
-        (mockedAxios.get as ReturnType<typeof vi.fn>).mockResolvedValue({});
-        mockApiPost.mockRejectedValue(new Error('422 Unprocessable'));
-
-        const { loginWithSanctum } = await import('./auth');
-        await expect(loginWithSanctum('bad@example.com', 'wrong')).rejects.toThrow('422 Unprocessable');
+        send.mockResolvedValue({ data: {} });
+        await requestPasswordReset('ana@test.com');
+        await resetPassword('code', 'new-password');
+        expect(hasSession()).toBe(false);
+        expect(send.mock.calls.slice(1)).toEqual([
+            ['/api/v1/auth/forgot-password', { email: 'ana@test.com' }],
+            ['/api/v1/auth/reset-password', { token: 'code', password: 'new-password' }, { withCredentials: true }],
+        ]);
     });
 });
 
 describe('logout', () => {
-    beforeEach(() => {
-        mockApiPost.mockReset();
-    });
-
-    it('posts to /logout', async () => {
-        mockApiPost.mockResolvedValue({});
-
-        const { logout } = await import('./auth');
+    it('ends the session on the server, with its cookie', async () => {
+        post.mockResolvedValue({});
         await logout();
-
-        expect(mockApiPost).toHaveBeenCalledWith('/logout');
+        expect(post).toHaveBeenCalledWith('/auth/logout', null, { withCredentials: true });
     });
 
-    it('propagates errors from the logout call', async () => {
-        mockApiPost.mockRejectedValue(new Error('Network Error'));
-
-        const { logout } = await import('./auth');
+    it('passes on a failure, so the user is not told that they are signed out', async () => {
+        post.mockRejectedValue(new Error('Network Error'));
         await expect(logout()).rejects.toThrow('Network Error');
     });
 });

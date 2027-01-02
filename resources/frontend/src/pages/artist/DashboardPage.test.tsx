@@ -7,7 +7,7 @@
  * status count summary, Add artwork CTA link.
  */
 
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -201,6 +201,24 @@ describe('DashboardPage — artwork links', () => {
         render(<Wrapper><DashboardPage /></Wrapper>);
         await waitFor(() => screen.getByText('Изгрев над София'));
         expect(screen.queryByRole('link', { name: /edit/i })).not.toBeInTheDocument();
+    });
+
+    it('shows more works than fit on one page', async () => {
+        mockGet.mockImplementation(async (_url: string, { params }: { params: { page: number } }) => ({ data: { data: [makeArtwork({ id: params.page, title: `Work ${params.page}` })], meta: { current_page: params.page, last_page: 2, per_page: 1, total: 2 } } }));
+        render(<Wrapper><DashboardPage /></Wrapper>);
+        expect(await screen.findByText('Work 1')).toBeInTheDocument();
+        expect(screen.getAllByText('Draft')).toHaveLength(1); // no numbers of this page only
+        fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByText('Work 2')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    });
+
+    it('offers to sell a listed work only', async () => {
+        const works = [makeArtwork({ id: 1, title: 'Sea', slug: 'sea', status: 'listed' }), makeArtwork({ id: 2, title: 'Sky', slug: 'sky', status: 'draft' }), makeArtwork({ id: 3, title: 'Sun', slug: 'sun', status: 'sold' })];
+        mockGet.mockResolvedValue({ data: { data: works, meta: { current_page: 1, last_page: 1, per_page: 20, total: 3 } } });
+        render(<Wrapper><DashboardPage /></Wrapper>);
+        expect(await screen.findByRole('link', { name: 'Sell: Sea' })).toHaveAttribute('href', '/dashboard/artworks/sea/sell');
+        expect(screen.getAllByRole('link', { name: /^Sell/ })).toHaveLength(1);
     });
 
     it('shows View link for every artwork', async () => {

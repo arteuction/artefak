@@ -13,10 +13,6 @@
 
 import { execSync } from 'child_process';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname  = path.dirname(__filename);
 import { PrismaService } from './prisma.service';
 import { Test } from '@nestjs/testing';
 
@@ -69,13 +65,13 @@ describeWithDb('Schema baseline — Prisma schema parity with live DB', () => {
   // ── SB1: prisma migrate diff exits 0 ──────────────────────────────────────
 
   it('SB1: prisma migrate diff (DB → schema) is empty — no pending changes', () => {
-    const cwd = path.resolve(__dirname, '..');
+    const cwd = process.cwd();
     const result = execSync(
       'npx prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --script',
       { cwd, env: { ...process.env }, encoding: 'utf8' },
     ).trim();
     // Empty output = schema matches DB
-    expect(result).toBe('');
+    expect(result.replace('-- This is an empty migration.', '')).toBe('');
   });
 
   // ── SB2-SB6: critical financial table column presence ─────────────────────

@@ -327,6 +327,10 @@ final class Phase57ApiTest extends TestCase
 
         $this->assertCount(1, $data, 'Public endpoint must return only visibility=public evidence');
         $this->assertSame('Gallery A', $data[0]['issuer']);
+        $this->assertEqualsCanonicalizing(
+            ['id', 'artwork_id', 'type', 'issuer', 'issued_at', 'verification_status', 'visibility', 'created_at'],
+            array_keys($data[0]),
+        );
     }
 
     public function test_admin_sees_all_evidence_visibility_levels(): void

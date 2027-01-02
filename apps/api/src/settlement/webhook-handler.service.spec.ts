@@ -1,427 +1,212 @@
 /**
- * Phase 0.5 — WebhookHandlerService
- *
- * WH1  processWebhookEvent — skips non-received status
- * WH2  checkout.session.completed — sell-now path: settles offer and marks paid
- * WH3  checkout.session.completed — book purchase path: stores PI id
- * WH4  payment_intent.succeeded — book purchase: grants entitlement + settlement
- * WH5  payment_intent.succeeded — non-book: marks settlement completed
- * WH6  payment_intent.amount_capturable_updated — settles closed auction
- * WH7  payment_intent.amount_capturable_updated — skips if auction not closed
- * WH8  charge.refunded — delegates each refund to RefundService with mapped fields
- * WH9  charge.refunded — RefundService error (no settlement / over-refund): rethrown, webhook reset to received
- * WH10 unknown event type — no error thrown
- * WH11 processWebhookEvent — resets status to received on error
- * WH12 checkout.session.completed — auction item path: settles + marks paid
- * WH13 checkout.session.completed — auction item not found or wrong status: no-op
- * WH14 charge.refunded — several refunds on one charge: each processed in order
- * WH17 charge.refunded — no payment_intent: RefundService not called
- * WH15 checkout.session.completed — sell-now offer not found: no-op
- * WH16 payment_intent.payment_failed — logs and returns without DB writes
+ * WebhookHandlerService — routing and event lifecycle, with the money services mocked.
+ * What those services write is verified on a real database in payments-db.spec.ts.
  */
-
 import { jest } from '@jest/globals';
-import { Test, TestingModule } from '@nestjs/testing';
+import { UnknownPayment } from './refund.service';
 import { WebhookHandlerService } from './webhook-handler.service';
-import { SettlementService } from './settlement.service';
-import { PrismaService } from '../prisma.service';
-import { EmailService } from '../email/email.service';
-import { RefundService } from './refund.service';
 
 const fn = () => jest.fn() as any;
 
-const mockSettlementService = { settle: fn(), preview: fn() };
-const mockEmailService = { sendPaymentConfirmation: fn() };
-const mockRefundService = { process: fn() };
-
-const mockPrisma = {
-  webhook_events:    { findUnique: fn(), update: fn() },
-  sell_now_offers:   { findFirst: fn(), update: fn(), updateMany: fn() },
-  book_purchases:    { findFirst: fn(), update: fn(), updateMany: fn() },
-  book_entitlements: { create: fn() },
-  settlements:       { findUnique: fn(), updateMany: fn() },
-  bid:               { findFirst: fn(), update: fn(), updateMany: fn() },
-  auctionItem:       { findFirst: fn(), update: fn() },
-  auction:           { findUnique: fn() },
-  refunds:           { findUnique: fn(), create: fn() },
-  ledger_entries:    { create: fn() },
-  user:              { findUnique: fn() },
-  $transaction:      fn(),
+const prisma = {
+  webhook_events: { findUnique: fn(), update: fn(), updateMany: fn() },
+  book_purchases: { findFirst: fn(), updateMany: fn() },
+  settlements:    { updateMany: fn(), findUnique: fn() },
+  sell_now_offers: { findFirst: fn() },
+  bid:            { findFirst: fn() },
+  auctionItem:    { findUnique: fn() },
+  user:           { findUnique: fn() },
 };
+const email    = { sendPaymentConfirmation: fn() };
+const refunds  = { process: fn() };
+const sellNow  = { execute: fn() };
+const auctions = { execute: fn() };
+const books    = { execute: fn() };
+const payouts  = { record: fn() };
+const stripe   = { listRefunds: fn() };
 
-const RECV_EVENT = {
-  id: BigInt(1), stripe_event_id: 'evt_1', type: 'checkout.session.completed',
-  payload: '{}', status: 'received', error: null,
-  created_at: new Date(), updated_at: new Date(),
-};
+const svc = new WebhookHandlerService(
+  prisma as any, email as any, refunds as any, sellNow as any, auctions as any, books as any, payouts as any, stripe as any,
+);
 
-describe('Phase 0.5 — WebhookHandlerService', () => {
-  let svc: WebhookHandlerService;
-
-  beforeAll(async () => {
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        WebhookHandlerService,
-        { provide: SettlementService, useValue: mockSettlementService },
-        { provide: PrismaService,     useValue: mockPrisma },
-        { provide: EmailService,      useValue: mockEmailService },
-        { provide: RefundService,     useValue: mockRefundService },
-      ],
-    }).compile();
-    svc = module.get(WebhookHandlerService);
+function deliver(type: string, object: object, extra: object = {}) {
+  prisma.webhook_events.updateMany.mockResolvedValueOnce({ count: 1 });
+  prisma.webhook_events.findUnique.mockResolvedValueOnce({
+    id: 1n, status: 'processing', payload: JSON.stringify({ id: 'evt_1', type, data: { object }, ...extra }),
   });
+  return svc.processWebhookEvent(1);
+}
+const lastStatus = () => prisma.webhook_events.update.mock.calls.at(-1)[0].data.status;
 
+describe('WebhookHandlerService', () => {
   beforeEach(() => { jest.resetAllMocks(); });
 
-  it('WH1: skips non-received status', async () => {
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({ ...RECV_EVENT, status: 'processed' });
-    await svc.processWebhookEvent(1);
-    expect(mockPrisma.webhook_events.update).not.toHaveBeenCalled();
+  it('WH1: an event that is already processed is not routed again', async () => {
+    prisma.webhook_events.updateMany.mockResolvedValueOnce({ count: 0 });
+    prisma.webhook_events.findUnique.mockResolvedValueOnce({ status: 'processed' });
+    expect(await svc.processWebhookEvent(1)).toBe(true);
+    expect(prisma.webhook_events.update).not.toHaveBeenCalled();
   });
 
-  it('WH2: checkout.session.completed — sell-now: settles + marks paid', async () => {
-    const payload = {
-      type: 'checkout.session.completed',
-      id: 'evt_2',
-      data: { object: {
-        id: 'cs_1', payment_intent: 'pi_1',
-        metadata: { sell_now_offer_id: '5' },
-      }},
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
-    });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockPrisma.sell_now_offers.findFirst.mockResolvedValueOnce({
-      id: BigInt(5), status: 'accepted',
-      agreed_price_cents: BigInt(10000), offered_price_cents: BigInt(10000),
-      currency: 'EUR', stripe_checkout_session_id: 'cs_1',
-    });
-    mockPrisma.sell_now_offers.update.mockResolvedValue(undefined);
-    mockSettlementService.settle.mockResolvedValueOnce(1);
-    mockPrisma.user.findUnique.mockResolvedValueOnce({ email: 'buyer@example.com' });
-    mockEmailService.sendPaymentConfirmation.mockResolvedValueOnce(undefined);
-
-    await svc.processWebhookEvent(1);
-
-    expect(mockSettlementService.settle).toHaveBeenCalledWith(
-      expect.objectContaining({ grossCents: 10000, profileKey: 'social_pilot_45_45_10' })
-    );
-    expect(mockPrisma.sell_now_offers.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'paid' }) })
-    );
+  it('WH2: an event held by another worker reports false', async () => {
+    prisma.webhook_events.updateMany.mockResolvedValueOnce({ count: 0 });
+    prisma.webhook_events.findUnique.mockResolvedValueOnce({ status: 'processing' });
+    expect(await svc.processWebhookEvent(1)).toBe(false);
   });
 
-  it('WH3: checkout.session.completed — book purchase: stores PI id', async () => {
-    const payload = {
-      type: 'checkout.session.completed',
-      id: 'evt_3',
-      data: { object: {
-        id: 'cs_2', payment_intent: 'pi_2',
-        metadata: { book_purchase_id: '9' },
-      }},
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
+  it('WH3: sell-now checkout goes to SettleSellNowService and the buyer gets an email', async () => {
+    sellNow.execute.mockResolvedValueOnce({ buyerId: 9n, grossCents: 10000, currency: 'EUR' });
+    prisma.user.findUnique.mockResolvedValueOnce({ email: 'buyer@test.invalid' });
+
+    expect(await deliver('checkout.session.completed', {
+      id: 'cs_1', payment_intent: 'pi_1', payment_status: 'paid', amount_total: 10000, metadata: { sell_now_offer_id: '5' },
+    })).toBe(true);
+
+    expect(sellNow.execute).toHaveBeenCalledWith({
+      offerId: 5, sessionId: 'cs_1', paymentIntentId: 'pi_1', stripeEventId: 'evt_1', amountCents: 10000, currency: null,
     });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockPrisma.book_purchases.updateMany.mockResolvedValueOnce({ count: 1 });
-
-    await svc.processWebhookEvent(1);
-
-    expect(mockPrisma.book_purchases.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ stripe_payment_intent_id: 'pi_2' }) })
-    );
+    expect(email.sendPaymentConfirmation).toHaveBeenCalledWith('buyer@test.invalid', 'Artwork #5', 10000, 'EUR');
+    expect(lastStatus()).toBe('processed');
   });
 
-  it('WH4: payment_intent.succeeded — book purchase: grants entitlement + settlement', async () => {
-    const payload = {
-      type: 'payment_intent.succeeded', id: 'evt_4',
-      data: { object: { id: 'pi_book', amount_received: 5000, currency: 'eur' } },
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
-    });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockPrisma.book_purchases.findFirst.mockResolvedValueOnce({
-      id: BigInt(3), buyer_id: BigInt(10), book_id: BigInt(7),
-      gross_cents: 5000, currency: 'EUR', profile_key: 'library_80_10_10',
-      status: 'pending',
-    });
-    mockSettlementService.settle.mockResolvedValueOnce(2);
-    mockPrisma.book_entitlements.create.mockResolvedValueOnce(undefined);
-    mockPrisma.book_purchases.update.mockResolvedValueOnce(undefined);
-
-    await svc.processWebhookEvent(1);
-
-    expect(mockSettlementService.settle).toHaveBeenCalledWith(
-      expect.objectContaining({ profileKey: 'library_80_10_10', grossCents: 5000 })
-    );
-    expect(mockPrisma.book_entitlements.create).toHaveBeenCalled();
-    expect(mockPrisma.book_purchases.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'completed' }) })
-    );
+  it('WH4: a failed email does not fail the event', async () => {
+    sellNow.execute.mockResolvedValueOnce({ buyerId: 9n, grossCents: 1, currency: 'EUR' });
+    prisma.user.findUnique.mockRejectedValueOnce(new Error('smtp'));
+    await deliver('checkout.session.completed', { id: 'cs_1', metadata: { sell_now_offer_id: '5' } });
+    expect(lastStatus()).toBe('processed');
   });
 
-  it('WH5: payment_intent.succeeded — non-book: marks settlement completed', async () => {
-    const payload = {
-      type: 'payment_intent.succeeded', id: 'evt_5',
-      data: { object: { id: 'pi_generic', amount: 1000, currency: 'eur' } },
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
-    });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockPrisma.book_purchases.findFirst.mockResolvedValueOnce(null);
-    mockPrisma.settlements.updateMany.mockResolvedValueOnce({ count: 1 });
+  it('WH5: a completed but unpaid session settles nothing; async_payment_succeeded does', async () => {
+    const session = { id: 'cs_1', payment_intent: 'pi_1', metadata: { sell_now_offer_id: '5' } };
+    await deliver('checkout.session.completed', { ...session, payment_status: 'unpaid' });
+    expect(sellNow.execute).not.toHaveBeenCalled();
 
-    await svc.processWebhookEvent(1);
-
-    expect(mockPrisma.settlements.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'completed' }) })
-    );
+    sellNow.execute.mockResolvedValueOnce(null);
+    await deliver('checkout.session.async_payment_succeeded', { ...session, payment_status: 'paid' });
+    expect(sellNow.execute).toHaveBeenCalledTimes(1);
   });
 
-  it('WH6: payment_intent.amount_capturable_updated — settles closed auction', async () => {
-    const payload = {
-      type: 'payment_intent.amount_capturable_updated', id: 'evt_6',
-      data: { object: { id: 'pi_auction' } },
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
+  it('WH6: a paid book session is finalised without waiting for payment_intent.succeeded', async () => {
+    prisma.book_purchases.findFirst.mockResolvedValueOnce({ id: 3n });
+    await deliver('checkout.session.completed', {
+      id: 'cs_2', payment_intent: 'pi_2', payment_status: 'paid', amount_total: 999, currency: 'eur',
+      metadata: { book_purchase_id: '3' },
     });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockPrisma.bid.findFirst.mockResolvedValueOnce({
-      id: BigInt(1), amount_cents: BigInt(10000), auction_item_id: BigInt(2), status: 'won',
+    expect(books.execute).toHaveBeenCalledWith({
+      purchaseId: 3n, paymentIntentId: 'pi_2', stripeEventId: 'evt_1', amountCents: 999, currency: 'eur',
     });
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce({ id: BigInt(2), auction_id: 3 });
-    mockPrisma.auction.findUnique.mockResolvedValueOnce({ id: 3, status: 'closed' });
-    mockSettlementService.settle.mockResolvedValueOnce(10);
-    mockPrisma.auctionItem.update.mockResolvedValueOnce(undefined);
-
-    await svc.processWebhookEvent(1);
-
-    expect(mockSettlementService.settle).toHaveBeenCalledWith(
-      expect.objectContaining({ grossCents: 10000, auctionId: 3 })
-    );
-    expect(mockPrisma.auctionItem.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'settled' }) })
-    );
   });
 
-  it('WH7: payment_intent.amount_capturable_updated — skips if auction not closed', async () => {
-    const payload = {
-      type: 'payment_intent.amount_capturable_updated', id: 'evt_7',
-      data: { object: { id: 'pi_open' } },
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
-    });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockPrisma.bid.findFirst.mockResolvedValueOnce({
-      id: BigInt(1), amount_cents: BigInt(5000), auction_item_id: BigInt(2), status: 'won',
-    });
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce({ id: BigInt(2), auction_id: 3 });
-    mockPrisma.auction.findUnique.mockResolvedValueOnce({ id: 3, status: 'live' });
-
-    await svc.processWebhookEvent(1);
-
-    expect(mockSettlementService.settle).not.toHaveBeenCalled();
+  it('WH7: payment_intent.succeeded finalises a pending book purchase', async () => {
+    prisma.book_purchases.findFirst.mockResolvedValueOnce({ id: 3n });
+    await deliver('payment_intent.succeeded', { id: 'pi_2', amount: 1000, amount_received: 999, currency: 'eur' });
+    expect(books.execute).toHaveBeenCalledWith(expect.objectContaining({ purchaseId: 3n, amountCents: 999 }));
+    expect(prisma.settlements.updateMany).not.toHaveBeenCalled();
   });
 
-  it('WH8: charge.refunded — delegates each refund to RefundService with mapped fields', async () => {
-    const payload = {
-      type: 'charge.refunded', id: 'evt_8',
-      data: { object: {
-        id: 'ch_1', payment_intent: 'pi_settled', amount_captured: 10000,
-        refunds: { data: [{ id: 're_1', amount: 1000, currency: 'eur', status: 'succeeded', reason: 'duplicate' }] },
-      }},
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({ ...RECV_EVENT, payload: JSON.stringify(payload) });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockRefundService.process.mockResolvedValueOnce({ refundId: BigInt(1), reversalOrderIds: [] });
+  it('WH8: payment_intent.succeeded otherwise completes the pending settlement', async () => {
+    prisma.book_purchases.findFirst.mockResolvedValueOnce(null);
+    await deliver('payment_intent.succeeded', { id: 'pi_3' });
+    expect(prisma.settlements.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { stripe_payment_intent_id: 'pi_3', status: 'pending' },
+    }));
+  });
 
-    await svc.processWebhookEvent(1);
+  it.each([[null, 1], [{ id: 1n }, 0]])('WH8b: an offer that counts as paid is settled when its money comes, unless it has a settlement (%#)', async (settlement, times) => {
+    prisma.book_purchases.findFirst.mockResolvedValueOnce(null);
+    prisma.settlements.findUnique.mockResolvedValueOnce(settlement);
+    prisma.sell_now_offers.findFirst.mockResolvedValue({ id: 5n, stripe_checkout_session_id: 'cs_5' });
+    await deliver('payment_intent.succeeded', { id: 'pi_5', amount_received: 700 });
+    expect(sellNow.execute).toHaveBeenCalledTimes(times as number);
+    if (times) expect(sellNow.execute).toHaveBeenCalledWith({ offerId: 5, sessionId: 'cs_5', paymentIntentId: 'pi_5', stripeEventId: 'evt_1', amountCents: 700 });
+    expect(email.sendPaymentConfirmation).not.toHaveBeenCalled();
+  });
 
-    expect(mockRefundService.process).toHaveBeenCalledTimes(1);
-    expect(mockRefundService.process).toHaveBeenCalledWith({
-      stripeRefundId: 're_1', paymentIntentId: 'pi_settled', amountCents: 1000, currency: 'EUR',
-      refundStatus: 'succeeded', chargeId: 'ch_1', reason: 'duplicate',
+  it.each([['closed', 1], ['live', 0]])('WH9: capturable bid of a %s auction settles it %i time(s)', async (status, times) => {
+    prisma.bid.findFirst.mockResolvedValueOnce({ auction_item_id: 2n });
+    prisma.auctionItem.findUnique.mockResolvedValueOnce({ auction: { id: 4n, status } });
+    await deliver('payment_intent.amount_capturable_updated', { id: 'pi_4' });
+    expect(auctions.execute).toHaveBeenCalledTimes(times as number);
+  });
+
+  it('WH10: a checkout payment for an auction item fails loudly', async () => {
+    await expect(deliver('checkout.session.completed', { id: 'cs_3', metadata: { auction_item_id: '7' } }))
+      .rejects.toThrow('not supported');
+    expect(lastStatus()).toBe('received');
+  });
+
+  it('WH11b: a charge without its refunds, as new Stripe versions send it: they are read from Stripe', async () => {
+    stripe.listRefunds.mockResolvedValueOnce([{ id: 're_a', amount: 100, currency: 'eur', status: 'succeeded' }]);
+    await deliver('charge.refunded', { id: 'ch_1', payment_intent: 'pi_1' });
+    expect(stripe.listRefunds).toHaveBeenCalledWith('ch_1');
+    expect(refunds.process).toHaveBeenCalledWith(expect.objectContaining({ stripeRefundId: 're_a', paymentIntentId: 'pi_1', chargeId: 'ch_1', amountCents: 100 }));
+  });
+
+  it.each([['refund.created', 'pending', 'pending'], ['refund.updated', 'succeeded', 'succeeded'], ['refund.failed', 'failed', 'failed'], ['refund.created', 'requires_action', 'pending']])('WH11c: %s with status %s', async (type, status, stored) => {
+    await deliver(type, { id: 're_1', payment_intent: 'pi_1', charge: 'ch_1', amount: 500, currency: 'eur', status });
+    expect(refunds.process.mock.calls).toEqual([[{ stripeRefundId: 're_1', paymentIntentId: 'pi_1', amountCents: 500, currency: 'EUR', refundStatus: stored, chargeId: 'ch_1', reason: null }]]);
+  });
+
+  it('WH11: every refund on a charge is passed on, in order', async () => {
+    await deliver('charge.refunded', {
+      id: 'ch_1', payment_intent: 'pi_1', refunds: { data: [
+        { id: 're_a', amount: 3333, currency: 'eur', status: 'succeeded', reason: 'duplicate' },
+        { id: 're_b', amount: 6666, currency: 'eur' },
+      ] },
     });
-    // The handler itself never writes ledger rows; RefundService owns that.
-    expect(mockPrisma.ledger_entries.create).not.toHaveBeenCalled();
+    expect(refunds.process.mock.calls.map((c: any) => c[0])).toEqual([
+      { stripeRefundId: 're_a', paymentIntentId: 'pi_1', amountCents: 3333, currency: 'EUR', refundStatus: 'succeeded', chargeId: 'ch_1', reason: 'duplicate' },
+      { stripeRefundId: 're_b', paymentIntentId: 'pi_1', amountCents: 6666, currency: 'EUR', refundStatus: 'succeeded', chargeId: 'ch_1', reason: null },
+    ]);
   });
 
-  it('WH9: charge.refunded — RefundService error: rethrown and webhook reset to received', async () => {
-    const payload = {
-      type: 'charge.refunded', id: 'evt_9',
-      data: { object: {
-        id: 'ch_2', payment_intent: 'pi_unknown',
-        refunds: { data: [{ id: 're_2', amount: 500, currency: 'eur', status: 'succeeded' }] },
-      }},
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({ ...RECV_EVENT, payload: JSON.stringify(payload) });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockRefundService.process.mockRejectedValueOnce(new Error('No settlement found for payment_intent pi_unknown.'));
-
-    await expect(svc.processWebhookEvent(1)).rejects.toThrow('No settlement found');
-
-    const resetCall = mockPrisma.webhook_events.update.mock.calls[1];
-    expect((resetCall as any)[0].data.status).toBe('received');
+  it('WH12: a charge without payment_intent is ignored', async () => {
+    await deliver('charge.refunded', { id: 'ch_9', refunds: { data: [{ id: 're_x', amount: 1 }] } });
+    expect(refunds.process).not.toHaveBeenCalled();
   });
 
-  it('WH10: unknown event type — no error', async () => {
-    const payload = { type: 'customer.created', id: 'evt_10', data: { object: {} } };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
+  it('WH13: an error is rethrown, stored, and returns the event to received', async () => {
+    refunds.process.mockRejectedValueOnce(new Error('No settlement found'));
+    await expect(deliver('charge.refunded', {
+      id: 'ch_2', payment_intent: 'pi_x', refunds: { data: [{ id: 're_2', amount: 500 }] },
+    })).rejects.toThrow('No settlement found');
+    expect(prisma.webhook_events.update.mock.calls.at(-1)[0].data).toMatchObject({ status: 'received', error: 'No settlement found' });
+  });
+
+  it('WH13b: a refund of a payment that is still unknown after a day ends, and an operator is told', async () => {
+    const error = jest.spyOn((svc as any).logger, 'error').mockImplementation(() => undefined);
+    const refund = (created: number) => deliver('refund.created', { id: 're_1', payment_intent: 'pi_x', amount: 500, status: 'succeeded' }, { created });
+    refunds.process.mockRejectedValue(new UnknownPayment('pi_x'));
+    await expect(refund(Date.now() / 1000 - 3600)).rejects.toThrow('No settlement found');
+    expect(lastStatus()).toBe('received');
+    expect(await refund(Date.now() / 1000 - 90_000)).toBe(true);
+    expect(lastStatus()).toBe('failed');
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('pi_x'));
+    refunds.process.mockRejectedValue(new Error('exceeds gross')); // other errors stay errors
+    await expect(refund(Date.now() / 1000 - 90_000)).rejects.toThrow('exceeds gross');
+  });
+
+  it.each(['charge.refunded', 'refund.created', 'refund.failed'])('WH13c: %s of a connected account is not about our sales', async (type) => {
+    await deliver(type, { id: 're_1', payment_intent: 'pi_x', amount: 500 }, { account: 'acct_1' });
+    expect(refunds.process).not.toHaveBeenCalled();
+    expect(stripe.listRefunds).not.toHaveBeenCalled();
+    expect(lastStatus()).toBe('processed');
+  });
+
+  it('WH14: a payout is recorded only for a connected account', async () => {
+    const payout = { id: 'po_1', amount: 5000, currency: 'eur', failure_code: 'account_closed', arrival_date: 1790000000 };
+    await deliver('payout.failed', payout);
+    expect(payouts.record).not.toHaveBeenCalled();
+
+    await deliver('payout.failed', payout, { account: 'acct_1' });
+    expect(payouts.record).toHaveBeenCalledWith({
+      payoutId: 'po_1', accountId: 'acct_1', stripeEventId: 'evt_1', amountCents: 5000, currency: 'EUR',
+      status: 'failed', failureCode: 'account_closed', failureMessage: null, arrivalDate: 1790000000,
     });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-
-    await expect(svc.processWebhookEvent(1)).resolves.not.toThrow();
   });
 
-  it('WH12: checkout.session.completed — auction item path: settles + marks paid', async () => {
-    const payload = {
-      type: 'checkout.session.completed',
-      id: 'evt_12',
-      data: { object: {
-        id: 'cs_auction', payment_intent: 'pi_auction_checkout',
-        metadata: { auction_item_id: '7', user_id: '3' },
-      }},
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
-    });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce({
-      id: BigInt(7), status: 'won',
-      winning_bid_amount_cents: BigInt(25000), currency: 'EUR',
-      stripe_checkout_session_id: 'cs_auction',
-    });
-    mockPrisma.auctionItem.update.mockResolvedValue(undefined);
-    mockSettlementService.settle.mockResolvedValueOnce(5);
-    mockPrisma.user.findUnique.mockResolvedValueOnce({ email: 'winner@example.com' });
-    mockEmailService.sendPaymentConfirmation.mockResolvedValueOnce(undefined);
-
-    await svc.processWebhookEvent(1);
-
-    expect(mockSettlementService.settle).toHaveBeenCalledWith(
-      expect.objectContaining({ grossCents: 25000, profileKey: 'social_pilot_45_45_10' })
-    );
-    expect(mockPrisma.auctionItem.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ status: 'paid' }) })
-    );
-  });
-
-  it('WH13: checkout.session.completed — auction item not won: no settlement', async () => {
-    const payload = {
-      type: 'checkout.session.completed',
-      id: 'evt_13',
-      data: { object: {
-        id: 'cs_not_won', payment_intent: 'pi_not_won',
-        metadata: { auction_item_id: '8', user_id: '4' },
-      }},
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
-    });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockPrisma.auctionItem.findFirst.mockResolvedValueOnce(null);
-
-    await svc.processWebhookEvent(1);
-
-    expect(mockSettlementService.settle).not.toHaveBeenCalled();
-    expect(mockPrisma.auctionItem.update).not.toHaveBeenCalled();
-  });
-
-  it('WH14: charge.refunded — several refunds on one charge: each processed in order', async () => {
-    const payload = {
-      type: 'charge.refunded', id: 'evt_14',
-      data: { object: {
-        id: 'ch_3', payment_intent: 'pi_settled2', amount_captured: 10000,
-        refunds: { data: [
-          { id: 're_a', amount: 3333, currency: 'eur', status: 'succeeded' },
-          { id: 're_b', amount: 6666, currency: 'eur', status: 'succeeded' },
-        ] },
-      }},
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({ ...RECV_EVENT, payload: JSON.stringify(payload) });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockRefundService.process.mockResolvedValue({ refundId: BigInt(1), reversalOrderIds: [] });
-
-    await svc.processWebhookEvent(1);
-
-    expect(mockRefundService.process).toHaveBeenCalledTimes(2);
-    expect((mockRefundService.process.mock.calls[0] as any)[0].stripeRefundId).toBe('re_a');
-    expect((mockRefundService.process.mock.calls[1] as any)[0].stripeRefundId).toBe('re_b');
-  });
-
-  it('WH17: charge.refunded — no payment_intent: RefundService not called', async () => {
-    const payload = {
-      type: 'charge.refunded', id: 'evt_17',
-      data: { object: { id: 'ch_9', refunds: { data: [{ id: 're_x', amount: 100, currency: 'eur', status: 'succeeded' }] } } },
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({ ...RECV_EVENT, payload: JSON.stringify(payload) });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-
-    await svc.processWebhookEvent(1);
-
-    expect(mockRefundService.process).not.toHaveBeenCalled();
-  });
-
-  it('WH15: checkout.session.completed — sell-now offer not found: no-op', async () => {
-    const payload = {
-      type: 'checkout.session.completed',
-      id: 'evt_15',
-      data: { object: {
-        id: 'cs_ghost', payment_intent: 'pi_ghost',
-        metadata: { sell_now_offer_id: '99' },
-      }},
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
-    });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-    mockPrisma.sell_now_offers.findFirst.mockResolvedValueOnce(null);
-
-    await svc.processWebhookEvent(1);
-
-    expect(mockSettlementService.settle).not.toHaveBeenCalled();
-    expect(mockPrisma.sell_now_offers.update).not.toHaveBeenCalled();
-  });
-
-  it('WH16: payment_intent.payment_failed — no DB writes, resolves cleanly', async () => {
-    const payload = {
-      type: 'payment_intent.payment_failed', id: 'evt_16',
-      data: { object: { id: 'pi_failed_001' } },
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
-    });
-    mockPrisma.webhook_events.update.mockResolvedValue(undefined);
-
-    await svc.processWebhookEvent(1);
-
-    // Only the two lifecycle updates (processing → processed) — no domain DB calls
-    expect(mockPrisma.webhook_events.update).toHaveBeenCalledTimes(2);
-    expect(mockSettlementService.settle).not.toHaveBeenCalled();
-  });
-
-  it('WH11: resets status to received on error', async () => {
-    const payload = {
-      type: 'payment_intent.succeeded', id: 'evt_11',
-      data: { object: { id: 'pi_err' } },
-    };
-    mockPrisma.webhook_events.findUnique.mockResolvedValueOnce({
-      ...RECV_EVENT, payload: JSON.stringify(payload),
-    });
-    mockPrisma.webhook_events.update.mockResolvedValueOnce(undefined); // mark processing
-    mockPrisma.book_purchases.findFirst.mockRejectedValueOnce(new Error('DB error'));
-    mockPrisma.webhook_events.update.mockResolvedValueOnce(undefined); // reset to received
-
-    await expect(svc.processWebhookEvent(1)).rejects.toThrow('DB error');
-
-    const resetCall = mockPrisma.webhook_events.update.mock.calls[1];
-    expect((resetCall as any)[0].data.status).toBe('received');
+  it.each(['customer.created', 'payment_intent.payment_failed'])('WH15: %s changes nothing', async (type) => {
+    await deliver(type, { id: 'x' });
+    expect(lastStatus()).toBe('processed');
   });
 });

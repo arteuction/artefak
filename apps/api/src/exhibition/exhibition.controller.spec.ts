@@ -58,9 +58,9 @@ const mockExhibitionService = {
     if (id === '999') throw new NotFoundException('Exhibition "999" not found');
     return STUB_EXHIBITION;
   },
-  createExhibition: async (_dto: Record<string, unknown>) => CREATED_EXHIBITION,
-  updateExhibition: async (_id: string, dto: Record<string, unknown>) => ({ ...STUB_EXHIBITION, ...dto }),
-  tagSdgs: async (_id: string, sdgNumbers: number[]) => ({ sdg_numbers: sdgNumbers }),
+  createExhibition: async (_user: unknown, _dto: Record<string, unknown>) => CREATED_EXHIBITION,
+  updateExhibition: async (_id: string, _user: unknown, dto: Record<string, unknown>) => ({ ...STUB_EXHIBITION, ...dto }),
+  tagSdgs: async (_id: string, _user: unknown, dto: object) => dto,
 };
 
 describe('Phase 0.3L — Exhibition controller (public routes)', () => {

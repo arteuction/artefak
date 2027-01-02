@@ -1,438 +1,298 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
-import { SettlementService } from './settlement.service';
+import { adoptCheckout } from './adopt-checkout';
+import { StripeService } from '../stripe/stripe.service';
 import { EmailService } from '../email/email.service';
-import { RefundService } from './refund.service';
-import { RecipientLine } from './recipient-line';
-import { Money } from './money';
-import { SplitProfile } from './split-profile';
-import { SettlementCalculator } from './settlement-calculator';
+import { ConnectedPayoutService } from './connected-payout.service';
+import { FinalizeBookPurchaseService } from './finalize-book-purchase.service';
+import { recordPaymentDispute } from './payment-disputes';
+import { RefundService, UnknownPayment } from './refund.service';
+import { SettleAuctionService } from './settle-auction.service';
+import { SettleSellNowService } from './settle-sell-now.service';
 
 /**
- * Processes Stripe webhook events that have already been validated and stored
- * in webhook_events. Mirrors Laravel HandleStripeWebhook job exactly.
+ * Routes Stripe events that the controller verified and stored in webhook_events.
+ * Port of Laravel HandleStripeWebhook. Each money path lives in its own service.
  *
- * Call order:
- *   1. Mark webhook_event processing
- *   2. Route by event type
- *   3. Mark processed / reset to received on error
- *
- * Does NOT verify Stripe signatures — the HTTP controller layer does that
- * before inserting into webhook_events.
+ * A failed event goes back to 'received' and the error is rethrown, so it can be retried.
+ * A refund of a payment that we still do not know after a day ends as 'failed'. Operators are told about it.
  */
+/** The events that `route` does something with. The endpoint at Stripe has to send these. */
+export const HANDLED_EVENTS = [
+  'checkout.session.completed', 'checkout.session.async_payment_succeeded',
+  'payment_intent.succeeded', 'payment_intent.amount_capturable_updated', 'payment_intent.payment_failed',
+  'charge.refunded', 'refund.created', 'refund.updated', 'refund.failed',
+  'charge.dispute.created', 'charge.dispute.updated', 'charge.dispute.closed', 'charge.dispute.funds_withdrawn', 'charge.dispute.funds_reinstated',
+  'payout.paid', 'payout.failed', 'payout.canceled',
+] as const;
+
 @Injectable()
 export class WebhookHandlerService {
   private readonly logger = new Logger(WebhookHandlerService.name);
-  private readonly calc   = new SettlementCalculator();
+
+  /** After this long a 'processing' event is taken over: its worker died. */
+  private static readonly LEASE_MS = 5 * 60 * 1000;
+
+  /** So long can a refund wait for its sale to be booked. */
+  private static readonly UNKNOWN_PAYMENT_MS = 24 * 60 * 60 * 1000;
 
   constructor(
-    private readonly prisma:      PrismaService,
-    private readonly settlements: SettlementService,
-    private readonly email:       EmailService,
-    private readonly refunds:     RefundService,
+    private readonly prisma:   PrismaService,
+    private readonly email:    EmailService,
+    private readonly refunds:  RefundService,
+    private readonly sellNow:  SettleSellNowService,
+    private readonly auctions: SettleAuctionService,
+    private readonly books:    FinalizeBookPurchaseService,
+    private readonly payouts:  ConnectedPayoutService,
+    private readonly stripe:   StripeService,
   ) {}
 
-  async processWebhookEvent(webhookEventId: number): Promise<void> {
-    const row = await this.prisma.webhook_events.findUnique({
-      where: { id: BigInt(webhookEventId) },
+  /** Returns true when the event is processed, false when another worker holds it. */
+  async processWebhookEvent(webhookEventId: number): Promise<boolean> {
+    const id  = BigInt(webhookEventId);
+    const now = new Date();
+
+    const claimed = await this.prisma.webhook_events.updateMany({
+      where: {
+        id,
+        OR: [
+          { status: { in: ['received', 'failed'] } }, // a failed one can be sent again from the Dashboard of Stripe
+          { status: 'processing', updated_at: { lt: new Date(now.getTime() - WebhookHandlerService.LEASE_MS) } },
+        ],
+      },
+      data: { status: 'processing', updated_at: now },
     });
+    const row = await this.prisma.webhook_events.findUnique({ where: { id } });
+    if (claimed.count === 0) return row?.status === 'processed';
 
-    if (!row || row.status !== 'received') return;
-
-    await this.prisma.webhook_events.update({
-      where: { id: BigInt(webhookEventId) },
-      data:  { status: 'processing' as any, updated_at: new Date() },
-    });
-
+    const event = JSON.parse(row!.payload);
     try {
-      const event = JSON.parse(row.payload);
       await this.route(event);
-
-      await this.prisma.webhook_events.update({
-        where: { id: BigInt(webhookEventId) },
-        data:  { status: 'processed' as any, updated_at: new Date() },
-      });
     } catch (err: any) {
-      // Reset so the next retry attempt can process it
+      if (err instanceof UnknownPayment && event.created * 1000 < now.getTime() - WebhookHandlerService.UNKNOWN_PAYMENT_MS) {
+        this.logger.error(`${event.type} ${event.id}: ${err.message} Nothing was booked. Check this payment in Stripe.`);
+        await this.prisma.webhook_events.update({ where: { id }, data: { status: 'failed', error: err.message, updated_at: new Date() } });
+        return true; // asking Stripe to send it again would change nothing
+      }
       await this.prisma.webhook_events.update({
-        where: { id: BigInt(webhookEventId) },
-        data:  { status: 'received' as any, error: err?.message ?? String(err), updated_at: new Date() },
+        where: { id },
+        data:  { status: 'received', error: err?.message ?? String(err), updated_at: new Date() },
       });
       throw err;
     }
+    await this.prisma.webhook_events.update({
+      where: { id },
+      data:  { status: 'processed', updated_at: new Date() },
+    });
+    return true;
   }
 
   private async route(event: any): Promise<void> {
+    // A connected account can have customers of its own. Their payments and refunds are none of our sales.
+    if (event.account && !event.type.startsWith('payout.')) return;
+
     switch (event.type) {
       case 'checkout.session.completed':
-        return this.handleCheckoutSessionCompleted(event);
+      case 'checkout.session.async_payment_succeeded':
+        return this.handleCheckoutSession(event);
       case 'payment_intent.succeeded':
         return this.handlePaymentIntentSucceeded(event);
       case 'payment_intent.amount_capturable_updated':
         return this.handleCapturableUpdated(event);
       case 'payment_intent.payment_failed':
-        return this.handlePaymentFailed(event);
+        // For ops visibility only; a settlement stays pending until manual review.
+        this.logger.warn(`Payment failed for PI ${event.data?.object?.id} (event ${event.id})`);
+        return;
       case 'charge.refunded':
         return this.handleChargeRefunded(event);
+      case 'refund.created':
+      case 'refund.updated':
+      case 'refund.failed':
+        return this.handleRefund(event.data?.object ?? {}, event.data?.object?.payment_intent, event.id);
+      case 'charge.dispute.created':
+      case 'charge.dispute.updated':
+      case 'charge.dispute.closed':
+      case 'charge.dispute.funds_withdrawn':
+      case 'charge.dispute.funds_reinstated':
+        if (!await recordPaymentDispute(this.prisma, event)) this.logger.error(`${event.id}: a disputed payment without a payment_intent. Look at it in Stripe.`);
+        return;
+      case 'payout.paid':
+        return this.handlePayout(event, 'paid');
+      case 'payout.failed':
+        return this.handlePayout(event, 'failed');
+      case 'payout.canceled':
+        return this.handlePayout(event, 'canceled');
       default:
         this.logger.debug(`Unhandled Stripe event type: ${event.type}`);
     }
   }
 
-  // ── checkout.session.completed ──────────────────────────────────────────
+  private async handleCheckoutSession(event: any): Promise<void> {
+    const session = event.data?.object ?? {};
+    if (!session.id) return;
+    await adoptCheckout(this.prisma, session);
 
-  private async handleCheckoutSessionCompleted(event: any): Promise<void> {
-    const session    = event.data?.object ?? {};
-    const sessionId  = session.id;
-    const piId       = session.payment_intent;
-    const offerId    = session.metadata?.sell_now_offer_id;
-    const purchaseId = session.metadata?.book_purchase_id;
+    // Delayed payment methods complete the session first and pay later
+    // (checkout.session.async_payment_succeeded).
+    if (session.payment_status === 'unpaid') {
+      this.logger.log(`Checkout session ${session.id} completed but not paid yet`);
+      return;
+    }
 
-    if (!sessionId) return;
+    const piId: string | null = session.payment_intent ?? null;
+    const amountCents = session.amount_total == null ? null : Number(session.amount_total);
+    const { sell_now_offer_id: offerId, book_purchase_id: purchaseId, auction_item_id: itemId } = session.metadata ?? {};
 
-    // ── Sell Now path ──────────────────────────────────────────────────────
     if (offerId) {
-      const offer = await this.prisma.sell_now_offers.findFirst({
-        where: { id: BigInt(offerId), stripe_checkout_session_id: sessionId },
+      const sale = await this.sellNow.execute({
+        offerId: Number(offerId), sessionId: session.id, paymentIntentId: piId,
+        stripeEventId: event.id, amountCents, currency: session.currency ?? null,
       });
-
-      if (offer && offer.status === 'accepted') {
-        // Record payment intent id on the offer
-        if (piId) {
-          await this.prisma.sell_now_offers.update({
-            where: { id: offer.id },
-            data:  { stripe_payment_intent_id: piId, updated_at: new Date() },
-          });
-        }
-
-        const agreedCents = Number(offer.agreed_price_cents ?? offer.offered_price_cents);
-        const currency    = offer.currency ?? 'EUR';
-
-        await this.settleSellNowOffer({
-          offerId:    Number(offer.id),
-          grossCents: agreedCents,
-          currency,
-          piId:       piId ?? `session_${sessionId}`,
-          eventId:    event.id,
-        });
-
-        // Mark offer paid
-        await this.prisma.sell_now_offers.update({
-          where: { id: offer.id },
-          data:  { status: 'paid' as any, updated_at: new Date() },
-        });
-
-        // Send payment confirmation email (best-effort, non-blocking)
-        try {
-          const buyer = await this.prisma.user.findUnique({
-            where: { id: offer.buyer_id },
-            select: { email: true },
-          });
-          const artTitle = `Artwork #${offerId}`;
-          if (buyer?.email) {
-            await this.email.sendPaymentConfirmation(buyer.email, artTitle, agreedCents, currency);
-          }
-        } catch (emailErr: any) {
-          this.logger.warn(`Payment email failed for offer ${offerId}: ${emailErr?.message}`);
-        }
-      }
+      if (sale) await this.sendConfirmation(sale.buyerId, `Artwork #${offerId}`, sale.grossCents, sale.currency);
       return;
     }
 
-    // ── Auction item path ──────────────────────────────────────────────────
-    const auctionItemId = session.metadata?.auction_item_id;
-    if (auctionItemId) {
-      const item = await this.prisma.auctionItem.findFirst({
-        where: { id: BigInt(auctionItemId), stripe_checkout_session_id: sessionId } as any,
-      });
-
-      if (item && (item as any).status === 'won') {
-        if (piId) {
-          await this.prisma.auctionItem.update({
-            where: { id: item.id },
-            data:  { stripe_payment_intent_id: piId, updated_at: new Date() } as any,
-          });
-        }
-
-        const amountCents = Number((item as any).winning_bid_amount_cents ?? 0);
-        const currency    = (item as any).currency ?? 'EUR';
-
-        await this.settleAuctionItem({
-          auctionItemId: Number(item.id),
-          grossCents:    amountCents,
-          currency,
-          piId:          piId ?? `session_${sessionId}`,
-          eventId:       event.id,
-        });
-
-        await this.prisma.auctionItem.update({
-          where: { id: item.id },
-          data:  { status: 'paid' as any, updated_at: new Date() },
-        });
-
-        try {
-          const userId = session.metadata?.user_id;
-          if (userId) {
-            const buyer = await this.prisma.user.findUnique({
-              where: { id: BigInt(userId) },
-              select: { email: true },
-            });
-            if (buyer?.email) {
-              await this.email.sendPaymentConfirmation(buyer.email, `Auction Item #${auctionItemId}`, amountCents, currency);
-            }
-          }
-        } catch (emailErr: any) {
-          this.logger.warn(`Payment email failed for auction item ${auctionItemId}: ${emailErr?.message}`);
-        }
-      }
-      return;
-    }
-
-    // ── Book purchase path ──────────────────────────────────────────────────
     if (purchaseId && piId) {
-      await this.prisma.book_purchases.updateMany({
-        where: {
-          id:                          BigInt(purchaseId),
-          stripe_checkout_session_id:  sessionId,
-          status:                      'pending' as any,
-        },
-        data: { stripe_payment_intent_id: piId, updated_at: new Date() },
+      const purchase = await this.prisma.book_purchases.findFirst({
+        where: { id: BigInt(purchaseId), stripe_checkout_session_id: session.id },
       });
+      if (!purchase) return;
+      // Finalised here as well as on payment_intent.succeeded: Stripe does not guarantee the order,
+      // and that event finds no purchase when it arrives before this one.
+      if (session.payment_status === 'paid' && amountCents !== null && session.currency) {
+        await this.books.execute({
+          purchaseId: purchase.id, paymentIntentId: piId, stripeEventId: event.id,
+          amountCents, currency: session.currency,
+        });
+        return;
+      }
+      await this.prisma.book_purchases.updateMany({
+        where: { id: purchase.id, status: 'pending' },
+        data:  { stripe_payment_intent_id: piId, updated_at: new Date() },
+      });
+      return;
     }
+
+    // Winning bids are paid by capturing their authorization. Fail loudly instead of taking money silently.
+    if (itemId) throw new Error(`Checkout payment for auction item ${itemId} is not supported.`);
   }
-
-  private async settleAuctionItem(opts: {
-    auctionItemId: number;
-    grossCents:    number;
-    currency:      string;
-    piId:          string;
-    eventId:       string;
-  }): Promise<number> {
-    const gross   = Money.fromCents(opts.grossCents, opts.currency);
-    const profile = SplitProfile.fromKey('social_pilot_45_45_10');
-    const result  = this.calc.calculate(gross, profile);
-
-    const recipients: RecipientLine[] = [
-      {
-        type: 'artist', legalEntityId: null, userId: null,
-        entityName: 'Artist (Auction)', entityEik: null, entityRole: 'artist',
-        stripeAccountId: null,
-        amount: result.artist, weight: result.artistBps,
-      },
-      {
-        type: 'fund', legalEntityId: null, userId: null,
-        entityName: 'Impact Fund', entityEik: null, entityRole: 'fund',
-        stripeAccountId: null,
-        amount: result.fund, weight: result.fundBps,
-      },
-      {
-        type: 'platform', legalEntityId: null, userId: null,
-        entityName: 'ARTeuCtion', entityEik: null, entityRole: 'platform',
-        stripeAccountId: null,
-        amount: result.ops, weight: result.opsBps,
-      },
-    ];
-
-    return this.settlements.settle({
-      grossCents:    opts.grossCents,
-      currency:      opts.currency,
-      profileKey:    'social_pilot_45_45_10',
-      paymentIntent: opts.piId,
-      stripeEvent:   opts.eventId,
-      recipients,
-    });
-  }
-
-  private async settleSellNowOffer(opts: {
-    offerId:    number;
-    grossCents: number;
-    currency:   string;
-    piId:       string;
-    eventId:    string;
-  }): Promise<number> {
-    const gross   = Money.fromCents(opts.grossCents, opts.currency);
-    const profile = SplitProfile.fromKey('social_pilot_45_45_10');
-    const result  = this.calc.calculate(gross, profile);
-
-    const recipients: RecipientLine[] = [
-      {
-        type: 'artist', legalEntityId: null, userId: null,
-        entityName: 'Artist (Sell Now)', entityEik: null, entityRole: 'artist',
-        stripeAccountId: null,
-        amount: result.artist, weight: result.artistBps,
-      },
-      {
-        type: 'fund', legalEntityId: null, userId: null,
-        entityName: 'Impact Fund', entityEik: null, entityRole: 'fund',
-        stripeAccountId: null,
-        amount: result.fund, weight: result.fundBps,
-      },
-      {
-        type: 'platform', legalEntityId: null, userId: null,
-        entityName: 'ARTeuCtion', entityEik: null, entityRole: 'platform',
-        stripeAccountId: null,
-        amount: result.ops, weight: result.opsBps,
-      },
-    ];
-
-    return this.settlements.settle({
-      grossCents:    opts.grossCents,
-      currency:      opts.currency,
-      profileKey:    'social_pilot_45_45_10',
-      paymentIntent: opts.piId,
-      stripeEvent:   opts.eventId,
-      recipients,
-    });
-  }
-
-  // ── payment_intent.succeeded ────────────────────────────────────────────
 
   private async handlePaymentIntentSucceeded(event: any): Promise<void> {
-    const pi   = event.data?.object ?? {};
-    const piId = pi.id;
-    if (!piId) return;
+    const pi = event.data?.object ?? {};
+    if (!pi.id) return;
 
-    // Book purchase: grant entitlement + settlement
-    const bookPurchase = await this.prisma.book_purchases.findFirst({
-      where: { stripe_payment_intent_id: piId, status: 'pending' as any },
+    const purchase = await this.prisma.book_purchases.findFirst({
+      where: { stripe_payment_intent_id: pi.id, status: 'pending' },
     });
-
-    if (bookPurchase) {
-      const grossCents = Number(bookPurchase.gross_cents);
-      const currency   = bookPurchase.currency ?? 'EUR';
-      const profile    = SplitProfile.fromKey(bookPurchase.profile_key || 'library_80_10_10');
-      const gross      = Money.fromCents(grossCents, currency);
-      const result     = this.calc.calculate(gross, profile);
-
-      const recipients: RecipientLine[] = [
-        { type: 'artist', legalEntityId: null, userId: Number(bookPurchase.buyer_id),
-          entityName: null, entityEik: null, entityRole: 'author',
-          stripeAccountId: null, amount: result.artist, weight: result.artistBps },
-        { type: 'fund', legalEntityId: null, userId: null,
-          entityName: 'SDG Fund', entityEik: null, entityRole: 'fund',
-          stripeAccountId: null, amount: result.fund, weight: result.fundBps },
-        { type: 'platform', legalEntityId: null, userId: null,
-          entityName: 'ARTeuCtion', entityEik: null, entityRole: 'platform',
-          stripeAccountId: null, amount: result.ops, weight: result.opsBps },
-      ];
-
-      await this.settlements.settle({
-        grossCents, currency,
-        profileKey:    bookPurchase.profile_key || 'library_80_10_10',
-        paymentIntent: piId,
-        stripeEvent:   event.id,
-        recipients,
-        bookPurchaseId: Number(bookPurchase.id),
-      });
-
-      // Grant entitlement
-      await this.prisma.book_entitlements.create({
-        data: {
-          user_id:    bookPurchase.buyer_id,
-          book_id:    bookPurchase.book_id,
-          source:     'purchase' as any,
-          granted_at: new Date(),
-        },
-      });
-
-      await this.prisma.book_purchases.update({
-        where: { id: bookPurchase.id },
-        data:  { status: 'completed' as any, updated_at: new Date() },
+    if (purchase) {
+      await this.books.execute({
+        purchaseId: purchase.id, paymentIntentId: pi.id, stripeEventId: event.id,
+        amountCents: Number(pi.amount_received ?? pi.amount), currency: pi.currency,
       });
       return;
     }
 
-    // Non-book: mark any pending settlement for this PI as completed
+    // An offer that counts as paid since its checkout, although the money came only now and nothing was booked.
+    const booked = await this.prisma.settlements.findUnique({ where: { stripe_payment_intent_id: pi.id }, select: { id: true } });
+    const offer = booked ? null : await this.prisma.sell_now_offers.findFirst({
+      where: { stripe_payment_intent_id: pi.id, status: { in: ['paid', 'delivered', 'closed'] } }, select: { id: true, stripe_checkout_session_id: true },
+    });
+    if (offer?.stripe_checkout_session_id) await this.sellNow.execute({
+      offerId: Number(offer.id), sessionId: offer.stripe_checkout_session_id, paymentIntentId: pi.id,
+      stripeEventId: event.id, amountCents: Number(pi.amount_received ?? pi.amount),
+    });
+
     await this.prisma.settlements.updateMany({
-      where: { stripe_payment_intent_id: piId, status: 'pending' as any },
-      data:  { status: 'completed' as any, updated_at: new Date() },
+      where: { stripe_payment_intent_id: pi.id, status: 'pending' },
+      data:  { status: 'completed', updated_at: new Date() },
     });
   }
-
-  // ── payment_intent.amount_capturable_updated ────────────────────────────
 
   private async handleCapturableUpdated(event: any): Promise<void> {
-    const pi   = event.data?.object ?? {};
-    const piId = pi.id;
-    if (!piId) return;
-
-    // Find winning bid associated with this PI
-    const bid = await this.prisma.bid.findFirst({
-      where: { stripe_payment_intent_id: piId, status: 'won' as any },
-    });
-    if (!bid) return;
-
-    const item = await this.prisma.auctionItem.findFirst({ where: { id: bid.auction_item_id } });
-    if (!item) return;
-
-    const auction = await this.prisma.auction.findUnique({ where: { id: item.auction_id } });
-    if (!auction || auction.status !== 'closed') return;
-
-    // Settle winning bid: gross = bid amount
-    const grossCents = Number(bid.amount_cents);
-    const profile    = SplitProfile.fromKey('social_pilot_45_45_10');
-    const gross      = Money.fromCents(grossCents);
-    const result     = this.calc.calculate(gross, profile);
-
-    const recipients: RecipientLine[] = [
-      { type: 'artist', legalEntityId: null, userId: null,
-        entityName: 'Artist (Auction)', entityEik: null, entityRole: 'artist',
-        stripeAccountId: null, amount: result.artist, weight: result.artistBps },
-      { type: 'fund', legalEntityId: null, userId: null,
-        entityName: 'Impact Fund', entityEik: null, entityRole: 'fund',
-        stripeAccountId: null, amount: result.fund, weight: result.fundBps },
-      { type: 'platform', legalEntityId: null, userId: null,
-        entityName: 'ARTeuCtion', entityEik: null, entityRole: 'platform',
-        stripeAccountId: null, amount: result.ops, weight: result.opsBps },
-    ];
-
-    await this.settlements.settle({
-      grossCents, profileKey: 'social_pilot_45_45_10',
-      paymentIntent: piId, stripeEvent: event.id,
-      recipients, auctionId: Number(auction.id),
-    });
-
-    // Mark auction item settled
-    await this.prisma.auctionItem.update({
-      where: { id: item.id },
-      data:  { status: 'settled' as any, updated_at: new Date() },
-    });
-  }
-
-  // ── payment_intent.payment_failed ──────────────────────────────────────
-
-  private async handlePaymentFailed(event: any): Promise<void> {
     const piId = event.data?.object?.id;
     if (!piId) return;
-    // Log for ops visibility; settlement stays pending until manual review
-    this.logger.warn(`Payment failed for PI ${piId} (event ${event.id})`);
+
+    const bid = await this.prisma.bid.findFirst({
+      where:  { stripe_payment_intent_id: piId, status: 'won' },
+      select: { auction_item_id: true },
+    });
+    if (!bid) {
+      // Stripe can be faster than our own update of the bid: fail, so that Stripe sends the event again.
+      const { bid_id: bidId, re_authorization: renewed } = event.data.object.metadata ?? {};
+      if (renewed !== 'true' || !/^\d+$/.test(bidId ?? '')) return;
+      const pending = await this.prisma.bid.findFirst({
+        where: { id: BigInt(bidId), status: 'won', payment_status: 'authorization_expired' }, select: { id: true },
+      });
+      if (pending) throw new Error(`Bid ${bidId} is not updated with ${piId} yet`);
+      return;
+    }
+
+    const item = await this.prisma.auctionItem.findUnique({
+      where:  { id: bid.auction_item_id },
+      select: { auction: { select: { id: true, status: true } } },
+    });
+    if (item?.auction.status !== 'closed') return;
+
+    await this.auctions.execute(item.auction.id, event.id);
   }
 
-  // ── charge.refunded ────────────────────────────────────────────────────
-
-  // Delegates to RefundService (port of Laravel ProcessRefund). Errors propagate so the webhook
-  // is reset to 'received' and retried — an out-of-order refund (settlement not created yet) must
-  // not be dropped, and a refund that exceeds gross or mismatches currency must not be booked.
+  // Errors propagate: an out-of-order refund (no settlement yet) must be retried, and a refund
+  // that exceeds gross or mismatches currency must not be booked.
+  // Since the Stripe API of 2022-11-15 a charge comes without the list of its refunds.
   private async handleChargeRefunded(event: any): Promise<void> {
-    const charge  = event.data?.object ?? {};
-    const refunds = charge.refunds?.data ?? [];
-    const piId    = charge.payment_intent;
-
-    if (!piId) {
+    const charge = event.data?.object ?? {};
+    if (!charge.id || !charge.payment_intent) {
       this.logger.warn(`charge.refunded ${event.id} has no payment_intent — ignored`);
       return;
     }
+    // A refund that waited then can be over now, and only Stripe knows that.
+    const listed: any[] | undefined = charge.refunds?.data;
+    const waits = listed?.some((refund) => refund.status === 'pending' || refund.status === 'requires_action');
+    for (const refund of listed && !waits ? listed : await this.stripe.listRefunds(charge.id))
+      await this.handleRefund({ ...refund, charge: charge.id }, charge.payment_intent, event.id);
+  }
 
-    for (const refund of refunds) {
-      await this.refunds.process({
-        stripeRefundId:  refund.id,
-        paymentIntentId: piId,
-        amountCents:     Number(refund.amount),
-        currency:        String(refund.currency ?? 'EUR').toUpperCase(),
-        refundStatus:    refund.status ?? 'succeeded',
-        chargeId:        charge.id ?? null,
-        reason:          refund.reason ?? null,
-      });
+  private async handleRefund(refund: any, paymentIntent: any, eventId: string): Promise<void> {
+    const paymentIntentId = paymentIntent?.id ?? paymentIntent;
+    if (!refund.id || !paymentIntentId) {
+      this.logger.warn(`${eventId}: a refund without a payment_intent — ignored`);
+      return;
+    }
+    await this.refunds.process({
+      stripeRefundId:  refund.id,
+      paymentIntentId,
+      amountCents:     Number(refund.amount),
+      currency:        String(refund.currency ?? 'EUR').toUpperCase(),
+      refundStatus:    refund.status === 'requires_action' ? 'pending' : refund.status ?? 'succeeded',
+      chargeId:        refund.charge?.id ?? refund.charge ?? null,
+      reason:          refund.reason ?? null,
+    });
+  }
+
+  private async handlePayout(event: any, status: 'paid' | 'failed' | 'canceled'): Promise<void> {
+    const payout = event.data?.object ?? {};
+    if (!payout.id || !event.account) return; // only connected-account events carry `account`
+
+    await this.payouts.record({
+      payoutId:       payout.id,
+      accountId:      event.account,
+      stripeEventId:  event.id,
+      amountCents:    Number(payout.amount ?? 0),
+      currency:       String(payout.currency ?? 'EUR').toUpperCase(),
+      status,
+      failureCode:    payout.failure_code ?? null,
+      failureMessage: payout.failure_message ?? null,
+      arrivalDate:    payout.arrival_date ?? null,
+    });
+  }
+
+  /** Best effort: the sale is already committed. */
+  private async sendConfirmation(buyerId: bigint, title: string, cents: number, currency: string): Promise<void> {
+    try {
+      const buyer = await this.prisma.user.findUnique({ where: { id: buyerId }, select: { email: true } });
+      if (buyer?.email) await this.email.sendPaymentConfirmation(buyer.email, title, cents, currency);
+    } catch (err: any) {
+      this.logger.warn(`Payment email for ${title} failed: ${err?.message}`);
     }
   }
 }

@@ -1,7 +1,8 @@
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { PaginatedResponse, SellNowOffer } from '@/lib/api';
+import { errorMessage } from '@/lib/errors';
 import { useAuth } from '@/context/AuthContext';
 import { Badge, Button, EmptyState, Spinner } from '@/components/ui';
 
@@ -73,7 +74,7 @@ function CounterOfferRow({ offer, onAction }: { offer: SellNowOffer; onAction: (
                 </Button>
             </div>
             {(acceptMutation.isError || rejectMutation.isError) && (
-                <p className="text-xs text-red-600 mt-2">Action failed. Please try again.</p>
+                <p role="alert" className="text-xs text-red-600 mt-2">{errorMessage(acceptMutation.error ?? rejectMutation.error, 'Action failed. Please try again.')}</p>
             )}
         </div>
     );
@@ -100,13 +101,16 @@ function PayNowButton({ offerId }: { offerId: number }) {
                 Pay now
             </Button>
             {checkoutMutation.isError && (
-                <p className="text-xs text-red-600 mt-1">Could not start checkout. Please try again.</p>
+                <p className="text-xs text-red-600 mt-1">
+                    {errorMessage(checkoutMutation.error, 'Could not start checkout. Please try again.')}
+                </p>
             )}
         </div>
     );
 }
 
 export default function OfferListPage() {
+    const payment = useSearchParams()[0].get('payment'); // set when Stripe sends the buyer back
     const { user } = useAuth();
     const queryClient = useQueryClient();
 
@@ -140,6 +144,17 @@ export default function OfferListPage() {
     return (
         <div>
             <h1 className="text-3xl font-semibold mb-6">My offers</h1>
+
+            {payment === 'success' && (
+                <p role="status" className="mb-4 text-sm text-green-700">
+                    Thank you. The offer is marked as paid as soon as Stripe confirms the payment.
+                </p>
+            )}
+            {payment === 'cancelled' && (
+                <p role="status" className="mb-4 text-sm text-[var(--color-text-muted)]">
+                    The payment was cancelled. Nothing was charged.
+                </p>
+            )}
 
             {isLoading && (
                 <div className="flex justify-center py-16">

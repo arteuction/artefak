@@ -104,7 +104,7 @@ cross-env NODE_OPTIONS=--experimental-vm-modules npx jest --testPathPattern="int
 |------|-----------|--------|
 | **S3 presigned image upload** | Medium (5–8 SP) | ✅ **DONE** — `S3Service.presignUpload`, wired in `ArtworkService.presignImage` |
 | **S3 image download confirm** | Small (2–3 SP) | ✅ **DONE** — `ArtworkService.confirmImage` persists `primary_image_key` |
-| **Image derivative generation** | Medium (5–8 SP) | ✅ **DONE** — enqueues `artwork.derivatives_requested` domain event; handled by SchedulerService |
+| **Image derivative generation** | Medium (5–8 SP) | ✅ **DONE** 2026-12-30 — `ArtworkImageService`. Before that the event was only logged |
 | **Library book download URL** | Medium (5–8 SP) | ✅ **DONE** — `LibraryService.bookDownloadUrl` via `S3Service.presignDownload` |
 | **Library book file upload** | Medium (5–8 SP) | Not implemented |
 | **Stripe checkout sessions** (sell-now + library) | Medium (5–8 SP) | ✅ **DONE** — `StripeService.createCheckoutSession`, wired in SellNow + Library |

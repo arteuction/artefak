@@ -18,6 +18,7 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { Injectable } from '@nestjs/common';
 import { ImpactEventController } from './impact-event.controller';
 import { ImpactEventService } from './impact-event.service';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 import jwt from 'jsonwebtoken';
 
@@ -65,7 +66,7 @@ describe('Phase 0.3N — ImpactEvent controller (public routes)', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [ImpactEventController],
       providers: [{ provide: ImpactEventService, useValue: mockImpactEventService }],
-    }).compile();
+    }).overrideGuard(OptionalJwtAuthGuard).useValue({ canActivate: () => true }).compile();
 
     app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
     app.setGlobalPrefix('api/v1');
@@ -126,7 +127,7 @@ describe('Phase 0.3N — ImpactEvent controller (auth routes)', () => {
     const res = await app.inject({
       method: 'POST', url: '/api/v1/impact-events/1/evidence',
       payload: { type: 'photo', url: 'https://cdn.example.com/photo2.jpg', description: 'Additional evidence' },
-      headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${makeToken('admin')}`, 'content-type': 'application/json' },
     });
     expect(res.statusCode).toBe(201);
     const body = JSON.parse(res.payload);

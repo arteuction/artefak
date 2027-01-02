@@ -18,7 +18,7 @@ export default function ArtistProfilePage() {
         enabled: !!slug,
     });
 
-    useDocTitle(data?.profile.display_name ?? null);
+    useDocTitle(data?.profile.display_name ?? null, data && { path: `/artists/${data.profile.slug}`, description: data.profile.bio });
 
     if (isLoading) {
         return (
@@ -64,7 +64,7 @@ export default function ArtistProfilePage() {
                 <div className="flex-1 min-w-0">
                     <h1 className="text-2xl font-semibold">{profile.display_name}</h1>
                     <div className="flex items-center gap-4 mt-1.5 flex-wrap">
-                        {profile.website && (
+                        {profile.website && /^https?:/i.test(profile.website) && (
                             <a
                                 href={profile.website}
                                 target="_blank"

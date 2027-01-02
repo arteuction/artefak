@@ -10,8 +10,9 @@ import { INestApplication } from '@nestjs/common';
 import { HealthController } from './health.controller';
 import { AuctionService } from './auction/auction.service';
 
+let status = 'ok';
 const mockAuctionService = {
-  health: async () => ({ status: 'ok', db: 'ok', timestamp: new Date().toISOString() }),
+  health: async () => ({ status, db: status, timestamp: new Date().toISOString() }),
 };
 
 describe('Phase 0.3U — HealthController', () => {
@@ -38,5 +39,12 @@ describe('Phase 0.3U — HealthController', () => {
     expect(body.status).toBe('ok');
     expect(body.db).toBe('ok');
     expect(body).toHaveProperty('timestamp');
+  });
+
+  it('HC2: GET /health returns 503 when the database does not answer', async () => {
+    status = 'degraded';
+    const res = await (app as NestFastifyApplication).inject({ method: 'GET', url: '/api/v1/health' });
+    expect(res.statusCode).toBe(503);
+    expect(JSON.parse(res.payload)).toMatchObject({ status: 'degraded', version: expect.any(String) });
   });
 });

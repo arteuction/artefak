@@ -1,171 +1,103 @@
-# ARTeuCtion — Staging Deployment Guide
+# ARTeuCtion: a NestJS installation, for trying out and for staging
 
-**Target:** Independent NestJS 12 + React 19/Vite stack alongside existing Laravel  
-**Date:** 2026-11-03
+The website, the API, the database, files and mail, without PHP. CI starts exactly this for every pull request (job "A new installation without Laravel") and uses it from outside. Nothing here touches the Laravel site or its data.
 
----
+## 1. On one computer
 
-## 1. Prerequisites
-
-```
-Docker ≥ 26 + Docker Compose v2
-Node.js 22 (LTS)
-Stripe CLI (for webhook forwarding)
-A MariaDB 11 instance with arteuction_test database
-```
-
----
-
-## 2. Shared Infrastructure (MariaDB, Redis, MinIO, Meilisearch)
-
-These services are defined in `docker-compose.yml` (the existing Laravel compose file).
-Start only the infrastructure services — do not start the Laravel app:
+Needed: Docker with Compose v2.24 or newer. For the check also Node.js 22.
 
 ```bash
-docker compose -f docker-compose.yml up -d mariadb redis meilisearch minio minio-init
+docker compose -f docker-compose.nestjs.yml up -d --build --wait website
 ```
 
-Wait for healthchecks:
-```bash
-docker compose -f docker-compose.yml ps
-# mariadb, redis, meilisearch, minio should all show (healthy)
-```
+| Address | What |
+|---|---|
+| http://localhost:8080 | The website. `/api` and `/socket.io` go to the API. |
+| http://localhost:8080/api/docs | The description of the API |
+| http://localhost:8025 | Every message that the platform would send. Nothing leaves the computer. |
 
----
-
-## 3. NestJS API
-
-### 3.1 Environment
+The first admin registers on the website. Then:
 
 ```bash
-cp apps/api/.env.staging.example apps/api/.env.staging
-# Edit apps/api/.env.staging — fill in:
-#   JWT_SECRET (≥32 chars, not a placeholder)
-#   STRIPE_SECRET_KEY (sk_test_... for staging)
-#   STRIPE_WEBHOOK_SECRET (whsec_... from stripe listen output)
-#   AWS_* (use MinIO defaults for staging: minioadmin / minioadmin)
-#   MEILISEARCH_KEY (staging_master_key)
+docker compose -f docker-compose.nestjs.yml exec api node dist/commands/first-admin.js somebody@example.com
 ```
 
-### 3.2 Start NestJS API
+This works only as long as there is no admin. Later, admins change roles under `/admin`.
+
+To check everything from outside (it leaves an account and a draft behind, and it needs an installation without an admin):
 
 ```bash
-docker compose -f docker-compose.nestjs.yml build
-docker compose -f docker-compose.nestjs.yml up -d
+node apps/api/scripts/check-installation.mjs
 ```
 
-### 3.3 Verify Health
+Stop it with `docker compose -f docker-compose.nestjs.yml down`. The data stays. Adding `--volumes` deletes the database, the files and the secrets of this installation.
+
+### A backup
 
 ```bash
-curl http://localhost:3000/api/v1/health
-# Expected: {"status":"ok"}
+deploy/nestjs/backup.sh save ../backups/2027-01-31
+deploy/nestjs/backup.sh restore ../backups/2027-01-31
+deploy/nestjs/backup.sh start-jobs
 ```
 
-### 3.4 Run Prisma Migrations
+`save` writes the database and the files while everything runs. It does not stop anything. `restore` checks the backup, puts it into an empty installation (or with `--replace` in the place of this one) and makes the tables that are newer than the backup. A backup has everything about people and payments: keep it on another computer, where only you can read it. The secrets of the installation are not in it, so after a restore on a new computer everybody has to sign in again.
+
+**After a restore the background jobs are off.** What happened after the backup is not in the database: a lot could close with old bids, and somebody could buy a work that is paid already. `restore` therefore asks Stripe what happened, opens the website only when that went well, and says what to look at. When it says that something failed, put that right and use `backup.sh catch-up`. Use `start-jobs` when you have read everything. Until then the jobs stay off, also after a new start of the computer. Section Q of `docs/ai/REMAINING_LARAVEL_DEPENDENCIES.md` says what is done and what nobody can bring back.
+
+### Payments
+
+Everything works without Stripe except payments. For payments, add the **test** keys to the file `.env` next to `docker-compose.nestjs.yml`. Git ignores that file. The names begin with `TEST_`, so the keys of Laravel in the same file are never used here.
+
+```
+TEST_STRIPE_SECRET_KEY=sk_test_...
+TEST_STRIPE_PUBLISHABLE_KEY=pk_test_...
+TEST_STRIPE_WEBHOOK_SECRET=whsec_...
+```
+
+The last one comes from this command:
 
 ```bash
-cd apps/api
-DATABASE_URL=mysql://arteuction:secret@localhost:3306/arteuction \
-  npx prisma migrate deploy
+docker compose -f docker-compose.nestjs.yml --profile stripe run --rm stripe listen --print-secret
 ```
 
----
-
-## 4. Frontend (React 19 + Vite)
-
-### 4.1 Environment
+Then start again, with the service that passes the events on:
 
 ```bash
-cp resources/frontend/.env.example resources/frontend/.env.staging
-# Set:
-#   VITE_API_BASE_URL=http://localhost:3000/api/v1
-#   VITE_STORAGE_URL=http://localhost:9000/arteuction-artworks
+docker compose -f docker-compose.nestjs.yml --profile stripe up -d --build
 ```
 
-### 4.2 Build + Serve
+The publishable key becomes a part of the website when it is built, so `--build` is needed after a change.
 
-```bash
-cd resources/frontend
-npm install
-npm run build
-# Serve the dist/ folder with any static server, e.g.:
-npx serve dist -p 5173
-```
+## 2. On a server
 
-Or for live development:
-```bash
-npm run dev
-```
+`docker-compose.nestjs.yml` has public passwords and listens on `127.0.0.1` only. A server uses the same three images with its own settings:
 
-### 4.3 Verify Frontend Connects to NestJS
+| Image | Built with | Settings |
+|---|---|---|
+| Tables | `docker build --target migrate apps/api` | `DATABASE_URL`. Runs once before every new version of the API, then ends. It also loads the places of Bulgaria into a database that has none. |
+| API | `docker build apps/api` | `apps/api/.env.staging.example` |
+| Website | `docker build resources/frontend` with the arguments `VITE_STRIPE_KEY` and `VITE_STORAGE_URL` | `SITE_ADDRESS` (with a name, Caddy gets the certificate by itself; then `/data` needs a volume that stays) and `API_ADDRESS` |
 
-Open http://localhost:5173 — confirm network requests go to `:3000/api/v1`, not Laravel.
+A server for trying out needs `SEARCH_INDEXING=false` at the API: its `robots.txt` then keeps search engines away. `APP_URL` has to be the address of the website, because the list of pages and shared links use it.
 
----
+1. **Database:** MariaDB 11, empty. The first image creates the tables. For a database that Laravel has made, `node dist/commands/check-data.js` in the image of the API says what has to be done first. It cannot change anything, so it may also look at a live database. See Section O of `docs/ai/REMAINING_LARAVEL_DEPENDENCIES.md`.
+2. **Files:** a bucket of an S3 storage. `node dist/commands/prepare-storage.js` in the image of the API gives it the settings from `S3_SECURITY_VALIDATION.md`. It keeps settings that exist already. A bucket of Amazon that you made yourself refuses the public policy until "Block public access" allows public policies: see `S3_SECURITY_VALIDATION.md`.
+3. **`TRUST_PROXY`:** the address of the website container. Without it all visitors share one limit for requests.
+4. **Stripe:** a webhook to `/api/v1/stripe/webhook`. Its secret goes into `STRIPE_WEBHOOK_SECRET`. A staging server uses test keys.
+5. **Only one of the two applications does the timed work** on the same database. `SCHEDULER_ENABLED=false` turns it off in the API.
+6. **Backups:** of the database and of the bucket, every day, on another computer. `deploy/nestjs/backup.sh` is only for `docker-compose.nestjs.yml`. With any other backup: keep the website closed and start the API with `SCHEDULER_ENABLED=false`, run `node dist/commands/after-restore.js` in its image, and read what it says. Open the website when it ended without an error, and turn the timed work on last.
 
-## 5. Running Integration Tests Against Real MariaDB
+## 3. Back
 
-The 6 DB-gated suites require a live connection:
+The API keeps no data of its own. The website keeps only its certificate, in `/data`. Do not lose it: the certificate authority gives out only a few for the same name each week. The previous version starts again with the previous images. Migrations only add tables and columns, so the previous version still works with them. `ROLLBACK_AND_RECOVERY_PLAN.md` describes the rest.
+
+## 4. Tests on a real database
+
+They run only on a database named `arteuction_test`:
 
 ```bash
 cd apps/api
-
-# Create test database
-mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS arteuction_test; \
-  GRANT ALL ON arteuction_test.* TO 'arteuction'@'%';"
-
-# Run Prisma migrations on test DB
-DATABASE_URL=mysql://arteuction:secret@localhost:3306/arteuction_test \
-  npx prisma migrate deploy
-
-# Run the integration suites
-DATABASE_URL=mysql://arteuction:secret@localhost:3306/arteuction_test \
-  NODE_OPTIONS=--experimental-vm-modules \
-  npx jest --no-coverage \
-    --testPathPattern="(bid-concurrency\.spec|financial-integrity|timezone-roundtrip|auth\.spec|bid-load|schema-baseline)"
+export DATABASE_URL=mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+npx prisma migrate deploy
+NODE_OPTIONS=--experimental-vm-modules npx jest --no-coverage
 ```
-
-Expected: 6 suites pass, ~83 previously-skipped tests now run.
-
----
-
-## 6. Stripe Webhook Forwarding
-
-```bash
-# Install Stripe CLI: https://stripe.com/docs/stripe-cli
-stripe listen \
-  --api-key sk_test_... \
-  --forward-to http://localhost:3000/api/v1/stripe/webhook \
-  --events payment_intent.succeeded,payment_intent.payment_failed,charge.refunded,transfer.created
-
-# Copy the webhook signing secret (whsec_...) to .env.staging STRIPE_WEBHOOK_SECRET
-```
-
----
-
-## 7. Smoke Test Checklist
-
-Run these manually after staging is up:
-
-- [ ] `GET /api/v1/health` returns `{"status":"ok"}`
-- [ ] `POST /api/v1/auth/register` creates a user
-- [ ] `POST /api/v1/auth/login` returns access token
-- [ ] `GET /api/v1/artworks` returns artwork list
-- [ ] `GET /api/v1/auctions` returns auction list
-- [ ] `POST /api/v1/artworks/{id}/images/presign` returns S3 presigned URL
-- [ ] `GET /api/v1/library/books` returns book list
-- [ ] WebSocket connects to `ws://localhost:3000/bids` with valid JWT
-- [ ] Stripe test webhook event processed (check logs)
-- [ ] `GET /api/v1/api/docs` renders Swagger UI
-
----
-
-## 8. Rollback
-
-If NestJS staging causes issues, stop it without affecting Laravel:
-
-```bash
-docker compose -f docker-compose.nestjs.yml down
-```
-
-Laravel continues to run on its own compose stack. No shared state is modified.

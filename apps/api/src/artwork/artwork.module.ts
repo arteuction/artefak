@@ -1,11 +1,11 @@
 import { Module } from '@nestjs/common';
 import { ArtworkController } from './artwork.controller';
+import { ArtworkImageService } from './artwork-image.service';
 import { ArtworkService } from './artwork.service';
-import { PrismaService } from '../prisma.service';
 
 @Module({
   controllers: [ArtworkController],
-  providers: [ArtworkService, PrismaService],
+  providers: [ArtworkService, ArtworkImageService],
   exports: [ArtworkService],
 })
 export class ArtworkModule {}

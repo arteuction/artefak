@@ -1,25 +1,27 @@
 /**
  * Integration tests for LoginPage.
  *
- * loginWithSanctum is mocked. AuthContext.refresh and react-router navigate
+ * login is mocked. AuthContext.refresh and react-router navigate
  * are observed to verify the post-login redirect flow.
  */
 
+import { AxiosError, type AxiosResponse } from 'axios';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthContext } from '@/context/AuthContext';
 import LoginPage from './LoginPage';
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 
-const { mockLoginWithSanctum } = vi.hoisted(() => ({
-    mockLoginWithSanctum: vi.fn(),
+const { mockLogin } = vi.hoisted(() => ({
+    mockLogin: vi.fn(),
 }));
 
 vi.mock('@/lib/auth', async (importOriginal) => {
     const mod = await importOriginal<typeof import('@/lib/auth')>();
-    return { ...mod, loginWithSanctum: mockLoginWithSanctum };
+    return { ...mod, login: mockLogin };
 });
 
 // Capture navigate calls via react-router mock
@@ -32,14 +34,17 @@ vi.mock('react-router-dom', async (importOriginal) => {
 // ── Wrapper ───────────────────────────────────────────────────────────────────
 
 const mockRefresh = vi.fn();
+const queryClient = new QueryClient();
 
 function Wrapper({ children }: { children: React.ReactNode }) {
     return (
-        <AuthContext.Provider value={{ user: null, loading: false, refresh: mockRefresh }}>
-            <MemoryRouter initialEntries={['/login']}>
-                {children}
-            </MemoryRouter>
-        </AuthContext.Provider>
+        <QueryClientProvider client={queryClient}>
+            <AuthContext.Provider value={{ user: null, loading: false, refresh: mockRefresh }}>
+                <MemoryRouter initialEntries={['/login']}>
+                    {children}
+                </MemoryRouter>
+            </AuthContext.Provider>
+        </QueryClientProvider>
     );
 }
 
@@ -77,8 +82,8 @@ describe('LoginPage — rendering', () => {
 // ── 2. Successful login flow ──────────────────────────────────────────────────
 
 describe('LoginPage — successful login', () => {
-    it('calls loginWithSanctum with entered credentials', async () => {
-        mockLoginWithSanctum.mockResolvedValue(undefined);
+    it('calls login with entered credentials', async () => {
+        mockLogin.mockResolvedValue(undefined);
         mockRefresh.mockResolvedValue(undefined);
 
         render(<Wrapper><LoginPage /></Wrapper>);
@@ -86,11 +91,11 @@ describe('LoginPage — successful login', () => {
         fireEvent.change(screen.getByLabelText('Password', { exact: false }), { target: { value: 'secret123' } });
         fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
-        await waitFor(() => expect(mockLoginWithSanctum).toHaveBeenCalledWith('buyer@test.com', 'secret123'));
+        await waitFor(() => expect(mockLogin).toHaveBeenCalledWith('buyer@test.com', 'secret123'));
     });
 
     it('calls refresh after successful login', async () => {
-        mockLoginWithSanctum.mockResolvedValue(undefined);
+        mockLogin.mockResolvedValue(undefined);
         mockRefresh.mockResolvedValue(undefined);
 
         render(<Wrapper><LoginPage /></Wrapper>);
@@ -102,8 +107,9 @@ describe('LoginPage — successful login', () => {
     });
 
     it('navigates to / after successful login', async () => {
-        mockLoginWithSanctum.mockResolvedValue(undefined);
+        mockLogin.mockResolvedValue(undefined);
         mockRefresh.mockResolvedValue(undefined);
+        queryClient.setQueryData(['won-lots', 1], 'of somebody else');
 
         render(<Wrapper><LoginPage /></Wrapper>);
         fireEvent.change(screen.getByLabelText('Email', { exact: false }), { target: { value: 'buyer@test.com' } });
@@ -111,14 +117,28 @@ describe('LoginPage — successful login', () => {
         fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
 
         await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/'));
+        expect(queryClient.getQueryData(['won-lots', 1])).toBeUndefined();
     });
 });
 
 // ── 3. Failed login flow ──────────────────────────────────────────────────────
 
+const unauthorized = () => new AxiosError('Unauthorized', undefined, undefined, null, { status: 401, data: {} } as AxiosResponse);
+
 describe('LoginPage — failed login', () => {
+    it('does not blame the password when the API is down', async () => {
+        mockLogin.mockRejectedValue(new Error('Network Error'));
+
+        render(<Wrapper><LoginPage /></Wrapper>);
+        fireEvent.change(screen.getByLabelText('Email', { exact: false }), { target: { value: 'me@test.com' } });
+        fireEvent.change(screen.getByLabelText('Password', { exact: false }), { target: { value: 'right' } });
+        fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+
+        await waitFor(() => expect(screen.getByText(/could not sign in/i)).toBeInTheDocument());
+    });
+
     it('shows error message on invalid credentials', async () => {
-        mockLoginWithSanctum.mockRejectedValue(new Error('Unauthorized'));
+        mockLogin.mockRejectedValue(unauthorized());
 
         render(<Wrapper><LoginPage /></Wrapper>);
         fireEvent.change(screen.getByLabelText('Email', { exact: false }), { target: { value: 'wrong@test.com' } });
@@ -129,7 +149,7 @@ describe('LoginPage — failed login', () => {
     });
 
     it('does not redirect on failed login', async () => {
-        mockLoginWithSanctum.mockRejectedValue(new Error('Unauthorized'));
+        mockLogin.mockRejectedValue(unauthorized());
 
         render(<Wrapper><LoginPage /></Wrapper>);
         fireEvent.change(screen.getByLabelText('Email', { exact: false }), { target: { value: 'wrong@test.com' } });
@@ -141,8 +161,8 @@ describe('LoginPage — failed login', () => {
     });
 
     it('clears error when user starts a new submission', async () => {
-        mockLoginWithSanctum
-            .mockRejectedValueOnce(new Error('Unauthorized'))
+        mockLogin
+            .mockRejectedValueOnce(unauthorized())
             .mockResolvedValue(undefined);
         mockRefresh.mockResolvedValue(undefined);
 
@@ -165,7 +185,7 @@ describe('LoginPage — failed login', () => {
 describe('LoginPage — loading state', () => {
     it('submit button is disabled while login is in-flight', async () => {
         let resolve!: (value?: unknown) => void;
-        mockLoginWithSanctum.mockReturnValue(new Promise(r => { resolve = r; }));
+        mockLogin.mockReturnValue(new Promise(r => { resolve = r; }));
 
         render(<Wrapper><LoginPage /></Wrapper>);
         fireEvent.change(screen.getByLabelText('Email', { exact: false }), { target: { value: 'b@test.com' } });

@@ -5,11 +5,13 @@
  * '@/lib/echo' exports, typed against the real module so the two cannot drift.
  */
 
+import { AxiosError, type AxiosResponse } from 'axios';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthContext } from '@/context/AuthContext';
+import type { AuctionItem, MyLot } from '@/lib/api';
 import type { AuthUser } from '@/lib/auth';
 import type { RealtimeStatus } from '@/lib/echo';
 import AuctionRoomPage from './AuctionRoomPage';
@@ -63,6 +65,19 @@ vi.mock('@/lib/api', async (importOriginal) => {
     };
 });
 
+// ── Fake Stripe ───────────────────────────────────────────────────────────────
+
+const st = vi.hoisted(() => {
+    const on: Record<string, (event?: unknown) => void> = {};
+    const card = { on: (name: string, cb: () => void) => { on[name] = cb; }, mount: vi.fn(), destroy: vi.fn(), focus: vi.fn() };
+    return { on, card, configured: true, createPaymentMethod: vi.fn(), handleNextAction: vi.fn(), getStripe: vi.fn() };
+});
+
+vi.mock('@/lib/stripe', () => ({ get cardPayments() { return st.configured; }, getStripe: st.getStripe }));
+
+const answer = (status: number, data: object) =>
+    new AxiosError('refused', undefined, undefined, null, { status, data } as AxiosResponse);
+
 // Silence React Query retries in tests.
 function makeQueryClient() {
     return new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -90,28 +105,28 @@ function Wrapper({ user = BUYER, children }: { user?: AuthUser | null; children:
 
 const ENDS_AT = new Date(Date.now() + 10 * 60 * 1_000).toISOString(); // 10 min from now
 
-const LOT_1 = {
+const LOT_1: AuctionItem = {
     id: 101,
-    artwork_id: 1,
     auction_id: 7,
-    status: 'active',
-    reserve_price_cents: null,
+    lot_number: 1,
+    status: 'open',
     starting_bid_cents: 5_000,
     current_bid_cents: null,
     bid_count: 0,
+    next_bid_cents: 5_000,
     currency: 'EUR',
+    artwork: { id: 1, title: 'Sea', slug: 'sea', medium: 'painting', image_derivatives: null },
 };
 
-const LOT_2 = {
+const LOT_2: AuctionItem = {
+    ...LOT_1,
     id: 102,
-    artwork_id: 2,
-    auction_id: 7,
-    status: 'active',
-    reserve_price_cents: null,
+    lot_number: 2,
     starting_bid_cents: 8_000,
     current_bid_cents: 10_000,
     bid_count: 1,
-    currency: 'EUR',
+    next_bid_cents: 11_000,
+    artwork: { id: 2, title: 'Stone', slug: 'stone', medium: 'sculpture', image_derivatives: null },
 };
 
 function makeAuction(overrides: Record<string, unknown> = {}) {
@@ -128,8 +143,14 @@ function makeAuction(overrides: Record<string, unknown> = {}) {
     };
 }
 
-async function renderAndConnect(user: AuthUser | null = BUYER) {
-    mockGet.mockResolvedValue({ data: makeAuction() });
+/** What the API answers from now on. */
+function serve(auction = makeAuction(), mine: MyLot[] = []) {
+    mockGet.mockImplementation(async (url: string) => ({ data: url.endsWith('/my-bids') ? { data: mine } : auction }));
+}
+const my = (lot: number, leading: boolean, amount_cents: number, maximum_cents: number | null = null): MyLot => ({ auction_item_id: lot, leading, amount_cents, maximum_cents });
+
+async function renderAndConnect(user: AuthUser | null = BUYER, ...answers: Parameters<typeof serve>) {
+    serve(...answers);
     const view = render(<Wrapper user={user}><AuctionRoomPage /></Wrapper>);
     // Wait for data to load — use heading role to avoid matching breadcrumb text too
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Spring Auction 2026' })).toBeInTheDocument());
@@ -145,7 +166,13 @@ function submitBid(value: string, index = 0) {
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
+    st.configured = true;
+    let n = 0;
+    st.createPaymentMethod.mockImplementation(async () => ({ paymentMethod: { id: `pm_${++n}` } }));
+    st.getStripe.mockResolvedValue({
+        elements: () => ({ create: () => st.card }), createPaymentMethod: st.createPaymentMethod, handleNextAction: st.handleNextAction,
+    });
     rt.bid.clear();
     rt.closed.clear();
     rt.status.clear();
@@ -167,8 +194,8 @@ describe('AuctionRoomPage — initial load', () => {
 
     it('renders both lots', async () => {
         await renderAndConnect();
-        expect(screen.getByText('Lot #101')).toBeInTheDocument();
-        expect(screen.getByText('Lot #102')).toBeInTheDocument();
+        expect(screen.getByText('Lot 1')).toBeInTheDocument();
+        expect(screen.getByText('Lot 2')).toBeInTheDocument();
     });
 
     it('shows starting bid on a lot with no current bid', async () => {
@@ -204,25 +231,65 @@ describe('AuctionRoomPage — bid submission', () => {
         fireEvent.click(screen.getAllByTestId('bid-submit')[0]);
 
         await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
-        expect(mockPost).toHaveBeenCalledWith('/auctions/7/items/101/bids', { amount_cents: 6_000 });
+        expect(mockPost).toHaveBeenCalledWith('/auctions/7/items/101/bids', { amount_cents: 6_000, payment_method_id: 'pm_1' });
     });
 
-    it('maps HTTP 402 to reauthorization_required state in BidControl', async () => {
-        const err = Object.assign(new Error('Payment required'), { response: { status: 402 } });
-        mockPost.mockRejectedValue(err);
+    it('uses a new payment method for every bid', async () => {
+        mockPost.mockResolvedValue({ data: { bid_id: '500', amount_cents: '6000', status: 'accepted' } });
         await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
+        submitBid('70.00');
+        await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(2));
+        expect(mockPost.mock.calls.map(([, body]) => body.payment_method_id)).toEqual(['pm_1', 'pm_2']);
+    });
 
-        const inputs = screen.getAllByTestId('bid-input');
-        fireEvent.change(inputs[0], { target: { value: '60.00' } });
-        fireEvent.click(screen.getAllByTestId('bid-submit')[0]);
+    it('lets the bidder confirm with the bank, and sends the bid again', async () => {
+        mockPost.mockRejectedValueOnce(answer(402, { code: 'confirmation_required', payment_intent_id: 'pi_1', client_secret: 'pi_1_secret' }));
+        mockPost.mockResolvedValueOnce({ data: { bid_id: '500', amount_cents: '6000', status: 'accepted' } });
+        st.handleNextAction.mockResolvedValue({ paymentIntent: { id: 'pi_1' } });
+        await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
+        expect(st.handleNextAction).toHaveBeenCalledWith({ clientSecret: 'pi_1_secret' });
+        expect(mockPost).toHaveBeenLastCalledWith('/auctions/7/items/101/bids', { amount_cents: 6_000, payment_intent_id: 'pi_1' });
+    });
 
-        await waitFor(() => expect(screen.getByTestId('reauth-banner')).toBeInTheDocument());
+    it('sends no second bid when the bank did not confirm', async () => {
+        mockPost.mockRejectedValueOnce(answer(402, { code: 'confirmation_required', payment_intent_id: 'pi_1', client_secret: 'pi_1_secret' }));
+        st.handleNextAction.mockResolvedValue({ error: { message: 'We are unable to authenticate your payment method.' } });
+        await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('unable to authenticate'));
+        expect(mockPost).toHaveBeenCalledTimes(1);
+    });
+
+    it('says what is wrong with the card, before and after the server saw it', async () => {
+        st.createPaymentMethod.mockResolvedValueOnce({ error: { type: 'validation_error', message: 'Your card number is incomplete.' } });
+        await renderAndConnect();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('Your card number is incomplete.'));
+        expect(st.card.focus).toHaveBeenCalled();
+        expect(mockPost).not.toHaveBeenCalled();
+
+        mockPost.mockRejectedValue(answer(402, { message: 'Card declined: Insufficient funds' }));
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('Insufficient funds'));
+    });
+
+    it('does not call a bid failed when only the answer was lost', async () => {
+        mockPost.mockRejectedValue(new AxiosError('Network Error'));
+        await renderAndConnect();
+        const reads = mockGet.mock.calls.length;
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('We do not know if your bid was placed'));
+        await waitFor(() => expect(mockGet.mock.calls.length).toBeGreaterThan(reads));
     });
 
     it('maps other HTTP errors to rejection message in BidControl', async () => {
-        const err = Object.assign(new Error('Bid failed'), {
-            response: { status: 422, data: { message: 'Below reserve price' } },
-        });
+        const err = new AxiosError('Bid failed', undefined, undefined, null, {
+            status: 422, data: { message: 'Below the minimum' },
+        } as AxiosResponse);
         mockPost.mockRejectedValue(err);
         await renderAndConnect();
 
@@ -231,7 +298,37 @@ describe('AuctionRoomPage — bid submission', () => {
         fireEvent.click(screen.getAllByTestId('bid-submit')[0]);
 
         await waitFor(() => expect(screen.getByTestId('rejected-banner')).toBeInTheDocument());
-        expect(screen.getByTestId('rejected-banner').textContent).toContain('Below reserve price');
+        expect(screen.getByTestId('rejected-banner').textContent).toContain('Below the minimum');
+    });
+});
+
+describe('AuctionRoomPage — card form', () => {
+    it('asks a visitor to sign in, and loads nothing from Stripe', async () => {
+        await renderAndConnect(null);
+        expect(screen.getAllByRole('link', { name: 'Sign in to bid' })).toHaveLength(2);
+        expect(screen.queryByTestId('bid-control')).not.toBeInTheDocument();
+        expect(st.getStripe).not.toHaveBeenCalled();
+    });
+
+    it('says so when the form cannot be loaded or is not set up', async () => {
+        st.getStripe.mockRejectedValue(new Error('blocked'));
+        const { unmount } = await renderAndConnect();
+        expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('not ready'));
+        expect(mockPost).not.toHaveBeenCalled();
+        unmount();
+
+        st.configured = false;
+        await renderAndConnect();
+        expect(screen.getByText(/card payments are not set up/)).toBeInTheDocument();
+    });
+
+    it('removes the form of Stripe with the page', async () => {
+        const { unmount } = await renderAndConnect();
+        await waitFor(() => expect(st.card.mount).toHaveBeenCalled());
+        unmount();
+        expect(st.card.destroy).toHaveBeenCalledTimes(1);
     });
 });
 
@@ -263,21 +360,33 @@ describe('AuctionRoomPage — lot:closed', () => {
         await renderAndConnect();
         expect(screen.getAllByTestId('bid-submit')).toHaveLength(2);
         emitClosed(101, 6_500);
-        await waitFor(() => expect(screen.getByText('sold')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Sold')).toBeInTheDocument());
         expect(screen.getAllByTestId('bid-submit')).toHaveLength(1);
     });
 
     it('shows a lot closed without a winner as unsold', async () => {
         await renderAndConnect();
         emitClosed(101, null);
-        await waitFor(() => expect(screen.getByText('unsold')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Not sold')).toBeInTheDocument());
+    });
+
+    it('tells the winner, and only the winner', async () => {
+        mockPost.mockResolvedValue({ data: { bid_id: '500', amount_cents: '6000', status: 'accepted' } });
+        await renderAndConnect();
+        serve(makeAuction(), [my(101, true, 6_000)]);
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
+        emitClosed(102, 11_000);
+        expect(screen.queryByText(/You won this lot/)).not.toBeInTheDocument();
+        emitClosed(101, 6_000);
+        expect(screen.getByRole('link', { name: 'See your won lots' })).toHaveAttribute('href', '/wins');
     });
 
     it('prefers the final status reported by the API', async () => {
         await renderAndConnect();
-        mockGet.mockResolvedValue({ data: makeAuction({ items: [{ ...LOT_1, status: 'reserve_not_met' }, LOT_2] }) });
+        serve(makeAuction({ items: [{ ...LOT_1, status: 'reserve_not_met' }, LOT_2] }));
         emitClosed(101, null);
-        await waitFor(() => expect(screen.getByText('reserve_not_met')).toBeInTheDocument());
+        await waitFor(() => expect(screen.getByText('Reserve not met')).toBeInTheDocument());
         expect(screen.getAllByTestId('bid-submit')).toHaveLength(1);
     });
 });
@@ -286,19 +395,38 @@ describe('AuctionRoomPage — outbid', () => {
     it('shows the banner only on the lot where our accepted bid was beaten', async () => {
         mockPost.mockResolvedValue({ data: { bid_id: '1', amount_cents: '6000', status: 'accepted' } });
         await renderAndConnect();
+        serve(makeAuction(), [my(101, true, 6_000)]);
         submitBid('60.00');
         await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
 
         emitBid(101, 6_000, 1); // broadcast of our own bid
         expect(screen.queryByTestId('outbid-banner')).not.toBeInTheDocument();
 
+        serve(makeAuction(), [my(101, false, 6_000)]);
         emitBid(101, 7_000, 2);
         await waitFor(() => expect(screen.getAllByTestId('outbid-banner')).toHaveLength(1));
     });
 
+    it('says it also after the page is loaded again', async () => {
+        await renderAndConnect(BUYER, makeAuction(), [my(102, false, 9_000)]);
+        expect(await screen.findByTestId('outbid-banner')).toHaveTextContent('New leading bid: €100.00');
+    });
+
+    it('keeps the reason of a rejected bid on the page of a bidder who is outbid', async () => {
+        mockPost.mockRejectedValue(new AxiosError('Bid failed', undefined, undefined, null, { status: 402, data: { message: 'Insufficient funds' } } as AxiosResponse));
+        await renderAndConnect(BUYER, makeAuction(), [my(101, false, 6_000)]);
+        const reads = mockGet.mock.calls.length;
+        submitBid('80.00');
+        await screen.findByTestId('rejected-banner');
+        await waitFor(() => expect(mockGet.mock.calls.length).toBeGreaterThan(reads)); // the auction and our bids are read again
+        emitBid(101, 9_000, 5);
+        await waitFor(() => expect(screen.getByTestId('outbid-banner')).toHaveTextContent('€90.00'));
+        expect(screen.getByTestId('rejected-banner')).toHaveTextContent('Insufficient funds');
+    });
+
     it('does not report outbid when our own higher bid is broadcast before its HTTP response', async () => {
         mockPost.mockResolvedValueOnce({ data: { bid_id: '1', amount_cents: '6000', status: 'accepted' } });
-        await renderAndConnect();
+        await renderAndConnect(BUYER, makeAuction(), [my(101, false, 6_000)]);
         submitBid('60.00');
         await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toBeInTheDocument());
 
@@ -306,6 +434,7 @@ describe('AuctionRoomPage — outbid', () => {
         mockPost.mockReturnValueOnce(new Promise(r => { resolvePost = r; }));
         submitBid('80.00');
         emitBid(101, 8_000, 2);
+        serve(makeAuction(), [my(101, true, 8_000)]);
         await act(async () => resolvePost({ data: { bid_id: '2', amount_cents: '8000', status: 'accepted' } }));
 
         await waitFor(() => expect(screen.getByTestId('confirmed-banner')).toHaveTextContent('€80.00'));
@@ -320,6 +449,47 @@ describe('AuctionRoomPage — outbid', () => {
     });
 });
 
+describe('AuctionRoomPage — place', () => {
+    it('says where the auction takes place', async () => {
+        await renderAndConnect(BUYER, makeAuction({ venue: { id: 5, name: 'Hall', slug: 'hall', address: '1 Main Street', city: 'Vidin' } }));
+        expect(screen.getByText('Hall, 1 Main Street, Vidin')).toBeInTheDocument();
+    });
+});
+
+describe('AuctionRoomPage — automatic bids', () => {
+    const automatic = makeAuction({ automatic_bidding: 'enabled' });
+    const giveMaximum = (value: string) => {
+        fireEvent.click(screen.getAllByRole('checkbox', { name: /my maximum/ })[0]);
+        submitBid(value);
+    };
+
+    it('sends the maximum, and then tells the bidder that we bid for them', async () => {
+        mockPost.mockResolvedValue({ data: { bid_id: '1', amount_cents: '5000', status: 'accepted', ceiling_cents: '20000' } });
+        await renderAndConnect(BUYER, automatic);
+        expect(screen.getByText(/it reserves the whole maximum/)).toBeInTheDocument();
+        serve(automatic, [my(101, true, 5_000, 20_000)]);
+        giveMaximum('200.00');
+        expect(await screen.findByText('You lead. We bid for you up to €200.00.')).toBeInTheDocument();
+        expect(mockPost).toHaveBeenCalledWith('/auctions/7/items/101/max-bid', { ceiling_cents: 20_000, payment_method_id: 'pm_1' });
+
+        // Somebody bids 70, and our automatic bid answers with 80. We still lead.
+        serve(makeAuction({ automatic_bidding: 'enabled', items: [{ ...LOT_1, current_bid_cents: 8_000, next_bid_cents: 9_000 }, LOT_2] }), [my(101, true, 8_000, 20_000)]);
+        emitBid(101, 7_000, 2); emitBid(101, 8_000, 3);
+        await waitFor(() => expect(screen.getAllByText('€80.00').length).toBeGreaterThan(1));
+        expect(screen.queryByTestId('outbid-banner')).not.toBeInTheDocument();
+    });
+
+    it('explains a bid that a maximum of somebody else has beaten at once', async () => {
+        mockPost.mockResolvedValue({ data: { bid_id: '1', amount_cents: '6000', status: 'outbid' } });
+        await renderAndConnect(BUYER, automatic);
+        submitBid('60.00');
+        await waitFor(() => expect(screen.getByTestId('rejected-banner')).toHaveTextContent('Somebody else has a maximum that is at least as high.'));
+        serve(automatic, [my(101, false, 6_000)]);
+        emitBid(101, 6_000, 2);
+        await waitFor(() => expect(screen.getByTestId('outbid-banner')).toHaveTextContent('€60.00. Somebody else offered the same amount and leads by the rules of this auction.'));
+    });
+});
+
 // ── 4. Race conditions ────────────────────────────────────────────────────────
 
 describe('AuctionRoomPage — race conditions', () => {
@@ -329,6 +499,7 @@ describe('AuctionRoomPage — race conditions', () => {
         await renderAndConnect();
 
         submitBid('60.00');
+        serve(makeAuction(), [my(101, false, 6_000)]);
         emitBid(101, 7_000, 888);
         await act(async () => resolvePost({ data: { bid_id: '501', amount_cents: '6000', status: 'accepted' } }));
 
@@ -340,7 +511,7 @@ describe('AuctionRoomPage — race conditions', () => {
 
 describe('AuctionRoomPage — connection lifecycle', () => {
     it('shows "Connecting…" initially', async () => {
-        mockGet.mockResolvedValue({ data: makeAuction() });
+        serve();
         render(<Wrapper><AuctionRoomPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Spring Auction 2026' }));
         expect(screen.getByText('Connecting…')).toBeInTheDocument();
@@ -358,7 +529,7 @@ describe('AuctionRoomPage — connection lifecycle', () => {
     it('re-reads the auction after a reconnect to recover missed events', async () => {
         await renderAndConnect();
         setStatus('disconnected');
-        mockGet.mockResolvedValue({ data: makeAuction({ items: [{ ...LOT_1, current_bid_cents: 9_000 }, LOT_2] }) });
+        serve(makeAuction({ items: [{ ...LOT_1, current_bid_cents: 9_000 }, LOT_2] }));
         setStatus('connected');
         await waitFor(() => expect(screen.getByText('€90.00')).toBeInTheDocument());
         expect(screen.getByText('Connected')).toBeInTheDocument();
@@ -384,6 +555,22 @@ describe('AuctionRoomPage — non-live auction', () => {
         render(<Wrapper><AuctionRoomPage /></Wrapper>);
         await waitFor(() => screen.getByRole('heading', { name: 'Spring Auction 2026' }));
         expect(screen.queryByTestId('bid-submit')).not.toBeInTheDocument();
+    });
+
+    it('shows the lots of an announced auction, when it begins, and nothing about bids', async () => {
+        const lot = { ...LOT_1, status: 'pending', current_bid_cents: null, bid_count: 0, estimate_low_cents: 200000, estimate_high_cents: 300000 };
+        mockGet.mockResolvedValue({ data: makeAuction({ status: 'published', starts_at: '2027-03-05T10:00:00Z', items: [lot] as AuctionItem[] }) });
+        render(<Wrapper><AuctionRoomPage /></Wrapper>);
+        expect(await screen.findByText(/^Begins 5 March 2027/)).toBeInTheDocument();
+        expect(screen.getByText('Not open yet')).toBeInTheDocument();
+        expect(screen.getByText(/^Estimate .*2,?000.*3,?000/)).toBeInTheDocument();
+        for (const text of [/\d bids?$/, 'Recent bids', /Connecting|Connected/, 'LIVE']) expect(screen.queryByText(text)).not.toBeInTheDocument();
+    });
+
+    it('says that an auction has ended', async () => {
+        mockGet.mockResolvedValue({ data: makeAuction({ status: 'closed' }) });
+        render(<Wrapper><AuctionRoomPage /></Wrapper>);
+        expect(await screen.findByText('This auction has ended')).toBeInTheDocument();
     });
 
     it('hides the LIVE badge when auction is not live', async () => {

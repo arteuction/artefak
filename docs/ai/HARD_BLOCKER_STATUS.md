@@ -1,7 +1,7 @@
 # ARTeuCtion — Phase 0.8 Hard Blocker Status
 
 **Branch:** `test/phase-180-preservation-provenance`
-**Last updated:** 2026-11-11
+**Last updated:** 2026-12-30
 
 ---
 
@@ -9,8 +9,8 @@
 
 | # | Blocker | Status | Resolvable without staging |
 |---|---|---|---|
-| P0.1 | Migration and schema ownership | PARTIAL — see below | Partially |
-| P0.2 | Real MariaDB integration (83 tests) | BLOCKED — needs live DB | No |
+| P0.1 | Migration and schema ownership | **RESOLVED on a test DB** (2026-12-30), not on staging | Yes |
+| P0.2 | Real MariaDB integration (83 tests) | **RUNNING IN CI** since 2026-12-30 (job `api`) | Yes |
 | P0.3 | Legacy bcrypt compatibility | **RESOLVED** (Phase 0.8) | Yes |
 | P0.4 | Stripe end-to-end rehearsal | BLOCKED — needs Stripe test mode + staging | No |
 | P0.5 | Traffic switch and rollback design | **DESIGNED, not executed** — `PRODUCTION_CUTOVER_PLAN.md` + `TRAFFIC_SWITCH_AND_ROLLBACK.md` (NestJS addendum) | Yes (design only) |
@@ -21,16 +21,7 @@
 
 ### Actual state (verified from Git HEAD)
 
-Contrary to the initial checklist claim, `apps/api/prisma/migrations/` **does exist**:
-
-```
-apps/api/prisma/migrations/
-  20261103000001_add_outbox_lease_columns/
-    migration.sql
-apps/api/prisma/schema.prisma
-```
-
-One NestJS-originated migration exists: `20261103000001_add_outbox_lease_columns` (adds lease columns to the transfer outbox table).
+`apps/api/prisma/migrations/` has three migrations: `0_laravel_baseline` (empty, marks the schema that Laravel made), `20261103000001_add_outbox_lease_columns` and `20261230000001_add_refresh_tokens`. CI applies the Laravel migrations first and then these, on every change.
 
 ### Migration authority decision
 
@@ -38,19 +29,21 @@ One NestJS-originated migration exists: `20261103000001_add_outbox_lease_columns
 
 - 116 Laravel migrations define the entire schema
 - Prisma introspects the resulting schema via `prisma db pull`
-- The one NestJS migration (`add_outbox_lease_columns`) must be applied to the Laravel-managed DB **before** NestJS starts, then tracked in both systems
+- The NestJS migrations must be applied to the Laravel-managed DB **before** NestJS starts
 
 ### What must be done before staging
 
-0. **Create the Laravel schema in `arteuction_test` first.** The only Prisma migration `ALTER`s `domain_events`, which exists only after Laravel migrations run, so `prisma migrate deploy` on an empty database fails. With the local Docker stack (`docker-compose.yml`, throwaway credentials) the app user `arteuction` is granted only on the `arteuction` database, so create and grant `arteuction_test` as root:
+0. **Create the Laravel schema in `arteuction_test` first.** The first Prisma migration changes `domain_events`, which exists only after Laravel migrations run, so `prisma migrate deploy` on an empty database fails. With the local Docker stack (`docker-compose.yml`, throwaway credentials) the app user `arteuction` is granted only on the `arteuction` database, so create and grant `arteuction_test` as root:
    ```bash
    docker compose exec mariadb mariadb -uroot -psecret -e "CREATE DATABASE IF NOT EXISTS arteuction_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; GRANT ALL ON arteuction_test.* TO 'arteuction'@'%'; FLUSH PRIVILEGES;"
    docker compose run --rm -e DB_DATABASE=arteuction_test app php artisan migrate --force
    ```
-   Not yet run. Whether the `HAS_DB` suites need seed data beyond what they create themselves is unverified; do not use `migrate:fresh --seed` against any database that is not a throwaway local one.
+   The database tests create all rows that they need. Do not use `migrate:fresh --seed` against any database that is not a throwaway local one.
 
-1. Apply the NestJS outbox migration to `arteuction_test`:
+1. Baseline once, then apply the NestJS migrations. Without the baseline, deploy stops with P3005 because Laravel already created the schema:
    ```bash
+   DATABASE_URL="mysql://root:...@127.0.0.1:3306/arteuction_test" \
+     npx prisma migrate resolve --applied 0_laravel_baseline
    DATABASE_URL="mysql://root:...@127.0.0.1:3306/arteuction_test" \
      npx prisma migrate deploy
    ```
@@ -81,9 +74,16 @@ Prisma's schema comparison does **not** cover all database features. After `migr
 
 ## P0.2 — Real MariaDB integration (83 tests)
 
-### Status: BLOCKED
+### Status: running in CI (2026-12-30)
 
-All 83 tests are gated on `HAS_DB = Boolean(process.env.DATABASE_URL)` and skip without a live connection.
+The `api` job in `ci.yml` applies the Laravel migrations, then the Prisma ones, and runs the whole suite on MariaDB 11. The first real run found:
+
+- `prisma.config.ts` used an unsupported `datasources` key, so `prisma migrate deploy` could not run anywhere. Fixed.
+- `refresh_tokens` did not exist in any migration, so NestJS login would have failed on every real database. Added as a Prisma migration.
+- The Prisma schema was missing `book_categories`, `book_category_book` and five `books` columns, and had a stale `refund_lines.recipient_type` enum. Re-pulled.
+- `bid-load`: exactly one winner out of 50 concurrent bids. Latency was P95 ≈ 1.2 s on a local Windows machine, above the 200 ms target. Not measured on server hardware.
+
+More suites on MariaDB were added since (12 files `*-db.spec.ts`). All of them are skipped when `DATABASE_URL` is not set.
 
 ### What to run
 
@@ -103,7 +103,6 @@ DATABASE_URL="mysql://root:...@127.0.0.1:3306/arteuction_test" \
 | `bid-load.spec.ts` | 50-concurrent | `SELECT FOR UPDATE NOWAIT` under real contention |
 | `timezone-roundtrip.spec.ts` | datetime | MariaDB timezone handling |
 
-**None of these have run against `arteuction_test`.** This is the most significant unknown before production.
 
 ---
 
@@ -129,7 +128,7 @@ function normalizeBcryptHash(hash: string): string {
   return hash.startsWith('$2y$') ? '$2b$' + hash.slice(4) : hash;
 }
 
-// Used at line of comparison:
+// At the comparison:
 const valid = await bcrypt.compare(password, normalizeBcryptHash(user.password));
 ```
 
@@ -138,8 +137,7 @@ const valid = await bcrypt.compare(password, normalizeBcryptHash(user.password))
 - AS19: PHP `$2y$` hash + wrong password → UnauthorizedException ✓
 - AS20: Standard `$2b$` hash + correct password → still authenticates ✓
 
-**What still needs staging verification:** A10 in `auth.spec.ts` tests `$2y$` hash compatibility
-against the real DB with an actual PHP-generated hash. This requires `DATABASE_URL` to be set.
+**On a real database:** A10 in `auth.spec.ts` signs in with a hash made by PHP. It runs in CI.
 
 ---
 
@@ -149,7 +147,7 @@ against the real DB with an actual PHP-generated hash. This requires `DATABASE_U
 
 The full path to verify:
 
-1. POST `/api/v1/auctions/{id}/items/{itemId}/checkout-session` → Stripe creates session
+1. POST `/api/v1/sell-now-offers/{offer}/checkout-session` → Stripe creates session (auction bids pay with a reserved amount instead)
 2. Customer completes payment → Stripe sends `checkout.session.completed` to webhook endpoint
 3. `StripeWebhookController` verifies signature (`STRIPE_WEBHOOK_SECRET`)
 4. `WebhookHandlerService` deduplicates by `stripe_event_id` (unique constraint in `webhook_events`)
@@ -161,7 +159,7 @@ The full path to verify:
 
 **Stripe CLI command for local webhook replay:**
 ```bash
-stripe listen --forward-to localhost:3000/api/v1/webhooks/stripe
+stripe listen --forward-to localhost:3000/api/v1/stripe/webhook
 stripe trigger checkout.session.completed
 ```
 
@@ -177,11 +175,11 @@ Code-level gaps found while writing it (2026-11-11):
 - `app.enableShutdownHooks()` was missing from `main.ts` — **fixed**.
 - NestJS crons ran on any instance with no ownership switch — **mitigated** with `SCHEDULER_ENABLED=false` (default still enabled; set it explicitly on any instance sharing a DB with a Laravel-owned domain).
 - No process manager / hosting target is decided or documented, so the reload step is not yet concrete.
-- Refund creation does not exist in NestJS, so the financial rollback path cannot be rehearsed end to end.
+- Refunds are made in the Stripe Dashboard, as with Laravel. NestJS books them (`RefundService`).
 
 ## Other fixes in Phase 0.8
 
 | Item | Status |
 |---|---|
 | `APP_URL` missing in production now warns at startup (CV16) | Done — `config-validation.service.ts` |
-| `MAIL_HOST`, `MEILISEARCH_HOST`, `APP_URL` all warn in production | Done |
+| `MAIL_HOST`, `TRUST_PROXY`, `APP_URL` all warn in production | Done |

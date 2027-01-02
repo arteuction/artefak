@@ -10,9 +10,6 @@
  * SN7  POST /sell-now-offers/:id/accept         — 200 accepted
  * SN8  POST /sell-now-offers/:id/reject         — 200 rejected
  * SN9  POST /sell-now-offers/:id/checkout-session — 200 stripe url
- * SN10 POST /sell-now-offers/:id/confirm-payment — 200 confirmed
- * SN11 POST /sell-now-offers/:id/confirm-delivery — 200 delivered
- * SN12 POST /sell-now-offers/:id/close          — 200 closed
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
@@ -26,6 +23,7 @@ import { Injectable } from '@nestjs/common';
 
 import { SellNowController } from './sell-now.controller';
 import { SellNowService } from './sell-now.service';
+import { UnpaidSaleService } from './unpaid-sale.service';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 
 const JWT_SECRET = 'test-sellnow-secret';
@@ -78,6 +76,9 @@ const mockSellNowService = {
     return STUB_OFFER_DETAIL;
   },
   counterOffer: async (id: number, _userId: number, counterPrice: number) => ({ ...STUB_OFFER, id, status: 'countered', counter_price_cents: counterPrice }),
+  confirmDelivery: async (id: number) => ({ ...STUB_OFFER, id, status: 'delivered' }),
+  closeSale: async (id: number) => ({ ...STUB_OFFER, id, status: 'closed' }),
+  purchaseAtFixedPrice: async () => ({ ...STUB_OFFER, status: 'accepted' }),
   acceptOffer: async (id: number) => ({ ...STUB_OFFER, id, status: 'accepted' }),
   rejectOffer: async (id: number) => ({ ...STUB_OFFER, id, status: 'rejected' }),
   checkoutSession: async (id: number) => ({ offer_id: id, url: 'https://checkout.stripe.com/test-sell-now' }),
@@ -88,8 +89,8 @@ const mockSellNowService = {
 import jwt from 'jsonwebtoken';
 const { sign } = jwt;
 
-function makeToken() {
-  return sign({ sub: 99, email: 'buyer@example.com', role: 'user' }, JWT_SECRET, { expiresIn: '1h' });
+function makeToken(role = 'user') {
+  return sign({ sub: 99, email: 'buyer@example.com', role }, JWT_SECRET, { expiresIn: '1h' });
 }
 
 // ── suite ──────────────────────────────────────────────────────────────────────
@@ -103,6 +104,7 @@ describe('Phase 0.3I — SellNow controller', () => {
       controllers: [SellNowController],
       providers: [
         { provide: SellNowService, useValue: mockSellNowService },
+        { provide: UnpaidSaleService, useValue: {} },
         TestJwtStrategy,
       ],
     }).compile();
@@ -215,36 +217,19 @@ describe('Phase 0.3I — SellNow controller', () => {
     expect(body).toHaveProperty('url');
   });
 
-  it('SN10: POST /sell-now-offers/:id/confirm-payment returns 200', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/sell-now-offers/1/confirm-payment',
-      headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' },
-      payload: JSON.stringify({}),
-    });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.status).toBe('payment_confirmed');
-  });
 
-  it('SN11: POST /sell-now-offers/:id/confirm-delivery returns 200', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/sell-now-offers/1/confirm-delivery',
-      headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' },
-      payload: JSON.stringify({}),
-    });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.status).toBe('delivery_confirmed');
-  });
+  const post = (path: string, role?: string) =>
+    app.inject({ method: 'POST', url: `/api/v1/${path}`, headers: { authorization: `Bearer ${makeToken(role)}` } });
 
-  it('SN12: POST /sell-now-offers/:id/close returns 200', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/sell-now-offers/1/close',
-      headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' },
-      payload: JSON.stringify({}),
+  it.each([['confirm-delivery', 200], ['close', 200], ['confirm-payment', 501]])(
+    'SN10: POST /sell-now-offers/:id/%s is for staff only (%i)', async (action, status) => {
+      expect((await post(`sell-now-offers/1/${action}`)).statusCode).toBe(403);
+      expect((await post(`sell-now-offers/1/${action}`, 'operator')).statusCode).toBe(status);
     });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.status).toBe('closed');
+
+  it('SN11: POST /art-lots/:id/purchase-now returns 201 with the accepted offer', async () => {
+    const res = await post('art-lots/5/purchase-now');
+    expect(res.statusCode).toBe(201);
+    expect(JSON.parse(res.payload).status).toBe('accepted');
   });
 });

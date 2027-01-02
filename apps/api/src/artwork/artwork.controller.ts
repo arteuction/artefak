@@ -1,39 +1,54 @@
-import { Controller, Get, Post, Patch, Param, Query, Body, UseGuards, HttpCode, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Param, Query, Body, UseGuards, Header, HttpCode, ParseIntPipe } from '@nestjs/common';
 import { ApiOperation, ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { notImplemented } from '../common/not-implemented';
+import { qrSvg } from '../common/public-urls';
+import { PerMinute } from '../common/rate-limit';
+import { ArtworkImageService } from './artwork-image.service';
 import { ArtworkService, ArtworksQuery } from './artwork.service';
+import { IIIF_PRESENTATION, LD_JSON, europeanaEdm, iiifManifest, linkedArt } from './museum-formats';
+import { ListQueryPipe } from '../common/list-query';
 
 @ApiTags('artworks')
 @Controller('artworks')
 export class ArtworkController {
-  constructor(private readonly artworkService: ArtworkService) {}
+  constructor(
+    private readonly artworkService: ArtworkService,
+    private readonly images: ArtworkImageService,
+  ) {}
 
   @Get()
   @ApiOperation({ summary: 'List artworks (public, non-deleted)' })
-  list(@Query() query: ArtworksQuery) {
+  list(@Query(ListQueryPipe) query: ArtworksQuery) {
     return this.artworkService.listArtworks(query);
   }
 
   @Get(':artwork')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get artwork by ID or slug' })
-  show(@Param('artwork') artwork: string) {
-    return this.artworkService.getArtwork(artwork);
+  show(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.showArtwork(artwork, user);
   }
 
   @Get(':artwork/lots')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List art lots for an artwork' })
-  lots(@Param('artwork') artwork: string) {
-    return this.artworkService.listArtLots(artwork);
+  lots(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.listArtLots(artwork, user);
   }
 
   @Post()
   @HttpCode(201)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('artist', 'admin', 'operator')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create artwork' })
-  store(@CurrentUser() user: AuthenticatedUser, @Body() body: { title: string; slug: string; medium?: string; description?: string; year_created?: number; dimensions?: string }) {
+  store(@CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.artworkService.createArtwork(user.id, body);
   }
 
@@ -41,7 +56,7 @@ export class ArtworkController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update artwork' })
-  update(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { title?: string; description?: string; dimensions?: string; year_created?: number }) {
+  update(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.artworkService.updateArtwork(artwork, user.id, user.role, body);
   }
 
@@ -55,9 +70,10 @@ export class ArtworkController {
   }
 
   @Get(':artwork/evidence')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List evidence for artwork' })
-  listEvidence(@Param('artwork') artwork: string) {
-    return this.artworkService.listEvidence(artwork);
+  listEvidence(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.listEvidence(artwork, user);
   }
 
   @Post(':artwork/evidence')
@@ -65,14 +81,15 @@ export class ArtworkController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Submit evidence for artwork' })
-  createEvidence(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { type: string; issuer?: string; notes?: string }) {
-    return this.artworkService.createEvidence(artwork, user.id, body);
+  createEvidence(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
+    return this.artworkService.createEvidence(artwork, user.id, user.role, body);
   }
 
   @Get(':artwork/sdg-claims')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List SDG claims for artwork' })
-  listSdgClaims(@Param('artwork') artwork: string) {
-    return this.artworkService.listSdgClaims(artwork);
+  listSdgClaims(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.listSdgClaims(artwork, user);
   }
 
   @Post(':artwork/sdg-claims')
@@ -80,57 +97,64 @@ export class ArtworkController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create SDG claim for artwork' })
-  createSdgClaim(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { sdg_number: number; rationale: string }) {
-    return this.artworkService.createSdgClaim(artwork, user.id, body);
+  createSdgClaim(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
+    return this.artworkService.createSdgClaim(artwork, user.id, user.role, body);
   }
 
   @Get(':artwork/linked-art')
+  @Header('Content-Type', LD_JSON)
+  @Header('Access-Control-Allow-Origin', '*')
   @ApiOperation({ summary: 'Get Linked Art JSON-LD for artwork' })
-  linkedArt(@Param('artwork') artwork: string) { return this.artworkService.getLinkedArt(artwork); }
+  async linkedArt(@Param('artwork') artwork: string) { return linkedArt(await this.artworkService.getListed(artwork)); }
 
   @Get(':artwork/edm')
+  @Header('Content-Type', LD_JSON)
+  @Header('Access-Control-Allow-Origin', '*')
   @ApiOperation({ summary: 'Get Europeana EDM for artwork' })
-  edm(@Param('artwork') artwork: string) { return this.artworkService.getEdm(artwork); }
+  async edm(@Param('artwork') artwork: string) { return europeanaEdm(await this.artworkService.getListed(artwork)); }
 
-  @Get(':artwork/iiif/manifest')
+  /** Laravel has two controllers for the same manifest. */
+  @Get([':artwork/iiif/manifest', ':artwork/iiif/manifest2'])
+  @Header('Content-Type', IIIF_PRESENTATION)
+  @Header('Access-Control-Allow-Origin', '*')
   @ApiOperation({ summary: 'Get IIIF Presentation 3 manifest' })
-  iiifManifest(@Param('artwork') artwork: string) { return this.artworkService.getIiifManifest(artwork); }
+  async iiifManifest(@Param('artwork') artwork: string) { return iiifManifest(await this.artworkService.getListed(artwork)); }
 
-  @Get(':artwork/iiif/manifest2')
-  @ApiOperation({ summary: 'Get IIIF Presentation 2 manifest' })
-  iiifManifest2(@Param('artwork') artwork: string) { return this.artworkService.getIiifManifest(artwork); }
-
+  // It describes a server that cuts and scales images. There is none, in Laravel either; the manifest links the image itself.
   @Get(':artwork/iiif/info.json')
-  @ApiOperation({ summary: 'Get IIIF Image API info' })
-  iiifInfo(@Param('artwork') artwork: string) { return this.artworkService.getIiifInfo(artwork); }
+  @ApiOperation({ summary: 'Not available: there is no IIIF image server' })
+  iiifInfo(): never { return notImplemented('The IIIF image service'); }
 
   @Get(':artwork/rights')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get rights statement for artwork' })
-  getRights(@Param('artwork') artwork: string) { return this.artworkService.getRights(artwork); }
+  getRights(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) { return this.artworkService.getRights(artwork, user); }
 
   @Patch(':artwork/rights')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update rights statement for artwork' })
-  updateRights(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { rights_statement?: string; license_url?: string }) {
+  updateRights(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.artworkService.updateRights(artwork, user.id, user.role, body);
   }
 
   @Get(':artwork/qr')
+  @Header('Content-Type', 'image/svg+xml')
   @ApiOperation({ summary: 'Get QR code for artwork' })
-  qr(@Param('artwork') artwork: string) { return this.artworkService.getQr(artwork); }
+  async qr(@Param('artwork') artwork: string) { return qrSvg(`/artworks/${(await this.artworkService.getListed(artwork)).slug}`); }
 
   @Get(':artwork/revisions')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List revisions for artwork' })
-  listRevisions(@Param('artwork') artwork: string) { return this.artworkService.listRevisions(artwork); }
+  listRevisions(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) { return this.artworkService.listRevisions(artwork, user); }
 
   @Post(':artwork/revisions')
   @HttpCode(201)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create revision for artwork' })
-  createRevision(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { title: string; medium?: string; description?: string; reason?: string }) {
-    return this.artworkService.createRevision(artwork, user.id, body);
+  createRevision(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
+    return this.artworkService.createRevision(artwork, user.id, user.role, body);
   }
 
   @Post(':artwork/revisions/:revision/activate')
@@ -143,69 +167,62 @@ export class ArtworkController {
   }
 
   @Get(':artwork/sdg-claims/:claim')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get a single SDG claim' })
-  showSdgClaim(@Param('artwork') artwork: string, @Param('claim') claim: string) {
-    return this.artworkService.getSdgClaim(artwork, claim);
+  showSdgClaim(@Param('artwork') artwork: string, @Param('claim', ParseIntPipe) claim: number, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.getSdgClaim(artwork, claim, user);
   }
 
   @Post(':artwork/sdg-claims/:claim/review')
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Review (approve/reject) an SDG claim' })
-  reviewSdgClaim(@Param('artwork') artwork: string, @Param('claim') claim: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { approved: boolean; notes?: string }) {
+  @ApiOperation({ summary: 'Decide about an SDG claim: decision (approved or rejected), review_note' })
+  reviewSdgClaim(@Param('artwork') artwork: string, @Param('claim', ParseIntPipe) claim: number, @CurrentUser() user: AuthenticatedUser, @Body() body: Record<string, unknown>) {
     return this.artworkService.reviewSdgClaim(artwork, claim, user.id, user.role, body);
   }
 
   @Get(':artwork/sales-history')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get sales history for artwork' })
-  salesHistory(@Param('artwork') artwork: string) {
-    return this.artworkService.getSalesHistory(artwork);
+  salesHistory(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.getSalesHistory(artwork, user);
   }
 
   @Post(':artwork/images/presign')
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Get presigned URL for artwork image upload' })
-  presignImage(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { filename: string; content_type: string }) {
-    return this.artworkService.presignImage(artwork, user.id, body);
+  @ApiOperation({ summary: 'Get an address to upload the image of an artwork' })
+  presignImage(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { content_type: string; size_bytes: number }) {
+    return this.images.presign(artwork, user, body);
   }
 
   @Post(':artwork/images/confirm')
+  @PerMinute(10)
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Confirm artwork image upload' })
+  @ApiOperation({ summary: 'Check the uploaded image and show it' })
   confirmImage(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { key: string }) {
-    return this.artworkService.confirmImage(artwork, user.id, body);
+    return this.images.confirm(artwork, user, body);
   }
 
   @Post(':artwork/images/derivatives')
+  @PerMinute(10)
   @HttpCode(200)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Generate image derivatives for artwork' })
+  @ApiOperation({ summary: 'Make the public copies of the image again' })
   generateDerivatives(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser) {
-    return this.artworkService.generateDerivatives(artwork, user.id, user.role);
-  }
-
-  @Post(':artwork/images/approve')
-  @HttpCode(200)
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Approve and activate artwork image (admin/operator only)' })
-  approveImage(
-    @Param('artwork') artwork: string,
-    @CurrentUser() user: AuthenticatedUser,
-    @Body() body: { approved_key: string },
-  ) {
-    return this.artworkService.approveImage(artwork, user.role, body);
+    return this.images.makeCopies(artwork, user);
   }
 
   @Get(':artwork/images/url')
-  @ApiOperation({ summary: 'Get presigned GET URL for approved artwork image' })
-  getImageUrl(@Param('artwork') artwork: string) {
-    return this.artworkService.getImageUrl(artwork);
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get an address of the original image (the artist and staff)' })
+  getImageUrl(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.images.originalUrl(artwork, user);
   }
 }

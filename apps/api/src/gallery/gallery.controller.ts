@@ -1,9 +1,12 @@
 import { Controller, Get, Post, Patch, Delete, Param, Query, Body, UseGuards, HttpCode, ParseIntPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
+import { PerMinute } from '../common/rate-limit';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
-import { GalleryService, GalleriesQuery } from './gallery.service';
+import { GalleryService } from './gallery.service';
 
 @ApiTags('galleries')
 @Controller('galleries')
@@ -11,8 +14,8 @@ export class GalleryController {
   constructor(private readonly galleryService: GalleryService) {}
 
   @Get()
-  @ApiOperation({ summary: 'List active galleries' })
-  list(@Query() query: GalleriesQuery) {
+  @ApiOperation({ summary: 'List active galleries; filters: status, type' })
+  list(@Query() query: Record<string, unknown>) {
     return this.galleryService.listGalleries(query);
   }
 
@@ -29,7 +32,7 @@ export class GalleryController {
   }
 
   @Get(':gallery/profile')
-  @ApiOperation({ summary: 'Get gallery profile with staff' })
+  @ApiOperation({ summary: 'The page of a gallery: venue, staff, lots and exhibitions' })
   profile(@Param('gallery') gallery: string) {
     return this.galleryService.getGalleryProfile(gallery);
   }
@@ -42,10 +45,11 @@ export class GalleryController {
 
   @Post()
   @HttpCode(201)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin', 'operator')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create a gallery' })
-  create(@CurrentUser() _user: AuthenticatedUser, @Body() dto: { name: string; slug: string; type?: string; website?: string; contact_email?: string; legal_name?: string }) {
+  create(@Body() dto: Record<string, unknown>) {
     return this.galleryService.createGallery(dto);
   }
 
@@ -56,12 +60,13 @@ export class GalleryController {
   update(
     @Param('gallery') gallery: string,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: { name?: string; website?: string; contact_email?: string; legal_name?: string },
+    @Body() dto: Record<string, unknown>,
   ) {
     return this.galleryService.updateGallery(gallery, user.id, user.role, dto);
   }
 
   @Post(':gallery/staff')
+  @PerMinute(20)
   @HttpCode(201)
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
@@ -69,7 +74,7 @@ export class GalleryController {
   addStaff(
     @Param('gallery') gallery: string,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: { user_id: number; role: string },
+    @Body() dto: Record<string, unknown>,
   ) {
     return this.galleryService.addStaff(gallery, user.id, user.role, dto);
   }
@@ -82,7 +87,7 @@ export class GalleryController {
     @Param('gallery') gallery: string,
     @Param('staffMember', ParseIntPipe) staffId: number,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: { role?: string; status?: string },
+    @Body() dto: Record<string, unknown>,
   ) {
     return this.galleryService.updateStaff(gallery, staffId, user.id, user.role, dto);
   }

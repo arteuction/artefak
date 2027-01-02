@@ -5,9 +5,6 @@
  * SN2  POST /sell-now-offers/:id/accept           — 200 accept offer
  * SN3  POST /sell-now-offers/:id/reject           — 200 reject offer
  * SN4  POST /sell-now-offers/:id/checkout-session — 200 checkout URL
- * SN5  POST /sell-now-offers/:id/confirm-payment  — 200 inline stub
- * SN6  POST /sell-now-offers/:id/confirm-delivery — 200 inline stub
- * SN7  POST /sell-now-offers/:id/close            — 200 inline stub
  */
 
 import { Test, TestingModule } from '@nestjs/testing';
@@ -19,6 +16,7 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { Injectable } from '@nestjs/common';
 import { SellNowController } from './sell-now.controller';
 import { SellNowService } from './sell-now.service';
+import { UnpaidSaleService } from './unpaid-sale.service';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 
 const JWT_SECRET = 'test-sell-now-mut-secret';
@@ -40,7 +38,7 @@ const mockService = {
   counterOffer: async () => ({ id: 1, status: 'countered', counter_price_cents: 150000, updated_at: null }),
   acceptOffer: async () => ({ id: 1, status: 'accepted', agreed_price_cents: 100000, updated_at: null }),
   rejectOffer: async () => ({ id: 1, status: 'rejected', updated_at: null }),
-  checkoutSession: async () => ({ checkout_url: 'https://stripe.com/checkout/test', session_id: 'cs_test' }),
+  checkoutSession: async () => ({ url: 'https://stripe.com/checkout/test' }),
 };
 
 import jwt from 'jsonwebtoken';
@@ -56,7 +54,7 @@ describe('Phase 0.3T — Sell-now offer mutations controller', () => {
     const module: TestingModule = await Test.createTestingModule({
       imports: [PassportModule, JwtModule.register({ secret: JWT_SECRET })],
       controllers: [SellNowController],
-      providers: [{ provide: SellNowService, useValue: mockService }, TestJwtStrategy],
+      providers: [{ provide: SellNowService, useValue: mockService }, { provide: UnpaidSaleService, useValue: {} }, TestJwtStrategy],
     }).compile();
 
     app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
@@ -98,44 +96,14 @@ describe('Phase 0.3T — Sell-now offer mutations controller', () => {
     expect(body.status).toBe('rejected');
   });
 
-  it('SN4: POST /sell-now-offers/:id/checkout-session returns 200 with checkout_url', async () => {
+  it('SN4: POST /sell-now-offers/:id/checkout-session returns 200 with url', async () => {
     const res = await app.inject({
       method: 'POST', url: '/api/v1/sell-now-offers/1/checkout-session',
       headers: { authorization: `Bearer ${makeToken()}` },
     });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    expect(body.checkout_url).toBeDefined();
-    expect(body.session_id).toBeDefined();
+    expect(body.url).toBeDefined();
   });
 
-  it('SN5: POST /sell-now-offers/:id/confirm-payment returns 200', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/sell-now-offers/1/confirm-payment',
-      headers: { authorization: `Bearer ${makeToken()}` },
-    });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.status).toBe('payment_confirmed');
-  });
-
-  it('SN6: POST /sell-now-offers/:id/confirm-delivery returns 200', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/sell-now-offers/1/confirm-delivery',
-      headers: { authorization: `Bearer ${makeToken()}` },
-    });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.status).toBe('delivery_confirmed');
-  });
-
-  it('SN7: POST /sell-now-offers/:id/close returns 200', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/sell-now-offers/1/close',
-      headers: { authorization: `Bearer ${makeToken()}` },
-    });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.status).toBe('closed');
-  });
 });

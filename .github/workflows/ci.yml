@@ -374,6 +374,12 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
+      - name: Vitest
+        # laravel-vite-plugin refuses the dev server that Vitest starts when CI is set
+        env:
+          LARAVEL_BYPASS_ENV_CHECK: '1'
+        run: npm test
+
       - name: Vite production build
         run: npm run build
 
@@ -406,3 +412,202 @@ jobs:
 
       - name: Vite production build
         run: npm run build
+
+  # Job 6: NestJS API, including the suites that need a real MariaDB.
+  # Laravel owns the schema, so its migrations run before the Prisma one.
+  api:
+    name: apps/api - tests on MariaDB 11
+    runs-on: ubuntu-latest
+
+    services:
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: arteuction_test
+          MARIADB_USER: arteuction_test
+          MARIADB_PASSWORD: arteuction_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=3s
+          --health-timeout=5s
+          --health-retries=20
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+
+      - name: Setup PHP 8.5
+        uses: shivammathur/setup-php@7c071dfe9dc99bdf297fa79cb49ea005b9fcadbc  # v2.37.1 (fixes CVE-2026-46420)
+        with:
+          php-version: '8.5'
+          extensions: mbstring, xml, curl, gd, zip, bcmath, intl, pdo_mysql, mysqli, pcntl
+          coverage: none
+          tools: composer:v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: apps/api/package-lock.json
+
+      - name: Cache Composer packages
+        uses: actions/cache@d4323d4df104b026a6aa633fdb11d772146be0bf  # v4.2.2
+        with:
+          path: ~/.composer/cache/files
+          key: composer-php85-api-${{ hashFiles('composer.lock') }}
+          restore-keys: composer-php85-
+
+      - name: composer install
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Laravel migrations
+        run: |
+          cp .env.testing.example .env.testing
+          php artisan key:generate --env=testing
+          php artisan migrate --force --env=testing
+
+      - name: npm ci
+        working-directory: apps/api
+        run: npm ci --legacy-peer-deps
+
+      # Fails after a new Laravel migration until scripts/schema-sql.mjs --write has added it.
+      - name: The baseline is what the Laravel migrations create
+        working-directory: apps/api
+        env:
+          DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+        run: |
+          npx prisma generate
+          node scripts/schema-sql.mjs --check
+          npx prisma migrate resolve --applied 0_laravel_baseline
+          npx prisma migrate deploy
+          node scripts/schema-sql.mjs > /tmp/laravel-first.sql
+
+      # Everything below runs on this database, so it also shows that the API needs no PHP to start.
+      - name: A new database without Laravel has the same tables
+        working-directory: apps/api
+        env:
+          DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+        run: |
+          mysql -h 127.0.0.1 -uroot -proot -e 'DROP DATABASE arteuction_test; CREATE DATABASE arteuction_test'
+          npx prisma migrate deploy
+          node scripts/schema-sql.mjs > /tmp/prisma-only.sql
+          diff /tmp/laravel-first.sql /tmp/prisma-only.sql
+
+      - name: Jest
+        working-directory: apps/api
+        env:
+          DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+          NODE_OPTIONS: --experimental-vm-modules
+        run: npx jest --no-coverage
+
+      # Jest mocks Swagger and never boots the whole application, so start the real build too.
+      - name: Build and HTTP smoke test
+        working-directory: apps/api
+        env:
+          DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+        run: |
+          npm run build
+          npm run smoke
+
+      # A slow query is not seen with ten rows. The limits are wide, because the computers of CI are not equally fast.
+      - name: Every page and every background job with a large amount of data
+        working-directory: apps/api
+        env:
+          DATABASE_URL: mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test
+        run: |
+          mysql -h 127.0.0.1 -uroot -proot -e 'DROP DATABASE arteuction_test; CREATE DATABASE arteuction_test'
+          npx prisma migrate deploy
+          node dist/commands/load-places.js
+          node scripts/large-database.mjs fill
+          node scripts/large-database.mjs measure --slow=1000
+          node scripts/large-database.mjs jobs --slow=5000
+          # Both find something in invented data and end with 1. Here it counts that they come to an end.
+          timeout 120 node dist/commands/check-data.js > /tmp/check.log || true
+          tail -n 1 /tmp/check.log | grep 'before the move'
+          timeout 120 node dist/commands/check-sales.js > /tmp/check.log || true
+          tail -n 1 /tmp/check.log | grep '^20000 sale(s) and 3000 refund(s) were calculated again'
+
+      - name: Docker image builds and starts
+        run: |
+          docker build -t artefak-api apps/api
+          docker run -d --name api --network host \
+            -e DATABASE_URL=mysql://arteuction_test:arteuction_test@127.0.0.1:3306/arteuction_test \
+            -e NODE_ENV=test -e SCHEDULER_ENABLED=false -e JWT_SECRET=ci-only-secret-0123456789abcdef0123 \
+            artefak-api
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:3000/api/v1/health && exit 0
+            sleep 2
+          done
+          docker logs api
+          exit 1
+
+  # ── Job 7: the whole platform without Laravel, as in STAGING_DEPLOYMENT_GUIDE.md ───
+  installation:
+    name: A new installation without Laravel
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Start everything
+        run: docker compose -f docker-compose.nestjs.yml up -d --build --wait website
+
+      - name: Use it from outside
+        run: node apps/api/scripts/check-installation.mjs
+
+      - name: Lose it and get it back from a backup
+        run: node apps/api/scripts/check-backup.mjs --delete-everything
+
+      - name: What the containers said
+        if: failure()
+        run: docker compose -f docker-compose.nestjs.yml ps -a; docker compose -f docker-compose.nestjs.yml logs --tail 100
+
+  # Job 8: the way of a buyer in a real browser. Stripe is a stand-in, everything else is real.
+  browser:
+    name: The way of a buyer in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: resources/frontend/package-lock.json
+
+      - name: A certificate for the stand-in
+        run: |
+          mkdir -p resources/frontend/e2e/certificates
+          cd resources/frontend/e2e/certificates
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=api.stripe.com -addext subjectAltName=DNS:api.stripe.com -keyout key.pem -out cert.pem
+          chmod 644 key.pem cert.pem
+
+      - name: Start everything
+        run: docker compose -f docker-compose.nestjs.yml -f docker-compose.browser-test.yml up -d --build --wait website
+
+      - name: Get the browser
+        working-directory: resources/frontend
+        run: |
+          npm ci --legacy-peer-deps
+          npm run typecheck:browser
+          npx playwright install --with-deps chromium
+
+      - name: Register, sell, pay, give back, bid and win
+        working-directory: resources/frontend
+        run: npm run test:browser
+
+      - name: What the containers said
+        if: failure()
+        run: docker compose -f docker-compose.nestjs.yml -f docker-compose.browser-test.yml logs --tail 100

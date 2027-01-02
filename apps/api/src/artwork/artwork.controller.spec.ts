@@ -33,7 +33,6 @@
  * AW30 POST  /artworks/:id/images/presign (auth)   — presign upload
  * AW31 POST  /artworks/:id/images/confirm (auth)   — confirm upload
  * AW32 POST  /artworks/:id/images/derivatives      — generate derivatives
- * AW33 POST  /artworks/:id/images/approve (auth)   — approve image
  */
 
 import { jest } from '@jest/globals';
@@ -48,6 +47,7 @@ import jwt from 'jsonwebtoken';
 
 import { ArtworkController } from './artwork.controller';
 import { ArtworkService } from './artwork.service';
+import { ArtworkImageService } from './artwork-image.service';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 
 const JWT_SECRET = 'test-artwork-secret';
@@ -63,7 +63,7 @@ class TestJwtStrategy extends PassportStrategy(Strategy, 'jwt') {
 }
 
 const { sign } = jwt;
-function makeToken(role = 'user') {
+function makeToken(role = 'artist') {
   return sign({ sub: 1, email: 'artist@example.com', role }, JWT_SECRET, { expiresIn: '1h' });
 }
 
@@ -99,19 +99,19 @@ const mockArtworkService = {
     data: [STUB_ARTWORK],
     meta: { current_page: 1, last_page: 1, per_page: 20, total: 1 },
   })) as any,
-  getArtwork: jest.fn(async (id: string) => {
+  showArtwork: jest.fn(async (id: string) => {
     if (id === 'not-found') throw new NotFoundException('Artwork "not-found" not found');
     return STUB_ARTWORK;
   }) as any,
   listArtLots: jest.fn(async (_id: string) => [STUB_LOT]) as any,
-  approveImage: jest.fn() as any,
-  getImageUrl: jest.fn() as any,
-  getLinkedArt: jest.fn(async () => ({ '@context': 'https://linked.art/ns/v1/linked-art.json', type: 'HumanMadeObject' })) as any,
-  getEdm: jest.fn(async () => ({ edm: 'record', title: 'Sunset Over the Bay' })) as any,
-  getIiifManifest: jest.fn(async () => ({ '@context': 'http://iiif.io/api/presentation/3/context.json', type: 'Manifest' })) as any,
-  getIiifInfo: jest.fn(async () => ({ '@context': 'http://iiif.io/api/image/3/context.json', type: 'ImageService3' })) as any,
+  getListed: jest.fn(async (id: string) => {
+    if (id === 'draft') throw new NotFoundException('Artwork "draft" not found');
+    return {
+      id: 1n, slug: 'sunset', title: 'Sunset Over the Bay', medium: 'painting', description: null, year_created: 2020, license_spdx: null, rights_statement: null,
+      primary_image_status: null, image_derivatives: null, users: { name: 'Artist' },
+    };
+  }) as any,
   getRights: jest.fn(async () => ({ artwork_id: 1, rights_statement: 'CC BY 4.0', license_url: 'https://creativecommons.org/licenses/by/4.0/' })) as any,
-  getQr: jest.fn(async () => ({ qr_url: 'https://cdn.example.com/qr/1.png' })) as any,
   listRevisions: jest.fn(async () => [{ id: 1, artwork_id: 1, title: 'Sunset Over the Bay', created_at: new Date('2026-01-01').toISOString() }]) as any,
   getSalesHistory: jest.fn(async () => [{ id: 1, transfer_price_cents: 100000, channel: 'auction', transferred_at: new Date('2026-06-01').toISOString() }]) as any,
   createArtwork: jest.fn(async (_uid: number, dto: object) => ({ id: 2, ...dto, status: 'draft', created_at: new Date().toISOString() })) as any,
@@ -126,9 +126,12 @@ const mockArtworkService = {
   activateRevision: jest.fn(async () => ({ id: 5, artwork_id: 1, status: 'active' })) as any,
   getSdgClaim: jest.fn(async () => ({ id: 1, sdg_number: 4, rationale: 'Education', status: 'pending' })) as any,
   reviewSdgClaim: jest.fn(async () => ({ id: 1, sdg_number: 4, status: 'approved' })) as any,
-  presignImage: jest.fn(async () => ({ upload_url: 'https://s3.example.com/presign', key: 'artworks/1/img.jpg', expires_in: 3600 })) as any,
-  confirmImage: jest.fn(async () => ({ id: 1, key: 'artworks/1/img.jpg', status: 'pending_approval' })) as any,
-  generateDerivatives: jest.fn(async () => ({ status: 'queued' })) as any,
+};
+const mockImages = {
+  presign: jest.fn(async () => ({ upload_url: 'https://s3.example.com/presign', key: 'quarantine/1/u', expires_in: 3600 })) as any,
+  confirm: jest.fn(async () => ({ confirmed: true, status: 'confirmed', image_derivatives: {} })) as any,
+  makeCopies: jest.fn(async () => ({ image_derivatives: { thumb: 't.webp' } })) as any,
+  originalUrl: jest.fn(async () => ({ url: 'https://s3.example.com/original', expires_in: 3600 })) as any,
 };
 
 // ── suite ──────────────────────────────────────────────────────────────────────
@@ -140,7 +143,8 @@ describe('Phase 0.3D — Artwork controller', () => {
     const module: TestingModule = await Test.createTestingModule({
       imports: [PassportModule, JwtModule.register({ secret: JWT_SECRET })],
       controllers: [ArtworkController],
-      providers: [{ provide: ArtworkService, useValue: mockArtworkService }, TestJwtStrategy],
+      providers: [{ provide: ArtworkService, useValue: mockArtworkService },
+{ provide: ArtworkImageService, useValue: mockImages }, TestJwtStrategy],
     }).compile();
 
     app = module.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
@@ -198,49 +202,24 @@ describe('Phase 0.3D — Artwork controller', () => {
     expect(body[0]).toHaveProperty('currency');
   });
 
-  it('AW8: GET /artworks/:id/images/url — delegates to artworkService.getImageUrl', async () => {
-    mockArtworkService.getImageUrl.mockResolvedValueOnce({ url: 'https://cdn.example.com/img.jpg', expires_in: 3600 });
-    const res = await app.inject({ method: 'GET', url: '/api/v1/artworks/1/images/url' });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.url).toContain('cdn.example.com');
+  it('AW8: GET /artworks/:id/images/url — the original is not public', async () => {
+    const get = (headers = {}) => app.inject({ method: 'GET', url: '/api/v1/artworks/1/images/url', headers });
+    expect((await get()).statusCode).toBe(401);
+    expect(JSON.parse((await get({ authorization: `Bearer ${makeToken()}` })).payload).url).toContain('/original');
   });
 
-  it('AW9: GET /artworks/:id/linked-art returns Linked Art JSON-LD', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/artworks/1/linked-art' });
+  it.each([
+    ['linked-art', 'application/ld+json', 'HumanMadeObject'],
+    ['edm', 'application/ld+json', 'edm:ProvidedCHO'],
+    ['iiif/manifest', 'application/ld+json;profile="http://iiif.io/api/presentation/3/context.json"', 'Manifest'],
+    ['iiif/manifest2', 'application/ld+json;profile="http://iiif.io/api/presentation/3/context.json"', 'Manifest'],
+    ['qr', 'image/svg+xml', '<svg'],
+  ])('AW9: GET /artworks/:id/%s is public for listed artworks only', async (path, type, content) => {
+    const res = await app.inject({ method: 'GET', url: `/api/v1/artworks/1/${path}` });
     expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('@context');
-    expect(body.type).toBe('HumanMadeObject');
-  });
-
-  it('AW10: GET /artworks/:id/edm returns Europeana EDM', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/artworks/1/edm' });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('edm');
-  });
-
-  it('AW11: GET /artworks/:id/iiif/manifest returns IIIF v3 manifest', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/artworks/1/iiif/manifest' });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('@context');
-    expect(body.type).toBe('Manifest');
-  });
-
-  it('AW12: GET /artworks/:id/iiif/manifest2 returns IIIF v2 manifest', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/artworks/1/iiif/manifest2' });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body.type).toBe('Manifest');
-  });
-
-  it('AW13: GET /artworks/:id/qr returns QR code URL', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/artworks/1/qr' });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('qr_url');
+    expect(String(res.headers['content-type']).replace('; profile', ';profile')).toContain(type);
+    expect(res.payload).toContain(content);
+    expect((await app.inject({ method: 'GET', url: `/api/v1/artworks/draft/${path}` })).statusCode).toBe(404);
   });
 
   it('AW14: GET /artworks/:id/rights returns rights statement', async () => {
@@ -313,12 +292,8 @@ describe('Phase 0.3D — Artwork controller', () => {
     expect(body).toHaveProperty('sdg_number', 4);
   });
 
-  it('AW24: GET /artworks/:id/iiif/info.json returns IIIF image info', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/artworks/1/iiif/info.json' });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('@context');
-    expect(body.type).toBe('ImageService3');
+  it('AW24: GET /artworks/:id/iiif/info.json is honest: there is no image server', async () => {
+    expect((await app.inject({ method: 'GET', url: '/api/v1/artworks/1/iiif/info.json' })).statusCode).toBe(501);
   });
 
   it('AW25: PATCH /artworks/:id/rights (auth) returns 200', async () => {
@@ -367,21 +342,14 @@ describe('Phase 0.3D — Artwork controller', () => {
     const res = await app.inject({ method: 'POST', url: '/api/v1/artworks/1/images/confirm', headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' }, payload: JSON.stringify({ key: 'artworks/1/img.jpg' }) });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('status', 'pending_approval');
+    expect(body).toHaveProperty('status', 'confirmed');
   });
 
   it('AW32: POST /artworks/:id/images/derivatives (auth) returns 200', async () => {
     const res = await app.inject({ method: 'POST', url: '/api/v1/artworks/1/images/derivatives', headers: { authorization: `Bearer ${makeToken()}`, 'content-type': 'application/json' }, payload: JSON.stringify({}) });
     expect(res.statusCode).toBe(200);
     const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('status', 'queued');
+    expect(body).toHaveProperty('image_derivatives.thumb', 't.webp');
   });
 
-  it('AW33: POST /artworks/:id/images/approve (auth) returns 200', async () => {
-    mockArtworkService.approveImage.mockResolvedValueOnce({ id: 1, status: 'approved', key: 'artworks/1/approved.jpg' });
-    const res = await app.inject({ method: 'POST', url: '/api/v1/artworks/1/images/approve', headers: { authorization: `Bearer ${makeToken('admin')}`, 'content-type': 'application/json' }, payload: JSON.stringify({ approved_key: 'artworks/1/approved.jpg' }) });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('status', 'approved');
-  });
 });

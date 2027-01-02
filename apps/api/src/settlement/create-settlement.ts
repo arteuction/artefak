@@ -1,7 +1,16 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { SettlementResult } from './settlement-result';
 import { RecipientLine } from './recipient-line';
+
+export interface CreateSettlementOptions {
+  /** Write inside the caller's transaction, so the sale and its settlement commit together. */
+  tx?:              Prisma.TransactionClient;
+  status?:          'pending' | 'completed';
+  ledgerKeyPrefix?: string;
+  ledgerNote?:      string;
+}
 
 /**
  * Atomically persists a completed settlement.
@@ -27,14 +36,22 @@ export class CreateSettlement {
     recipients:    RecipientLine[],
     auctionId?:    number,
     bookPurchaseId?: number,
+    options: CreateSettlementOptions = {},
   ): Promise<number> {
     result.assertConservation();
 
+    const run = (tx: Prisma.TransactionClient) =>
+      this.attempt(tx, result, paymentIntent, stripeEvent, recipients, auctionId, bookPurchaseId, options);
+
+    // A lost race inside the caller's transaction must roll that transaction back.
+    if (options.tx) return run(options.tx);
+
     try {
-      return await this.attempt(result, paymentIntent, stripeEvent, recipients, auctionId, bookPurchaseId);
+      return await this.prisma.$transaction(run);
     } catch (err: any) {
-      // Unique constraint on stripe_payment_intent_id — concurrent request won the race
-      if (err?.code === 'P2002' && err?.meta?.target?.includes('stripe_payment_intent_id')) {
+      // A concurrent request may have won the race on stripe_payment_intent_id. Check for its row
+      // instead of err.meta.target, which driver adapters do not always fill in.
+      if (err?.code === 'P2002') {
         const existing = await this.prisma.settlements.findUnique({
           where: { stripe_payment_intent_id: paymentIntent },
           select: { id: true },
@@ -46,106 +63,106 @@ export class CreateSettlement {
   }
 
   private async attempt(
+    tx:              Prisma.TransactionClient,
     result:          SettlementResult,
     paymentIntent:   string,
     stripeEvent:     string,
     recipients:      RecipientLine[],
-    auctionId?:      number,
-    bookPurchaseId?: number,
+    auctionId:       number | undefined,
+    bookPurchaseId:  number | undefined,
+    options:         CreateSettlementOptions,
   ): Promise<number> {
-    return this.prisma.$transaction(async (tx) => {
-      // ── Idempotency guard ───────────────────────────────────────────────
-      const existing = await tx.settlements.findUnique({
-        where: { stripe_payment_intent_id: paymentIntent },
-        select: { id: true },
-      });
-      if (existing) return Number(existing.id);
+    // ── Idempotency guard ───────────────────────────────────────────────
+    const existing = await tx.settlements.findUnique({
+      where: { stripe_payment_intent_id: paymentIntent },
+      select: { id: true },
+    });
+    if (existing) return Number(existing.id);
 
-      const now = new Date();
+    const now = new Date();
 
-      // ── 1. settlements ──────────────────────────────────────────────────
-      const settlement = await tx.settlements.create({
+    // ── 1. settlements ──────────────────────────────────────────────────
+    const settlement = await tx.settlements.create({
+      data: {
+        stripe_payment_intent_id: paymentIntent,
+        stripe_event_id:          stripeEvent,
+        auction_id:               auctionId    ? BigInt(auctionId)    : null,
+        book_purchase_id:         bookPurchaseId ? BigInt(bookPurchaseId) : null,
+        gross_cents:              result.gross.cents,
+        currency:                 result.gross.currency,
+        profile_key:              result.profileKey,
+        profile_version:          result.profileVersion,
+        artist_bps:               result.artistBps,
+        fund_bps:                 result.fundBps,
+        ops_bps:                  result.opsBps,
+        artist_cents:             result.artist.cents,
+        fund_cents:               result.fund.cents,
+        ops_cents:                result.ops.cents,
+        status:                   options.status ?? 'pending',
+        created_at:               now,
+        updated_at:               now,
+      },
+      select: { id: true },
+    });
+
+    const settlementId = Number(settlement.id);
+
+    // ── 2–4. lines + ledger + outbox ────────────────────────────────────
+    for (const r of recipients) {
+      const line = await tx.settlement_lines.create({
         data: {
-          stripe_payment_intent_id: paymentIntent,
-          stripe_event_id:          stripeEvent,
-          auction_id:               auctionId    ? BigInt(auctionId)    : null,
-          book_purchase_id:         bookPurchaseId ? BigInt(bookPurchaseId) : null,
-          gross_cents:              result.gross.cents,
-          currency:                 result.gross.currency,
-          profile_key:              result.profileKey,
-          profile_version:          result.profileVersion,
-          artist_bps:               result.artistBps,
-          fund_bps:                 result.fundBps,
-          ops_bps:                  result.opsBps,
-          artist_cents:             result.artist.cents,
-          fund_cents:               result.fund.cents,
-          ops_cents:                result.ops.cents,
-          status:                   'pending',
-          created_at:               now,
-          updated_at:               now,
+          settlement_id:      BigInt(settlementId),
+          recipient_type:     r.type,
+          legal_entity_id:    r.legalEntityId ? BigInt(r.legalEntityId) : null,
+          user_id:            r.userId        ? BigInt(r.userId)         : null,
+          entity_name:        r.entityName,
+          entity_eik:         r.entityEik,
+          entity_role:        r.entityRole,
+          stripe_account_id:  r.stripeAccountId,
+          amount_cents:       r.amount.cents,
+          currency:           r.amount.currency,
+          weight:             r.weight,
+          status:             'pending',
+          created_at:         now,
+          updated_at:         now,
         },
         select: { id: true },
       });
 
-      const settlementId = Number(settlement.id);
+      const lineId = Number(line.id);
 
-      // ── 2–4. lines + ledger + outbox ────────────────────────────────────
-      for (const r of recipients) {
-        const line = await tx.settlement_lines.create({
+      // ledger_entries — THREE-LEDGER INVARIANT: only credits here
+      await tx.ledger_entries.create({
+        data: {
+          settlement_id:      BigInt(settlementId),
+          settlement_line_id: BigInt(lineId),
+          type:               'credit',
+          amount_cents:       r.amount.cents,
+          currency:           r.amount.currency,
+          idempotency_key:    `${options.ledgerKeyPrefix ?? 'settlement'}:${lineId}:credit`,
+          note:               options.ledgerNote ?? 'Sale split',
+          created_at:         now,
+          updated_at:         now,
+        },
+      });
+
+      if (r.stripeAccountId) {
+        await tx.transfer_outbox.create({
           data: {
-            settlement_id:      BigInt(settlementId),
-            recipient_type:     r.type as any,
-            legal_entity_id:    r.legalEntityId ? BigInt(r.legalEntityId) : null,
-            user_id:            r.userId        ? BigInt(r.userId)         : null,
-            entity_name:        r.entityName,
-            entity_eik:         r.entityEik,
-            entity_role:        r.entityRole,
-            stripe_account_id:  r.stripeAccountId,
-            amount_cents:       r.amount.cents,
-            currency:           r.amount.currency,
-            weight:             r.weight,
-            status:             'pending',
-            created_at:         now,
-            updated_at:         now,
-          },
-          select: { id: true },
-        });
-
-        const lineId = Number(line.id);
-
-        // ledger_entries — THREE-LEDGER INVARIANT: only credits here
-        await tx.ledger_entries.create({
-          data: {
-            settlement_id:      BigInt(settlementId),
-            settlement_line_id: BigInt(lineId),
-            type:               'credit',
-            amount_cents:       r.amount.cents,
-            currency:           r.amount.currency,
-            idempotency_key:    `settlement:${lineId}:credit`,
-            note:               'Sale split',
-            created_at:         now,
-            updated_at:         now,
+            settlement_line_id:     BigInt(lineId),
+            stripe_account_id:      r.stripeAccountId,
+            amount_cents:           r.amount.cents,
+            currency:               r.amount.currency,
+            stripe_idempotency_key: `${paymentIntent}_${lineId}`,
+            status:                 'pending',
+            attempt:                0,
+            created_at:             now,
+            updated_at:             now,
           },
         });
-
-        if (r.stripeAccountId) {
-          await tx.transfer_outbox.create({
-            data: {
-              settlement_line_id:     BigInt(lineId),
-              stripe_account_id:      r.stripeAccountId,
-              amount_cents:           r.amount.cents,
-              currency:               r.amount.currency,
-              stripe_idempotency_key: `${paymentIntent}_${lineId}`,
-              status:                 'pending',
-              attempt:                0,
-              created_at:             now,
-              updated_at:             now,
-            },
-          });
-        }
       }
+    }
 
-      return settlementId;
-    });
+    return settlementId;
   }
 }

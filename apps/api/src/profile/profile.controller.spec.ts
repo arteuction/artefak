@@ -31,6 +31,7 @@ import { Injectable } from '@nestjs/common';
 
 import { ProfileController } from './profile.controller';
 import { ProfileService } from './profile.service';
+import { AccountService } from '../auth/account.service';
 import { GovernanceService } from '../governance/governance.service';
 import type { AuthenticatedUser, JwtPayload } from '../auth/auth.types';
 
@@ -101,6 +102,7 @@ const STUB_CONSIGNMENTS = {
 const STUB_ARTIST_PROFILE = { id: 10, user_id: 99, display_name: 'Me Artist', slug: 'me-artist', status: 'approved', created_at: new Date('2026-01-01').toISOString() };
 
 const mockProfileService = {
+  getUser: async (id: number) => ({ id, name: 'Me', email: 'me@example.com', role: 'user' }),
   getUserBids: async () => STUB_BIDS_RESPONSE,
   getWatchlist: async () => [STUB_WATCHLIST_ENTRY],
   addToWatchlist: async () => STUB_WATCHLIST_ENTRY,
@@ -138,6 +140,7 @@ describe('Phase 0.3F — Profile controller', () => {
       controllers: [ProfileController],
       providers: [
         { provide: ProfileService, useValue: mockProfileService },
+        { provide: AccountService, useValue: { confirm: async () => ({}) } },
         { provide: GovernanceService, useValue: { myConsents: async () => [], requestErasure: async () => ({ status: 'scheduled' }), exportData: async () => ({ status: 'queued' }) } },
         TestJwtStrategy,
       ],

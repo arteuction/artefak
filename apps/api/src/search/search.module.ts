@@ -1,11 +1,11 @@
 import { Module } from '@nestjs/common';
+import { ArtworkModule } from '../artwork/artwork.module';
 import { SearchController } from './search.controller';
 import { SearchService } from './search.service';
-import { MeilisearchService } from './meilisearch.service';
-import { PrismaService } from '../prisma.service';
 
 @Module({
+  imports: [ArtworkModule],
   controllers: [SearchController],
-  providers: [SearchService, MeilisearchService, PrismaService],
+  providers: [SearchService],
 })
 export class SearchModule {}

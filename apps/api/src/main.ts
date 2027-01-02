@@ -3,9 +3,10 @@ import {
   FastifyAdapter,
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
-import fastifyCookie from '@fastify/cookie';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { configureApp, laravelUrl } from './configure-app';
+import { trustProxy } from './common/rate-limit';
 import { assertProductionConfig } from './config-validation.service';
 
 async function bootstrap() {
@@ -15,15 +16,13 @@ async function bootstrap() {
 
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ logger: true }),
+    new FastifyAdapter({ logger: true, trustProxy: trustProxy(), rewriteUrl: (req: { url?: string }) => laravelUrl(req.url ?? '/') }),
+    { rawBody: true }, // the signature of Stripe covers the exact bytes of the body
   );
 
   app.enableShutdownHooks();
 
-  // Register cookie plugin so auth controller can set/clear HTTP-only cookies
-  await app.register(fastifyCookie);
-
-  app.setGlobalPrefix('api/v1');
+  await configureApp(app);
 
   const allowedOrigins = process.env.CORS_ORIGINS
     ? process.env.CORS_ORIGINS.split(',').map(o => o.trim())

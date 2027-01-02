@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { loginWithSanctum } from '@/lib/auth';
+import { useQueryClient } from '@tanstack/react-query';
+import { login } from '@/lib/auth';
+import { isStatus } from '@/lib/session';
 import { useAuth } from '@/context/AuthContext';
 import { Button, Input } from '@/components/ui';
 
@@ -11,17 +13,19 @@ export default function LoginPage() {
     const [loading, setLoading] = useState(false);
     const navigate = useNavigate();
     const { refresh } = useAuth();
+    const queryClient = useQueryClient();
 
     const handleSubmit = async (e: FormEvent) => {
         e.preventDefault();
         setError('');
         setLoading(true);
         try {
-            await loginWithSanctum(email, password);
+            await login(email, password);
+            queryClient.clear(); // somebody else may have been signed in here before
             await refresh();
             navigate('/');
-        } catch {
-            setError('Invalid credentials. Please try again.');
+        } catch (err) {
+            setError(isStatus(err, 400, 401, 422) ? 'Invalid credentials. Please try again.' : 'Could not sign in. Please try again later.');
         } finally {
             setLoading(false);
         }
@@ -56,6 +60,11 @@ export default function LoginPage() {
                 </Button>
             </form>
 
+            <p className="mt-4 text-center text-sm">
+                <Link to="/forgot-password" className="text-[var(--color-accent)] hover:underline">
+                    Forgot your password?
+                </Link>
+            </p>
             <p className="mt-6 text-center text-sm text-[var(--color-text-muted)]">
                 Don&apos;t have an account?{' '}
                 <Link to="/register" className="text-[var(--color-accent)] hover:underline">

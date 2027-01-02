@@ -25,6 +25,7 @@ import { PassportStrategy } from '@nestjs/passport';
 import { Injectable } from '@nestjs/common';
 import { MyController } from './my.controller';
 import { ProfileService } from './profile.service';
+import { AccountService } from '../auth/account.service';
 import { GovernanceService } from '../governance/governance.service';
 import jwt from 'jsonwebtoken';
 
@@ -51,8 +52,10 @@ const paged = (page = 1, perPage = 20) => ({ data: [], meta: { current_page: pag
 
 const mockProfileService = {
   getMyArtworks: async (_u: number, page = 1, perPage = 20) => paged(page, perPage),
+  getMyLots: async (_u: number, query: { page?: string }) => paged(Number(query.page ?? 1)),
   getUserBids: async (_u: number, page = 1, perPage = 20) => paged(page, perPage),
   getWonItems: async (_u: number, page = 1, perPage = 20) => paged(page, perPage),
+  getMyOffers: async (_u: number, page = 1, perPage = 20) => paged(page, perPage),
   getGalleryOffers: async (_u: number, page = 1, perPage = 20) => paged(page, perPage),
   getArtistProfile: async (_u: number) => STUB_ARTIST,
   createArtistProfile: async (_u: number, _dto: object) => STUB_ARTIST,
@@ -78,6 +81,7 @@ describe('Phase 0.3U — MyController', () => {
       providers: [
         TestJwtStrategy,
         { provide: ProfileService, useValue: mockProfileService },
+        { provide: AccountService, useValue: { confirm: async () => ({}) } },
         { provide: GovernanceService, useValue: mockGovernanceService },
       ],
     }).compile();
@@ -98,6 +102,13 @@ describe('Phase 0.3U — MyController', () => {
     const body = JSON.parse(res.payload);
     expect(body).toHaveProperty('data');
     expect(body).toHaveProperty('meta');
+  });
+
+  it('GET /my/lots passes the page on, and needs a token', async () => {
+    const get = (headers = {}) => (app as NestFastifyApplication).inject({ method: 'GET', url: '/api/v1/my/lots?page=3', headers });
+    const res = await get(auth());
+    expect([res.statusCode, JSON.parse(res.payload).meta.current_page]).toEqual([200, 3]);
+    expect((await get()).statusCode).toBe(401);
   });
 
   it('MY2: GET /my/bids returns 200 with pagination', async () => {

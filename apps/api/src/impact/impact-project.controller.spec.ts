@@ -18,7 +18,8 @@ import { ImpactProjectController } from './impact-project.controller';
 import { ImpactProjectService } from './impact-project.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
-const mockJwtGuard = { canActivate: () => true };
+let role = 'operator';
+const mockJwtGuard = { canActivate: (ctx: any) => { ctx.switchToHttp().getRequest().user = { id: 7, role }; return true; } };
 
 const STUB_PROJECT = {
   id: 1, title: 'Forest Restoration Fund', slug: 'forest-restoration',
@@ -33,10 +34,12 @@ const mockImpactProjectService = {
     data: [STUB_PROJECT],
     meta: { current_page: 1, last_page: 1, per_page: 20, total: 1 },
   }),
-  getProject: async (id: string) => {
+  showProject: async (id: string) => {
     if (id === '999') throw new NotFoundException(`ImpactProject "${id}" not found`);
     return STUB_PROJECT;
   },
+  listEvidence: async (id: string, page: number) => ({ data: [{ id, page }] }),
+  addEvidence: async (id: string, dto: any) => ({ project: id, ...dto }),
   createProject: async (dto: any) => ({ ...STUB_PROJECT, ...dto }),
   updateProject: async (_id: string, dto: any) => ({ ...STUB_PROJECT, ...dto, updated_at: new Date().toISOString() }),
 };
@@ -104,21 +107,18 @@ describe('Phase 0.3O — ImpactProject controller', () => {
     expect(resBody).toHaveProperty('status', 'funded');
   });
 
-  it('IP7: GET /impact-projects/:id/evidence returns 200 with data array (inline stub)', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/impact-projects/1/evidence' });
-    expect(res.statusCode).toBe(200);
-    const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('data');
-    expect(Array.isArray(body.data)).toBe(true);
+  it('IP7: evidence of a project is listed for everybody and added by staff', async () => {
+    const listed = await app.inject({ method: 'GET', url: '/api/v1/impact-projects/1/evidence?page=2' });
+    expect(listed.json()).toEqual({ data: [{ id: '1', page: 2 }] });
+    const added = await app.inject({ method: 'POST', url: '/api/v1/impact-projects/1/evidence', payload: { type: 'impact' } });
+    expect(added.statusCode).toBe(201);
+    expect(added.json()).toEqual({ project: '1', type: 'impact' });
   });
 
-  it('IP8: POST /impact-projects/:id/evidence returns 201 (inline stub)', async () => {
-    const res = await app.inject({
-      method: 'POST', url: '/api/v1/impact-projects/1/evidence',
-      payload: { type: 'photo', url: 'https://example.com/photo.jpg' },
-    });
-    expect(res.statusCode).toBe(201);
-    const body = JSON.parse(res.payload);
-    expect(body).toHaveProperty('id', 1);
+  it('IP8: only staff change projects', async () => {
+    role = 'buyer';
+    for (const [method, url] of [['POST', ''], ['PATCH', '/1'], ['POST', '/1/evidence']] as const)
+      expect((await app.inject({ method, url: `/api/v1/impact-projects${url}`, payload: { a: 1 } })).statusCode).toBe(403);
+    role = 'operator';
   });
 });

@@ -28,11 +28,12 @@ import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
 import { ProfileController } from './profile/profile.controller';
 import { ProfileService } from './profile/profile.service';
+import { AccountService } from './auth/account.service';
 import { GovernanceService } from './governance/governance.service';
 import { BidController } from './auction/bid.controller';
 import { LibraryController } from './library/library.controller';
 import { LibraryService } from './library/library.service';
-import { BidConcurrencyService } from './auction/bid-concurrency.service';
+import { BidPaymentService } from './auction/bid-payment.service';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { RolesGuard } from './auth/roles.guard';
 import { JwtPayload, AuthenticatedUser } from './auth/auth.types';
@@ -96,7 +97,7 @@ describe('Phase 0.3B — Controller guards', () => {
           },
         },
         {
-          provide: BidConcurrencyService,
+          provide: BidPaymentService,
           useValue: {
             placeBid: async () => ({ bidId: BigInt(1), amountCents: BigInt(10000), status: 'accepted' }),
           },
@@ -104,9 +105,11 @@ describe('Phase 0.3B — Controller guards', () => {
         {
           provide: ProfileService,
           useValue: {
+            getUser: async (id: number) => ({ id, name: 'Me', email: 'buyer@test.local', role: 'buyer' }),
             getUserBids: async () => ({ data: [], meta: { current_page: 1, last_page: 1, per_page: 20, total: 0 } }),
           },
         },
+        { provide: AccountService, useValue: { confirm: async () => ({}) } },
         {
           provide: GovernanceService,
           useValue: { myConsents: async () => [], requestErasure: async () => ({ status: 'scheduled' }), exportData: async () => ({ status: 'queued' }) },
@@ -162,7 +165,7 @@ describe('Phase 0.3B — Controller guards', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/auctions/1/items/1/bids',
-      payload: { amount_cents: 10000 },
+      payload: { amount_cents: 10000, payment_method_id: 'pm_1' },
     });
     expect(res.statusCode).toBe(401);
   });
@@ -173,7 +176,7 @@ describe('Phase 0.3B — Controller guards', () => {
       method: 'POST',
       url: '/api/v1/auctions/1/items/1/bids',
       headers: { Authorization: `Bearer ${token}` },
-      payload: { amount_cents: 10000 },
+      payload: { amount_cents: 10000, payment_method_id: 'pm_1' },
     });
     expect(res.statusCode).toBe(201);
     const body = JSON.parse(res.payload);

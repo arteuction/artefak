@@ -109,19 +109,47 @@ describe('AuctionListPage — list rendering', () => {
 
     it('renders auction titles', async () => {
         mockGet.mockResolvedValue({
-            data: makePaginatedResponse([makeAuction(1, 'scheduled'), makeAuction(2, 'closed')]),
+            data: makePaginatedResponse([makeAuction(1, 'published'), makeAuction(2, 'closed')]),
         });
         render(<Wrapper><AuctionListPage /></Wrapper>);
         await waitFor(() => expect(screen.getByText('Test Auction 1')).toBeInTheDocument());
         expect(screen.getByText('Test Auction 2')).toBeInTheDocument();
     });
 
-    it('shows "Upcoming" badge for scheduled auction', async () => {
+    it('says where an auction takes place, if it has a place', async () => {
+        const venue = { id: 5, name: 'Hall', slug: 'hall', address: null, city: 'Vidin' };
         mockGet.mockResolvedValue({
-            data: makePaginatedResponse([makeAuction(1, 'scheduled')]),
+            data: makePaginatedResponse([makeAuction(1, 'published', { venue }), makeAuction(2, 'published', { venue: null })]),
+        });
+        render(<Wrapper><AuctionListPage /></Wrapper>);
+        expect(await screen.findAllByText('Hall, Vidin')).toHaveLength(1);
+        expect(screen.getByText('Test Auction 2')).toBeInTheDocument();
+    });
+
+    it('shows "Upcoming" badge for an announced auction', async () => {
+        mockGet.mockResolvedValue({
+            data: makePaginatedResponse([makeAuction(1, 'published')]),
         });
         render(<Wrapper><AuctionListPage /></Wrapper>);
         await waitFor(() => expect(screen.getByText('Upcoming')).toBeInTheDocument());
+    });
+
+    it('opens the lots of an announced auction and the results of one that is over', async () => {
+        mockGet.mockResolvedValue({ data: makePaginatedResponse([makeAuction(1, 'published'), makeAuction(2, 'closed'), makeAuction(3, 'canceled')]) });
+        render(<Wrapper><AuctionListPage /></Wrapper>);
+        expect(await screen.findByRole('link', { name: 'Lots of Test Auction 1' })).toHaveAttribute('href', '/auctions/1');
+        expect(screen.getByRole('link', { name: 'Results of Test Auction 2' })).toHaveAttribute('href', '/auctions/2');
+        expect(screen.getAllByRole('link')).toHaveLength(2);
+    });
+
+    it('asks for the auctions that are over, from their first page', async () => {
+        mockGet.mockImplementation(async (_url: string, { params }: { params: { status?: string } }) => ({ data: makePaginatedResponse([params.status === 'closed' ? makeAuction(2, 'closed') : makeAuction(1, 'published')]) }));
+        render(<Wrapper><AuctionListPage /></Wrapper>);
+        await screen.findByText('Test Auction 1');
+        fireEvent.click(screen.getByRole('button', { name: 'Past auctions' }));
+        expect(await screen.findByRole('link', { name: 'Results of Test Auction 2' })).toBeInTheDocument();
+        expect(mockGet).toHaveBeenLastCalledWith('/auctions', { params: { page: 1, status: 'closed' } });
+        expect(screen.queryByText('Test Auction 1')).not.toBeInTheDocument();
     });
 
     it('shows "Live" badge for live auction', async () => {
@@ -142,7 +170,7 @@ describe('AuctionListPage — list rendering', () => {
 
     it('renders date range for auctions with start and end dates', async () => {
         mockGet.mockResolvedValue({
-            data: makePaginatedResponse([makeAuction(1, 'scheduled')]),
+            data: makePaginatedResponse([makeAuction(1, 'published')]),
         });
         render(<Wrapper><AuctionListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Test Auction 1'));
@@ -166,9 +194,9 @@ describe('AuctionListPage — Join Live link', () => {
         expect(joinLink).toHaveAttribute('href', '/auctions/42/live');
     });
 
-    it('does not show "Join Live" for scheduled auction', async () => {
+    it('does not show "Join Live" for an announced auction', async () => {
         mockGet.mockResolvedValue({
-            data: makePaginatedResponse([makeAuction(1, 'scheduled')]),
+            data: makePaginatedResponse([makeAuction(1, 'published')]),
         });
         render(<Wrapper><AuctionListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Test Auction 1'));
@@ -190,7 +218,7 @@ describe('AuctionListPage — Join Live link', () => {
 describe('AuctionListPage — pagination', () => {
     it('hides pagination when there is only one page', async () => {
         mockGet.mockResolvedValue({
-            data: makePaginatedResponse([makeAuction(1, 'scheduled')], 1, 1),
+            data: makePaginatedResponse([makeAuction(1, 'published')], 1, 1),
         });
         render(<Wrapper><AuctionListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Test Auction 1'));
@@ -200,7 +228,7 @@ describe('AuctionListPage — pagination', () => {
 
     it('shows pagination controls when there are multiple pages', async () => {
         mockGet.mockResolvedValue({
-            data: makePaginatedResponse([makeAuction(1, 'scheduled')], 1, 3),
+            data: makePaginatedResponse([makeAuction(1, 'published')], 1, 3),
         });
         render(<Wrapper><AuctionListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Test Auction 1'));
@@ -210,7 +238,7 @@ describe('AuctionListPage — pagination', () => {
 
     it('Previous button is disabled on the first page', async () => {
         mockGet.mockResolvedValue({
-            data: makePaginatedResponse([makeAuction(1, 'scheduled')], 1, 3),
+            data: makePaginatedResponse([makeAuction(1, 'published')], 1, 3),
         });
         render(<Wrapper><AuctionListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Test Auction 1'));
@@ -220,7 +248,7 @@ describe('AuctionListPage — pagination', () => {
     it('Next button is absent on single-page results (last page)', async () => {
         // When last_page=1, the component hides pagination entirely.
         mockGet.mockResolvedValue({
-            data: makePaginatedResponse([makeAuction(1, 'scheduled')], 1, 1),
+            data: makePaginatedResponse([makeAuction(1, 'published')], 1, 1),
         });
         render(<Wrapper><AuctionListPage /></Wrapper>);
         await waitFor(() => screen.getByText('Test Auction 1'));
@@ -230,7 +258,7 @@ describe('AuctionListPage — pagination', () => {
     it('clicking Next fetches the next page', async () => {
         mockGet
             .mockResolvedValueOnce({
-                data: makePaginatedResponse([makeAuction(1, 'scheduled')], 1, 2),
+                data: makePaginatedResponse([makeAuction(1, 'published')], 1, 2),
             })
             .mockResolvedValueOnce({
                 data: makePaginatedResponse([makeAuction(2, 'closed')], 2, 2),

@@ -1,52 +1,21 @@
 /**
  * Phase 0.3U — AdminController tests
  *
- * AD1   GET    /admin/audit-log                              — 200
- * AD2   GET    /admin/audit-log/:id                         — 200
  * AD3   GET    /admin/settlements                           — 200
  * AD4   GET    /admin/settlements/:id                       — 200
- * AD5   GET    /admin/settlements/:id/statement             — 200
- * AD6   GET    /admin/reconciliation-runs                   — 200
- * AD7   GET    /admin/reconciliation-runs/:id               — 200
- * AD8   POST   /admin/reconciliation-runs                   — 201
- * AD9   GET    /admin/reconciliation-mismatches             — 200
- * AD10  GET    /admin/reconciliation-mismatches/:id         — 200
- * AD11  PATCH  /admin/reconciliation-mismatches/:id         — 200
- * AD12  POST   /admin/artmetro/routes                       — 201
- * AD13  PATCH  /admin/artmetro/routes/:route                — 200
- * AD14  PATCH  /admin/artmetro/routes/:route/publish        — 200
- * AD15  POST   /admin/artmetro/routes/:route/stops          — 201
- * AD16  DELETE /admin/artmetro/routes/:route/stops/:stop    — 200
  * AD17  GET    /admin/users                                 — 200
  * AD18  GET    /admin/users/:user                           — 200
  * AD19  PATCH  /admin/users/:user                           — 200
  * AD20  GET    /admin/ledger                                — 200
  * AD21  GET    /admin/refunds                               — 200
- * AD22  GET    /admin/split-profiles                        — 200
- * AD23  POST   /admin/split-profiles                        — 201
- * AD24  PATCH  /admin/split-profiles/:id/deprecate          — 200
  * AD25  GET    /admin/settlement-lines                      — 200
  * AD26  POST   /admin/settlement-lines/:id/disburse         — 200
- * AD27  POST   /admin/books                                 — 201
- * AD28  PATCH  /admin/books/:book                           — 200
- * AD29  POST   /admin/book-categories                       — 201
- * AD30  PATCH  /admin/book-categories/:category             — 200
- * AD31  DELETE /admin/book-categories/:category             — 200
- * AD32  GET    /admin/books/:book/reviews/pending           — 200
- * AD33  PATCH  /admin/books/:book/reviews/:review/approve   — 200
- * AD34  DELETE /admin/books/:book/reviews/:review           — 200
- * AD35  GET    /admin/rulesets                              — 200
- * AD36  GET    /admin/rulesets/:ruleset                     — 200
- * AD37  POST   /admin/rulesets                              — 201
- * AD38  PATCH  /admin/rulesets/:ruleset                     — 200
  * AD39  GET    /admin/transfer-outbox                       — 200
  * AD40  GET    /admin/transfer-outbox/:id                   — 200
- * AD41  GET    /admin/connected-payouts                     — 200
- * AD42  GET    /admin/connected-payouts/:id                 — 200
  * AD43  POST   /admin/auctions                              — 201
  * AD44  PATCH  /admin/auctions/:auction                     — 200
  * AD45  POST   /admin/auctions/:auction/items               — 201
- * AD46  DELETE /admin/auctions/:auction/items/:item         — 200
+ * AD46  DELETE /admin/auctions/:auction/items/:item         — 204
  * AD47  POST   /admin/auctions/:auction/publish             — 200
  * AD48  POST   /admin/auctions/:auction/open                — 200
  * AD49  POST   /admin/auctions/:auction/close               — 200
@@ -58,24 +27,26 @@ import { NestFastifyApplication, FastifyAdapter } from '@nestjs/platform-fastify
 import { INestApplication } from '@nestjs/common';
 import { AdminController } from './admin.controller';
 import { AdminService } from './admin.service';
+import { AuctionAdminController } from './auction-admin.controller';
+import { AuctionAdminService } from './auction-admin.service';
+import { ArtmetroAdminService } from './artmetro-admin.service';
+import { BackOfficeService } from './back-office.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
 
 const token = 'Bearer test';
-const mockJwtGuard = { canActivate: () => true };
+const mockJwtGuard = { canActivate: (ctx: any) => { ctx.switchToHttp().getRequest().user = { id: 7, role: 'admin' }; return true; } };
 const mockRolesGuard = { canActivate: () => true };
 
 const paged = (data: unknown[] = []) => ({ data, meta: { total: 0, current_page: 1, last_page: 1, per_page: 20 } });
 
-const STUB_AUCTION = { id: 1, title: 'Test Auction', slug: 'test-auction', status: 'draft', starts_at: '2027-01-01T00:00:00Z', ends_at: '2027-01-07T00:00:00Z' };
-const STUB_ITEM = { id: 10, auction_id: 1, art_lot_id: 5, lot_number: 1, status: 'pending' };
 const STUB_SETTLEMENT = { id: 1, status: 'pending', total_cents: 100000, currency: 'EUR' };
 const STUB_USER = { id: 1, email: 'user@example.com', role: 'buyer', status: 'active' };
 
 const mockAdminService = {
-  listAuditLog: jest.fn() as any,
   listSettlements: jest.fn() as any,
   getSettlement: jest.fn() as any,
+  settlementStatement: jest.fn() as any,
   listUsers: jest.fn() as any,
   getUser: jest.fn() as any,
   updateUser: jest.fn() as any,
@@ -85,20 +56,18 @@ const mockAdminService = {
   disburseSettlementLine: jest.fn() as any,
   listTransferOutbox: jest.fn() as any,
   getTransferOutboxItem: jest.fn() as any,
-  createAuction: jest.fn() as any,
-  updateAuction: jest.fn() as any,
-  addAuctionItem: jest.fn() as any,
-  removeAuctionItem: jest.fn() as any,
-  publishAuction: jest.fn() as any,
-  openAuction: jest.fn() as any,
-  closeAuction: jest.fn() as any,
 };
+
+/** Answers any method with its name and arguments, so a test sees which one a route calls. */
+const recorder = new Proxy({}, {
+  get: (_target, name) => (typeof name !== 'string' || name === 'then' || name.startsWith('on') || name.startsWith('before'))
+    ? undefined : (...args: unknown[]) => ({ method: name, args }),
+});
 
 describe('Phase 0.3U — AdminController', () => {
   let app: INestApplication;
 
   beforeAll(async () => {
-    mockAdminService.listAuditLog.mockResolvedValue(paged());
     mockAdminService.listSettlements.mockResolvedValue(paged());
     mockAdminService.getSettlement.mockResolvedValue(STUB_SETTLEMENT);
     mockAdminService.listUsers.mockResolvedValue(paged());
@@ -110,17 +79,13 @@ describe('Phase 0.3U — AdminController', () => {
     mockAdminService.disburseSettlementLine.mockResolvedValue({ id: 1, status: 'disbursed' });
     mockAdminService.listTransferOutbox.mockResolvedValue(paged());
     mockAdminService.getTransferOutboxItem.mockResolvedValue({ id: 1, status: 'pending' });
-    mockAdminService.createAuction.mockResolvedValue(STUB_AUCTION);
-    mockAdminService.updateAuction.mockResolvedValue({ ...STUB_AUCTION, title: 'Updated' });
-    mockAdminService.addAuctionItem.mockResolvedValue(STUB_ITEM);
-    mockAdminService.removeAuctionItem.mockResolvedValue({ deleted: true });
-    mockAdminService.publishAuction.mockResolvedValue({ ...STUB_AUCTION, status: 'published' });
-    mockAdminService.openAuction.mockResolvedValue({ ...STUB_AUCTION, status: 'live' });
-    mockAdminService.closeAuction.mockResolvedValue({ ...STUB_AUCTION, status: 'closed' });
 
     const module: TestingModule = await Test.createTestingModule({
-      controllers: [AdminController],
-      providers: [{ provide: AdminService, useValue: mockAdminService }],
+      controllers: [AdminController, AuctionAdminController],
+      providers: [
+        { provide: AdminService, useValue: mockAdminService },
+        { provide: BackOfficeService, useValue: recorder }, { provide: AuctionAdminService, useValue: recorder }, { provide: ArtmetroAdminService, useValue: recorder },
+      ],
     })
       .overrideGuard(JwtAuthGuard).useValue(mockJwtGuard)
       .overrideGuard(RolesGuard).useValue(mockRolesGuard)
@@ -138,16 +103,6 @@ describe('Phase 0.3U — AdminController', () => {
     (app as NestFastifyApplication).inject({ method, url: `/api/v1/admin/${url}`, headers: { authorization: token }, payload });
 
   // ── Audit log ─────────────────────────────────────────────────────────────────
-  it('AD1: GET /admin/audit-log returns 200', async () => {
-    const res = await inject('GET', 'audit-log');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('data');
-  });
-  it('AD2: GET /admin/audit-log/:id returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'audit-log/1');
-    expect(res.statusCode).toBe(200);
-  });
-
   // ── Settlements ───────────────────────────────────────────────────────────────
   it('AD3: GET /admin/settlements returns 200', async () => {
     const res = await inject('GET', 'settlements');
@@ -159,61 +114,8 @@ describe('Phase 0.3U — AdminController', () => {
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.payload)).toHaveProperty('status');
   });
-  it('AD5: GET /admin/settlements/:id/statement returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'settlements/1/statement');
-    expect(res.statusCode).toBe(200);
-  });
-
   // ── Reconciliation ────────────────────────────────────────────────────────────
-  it('AD6: GET /admin/reconciliation-runs returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'reconciliation-runs');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('data');
-  });
-  it('AD7: GET /admin/reconciliation-runs/:id returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'reconciliation-runs/1');
-    expect(res.statusCode).toBe(200);
-  });
-  it('AD8: POST /admin/reconciliation-runs returns 201 (inline stub)', async () => {
-    const res = await inject('POST', 'reconciliation-runs', {});
-    expect(res.statusCode).toBe(201);
-  });
-  it('AD9: GET /admin/reconciliation-mismatches returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'reconciliation-mismatches');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('data');
-  });
-  it('AD10: GET /admin/reconciliation-mismatches/:id returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'reconciliation-mismatches/1');
-    expect(res.statusCode).toBe(200);
-  });
-  it('AD11: PATCH /admin/reconciliation-mismatches/:id returns 200 (inline stub)', async () => {
-    const res = await inject('PATCH', 'reconciliation-mismatches/1', {});
-    expect(res.statusCode).toBe(200);
-  });
-
   // ── Artmetro ──────────────────────────────────────────────────────────────────
-  it('AD12: POST /admin/artmetro/routes returns 201 (inline stub)', async () => {
-    const res = await inject('POST', 'artmetro/routes', {});
-    expect(res.statusCode).toBe(201);
-  });
-  it('AD13: PATCH /admin/artmetro/routes/:route returns 200 (inline stub)', async () => {
-    const res = await inject('PATCH', 'artmetro/routes/1', {});
-    expect(res.statusCode).toBe(200);
-  });
-  it('AD14: PATCH /admin/artmetro/routes/:route/publish returns 200 (inline stub)', async () => {
-    const res = await inject('PATCH', 'artmetro/routes/1/publish', {});
-    expect(res.statusCode).toBe(200);
-  });
-  it('AD15: POST /admin/artmetro/routes/:route/stops returns 201 (inline stub)', async () => {
-    const res = await inject('POST', 'artmetro/routes/1/stops', {});
-    expect(res.statusCode).toBe(201);
-  });
-  it('AD16: DELETE /admin/artmetro/routes/:route/stops/:stop returns 200 (inline stub)', async () => {
-    const res = await inject('DELETE', 'artmetro/routes/1/stops/2');
-    expect(res.statusCode).toBe(200);
-  });
-
   // ── Users ─────────────────────────────────────────────────────────────────────
   it('AD17: GET /admin/users returns 200', async () => {
     const res = await inject('GET', 'users');
@@ -242,19 +144,6 @@ describe('Phase 0.3U — AdminController', () => {
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.payload)).toHaveProperty('data');
   });
-  it('AD22: GET /admin/split-profiles returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'split-profiles');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('data');
-  });
-  it('AD23: POST /admin/split-profiles returns 201 (inline stub)', async () => {
-    const res = await inject('POST', 'split-profiles', {});
-    expect(res.statusCode).toBe(201);
-  });
-  it('AD24: PATCH /admin/split-profiles/:id/deprecate returns 200 (inline stub)', async () => {
-    const res = await inject('PATCH', 'split-profiles/1/deprecate', {});
-    expect(res.statusCode).toBe(200);
-  });
   it('AD25: GET /admin/settlement-lines returns 200', async () => {
     const res = await inject('GET', 'settlement-lines');
     expect(res.statusCode).toBe(200);
@@ -267,61 +156,7 @@ describe('Phase 0.3U — AdminController', () => {
   });
 
   // ── Books ─────────────────────────────────────────────────────────────────────
-  it('AD27: POST /admin/books returns 201 (inline stub)', async () => {
-    const res = await inject('POST', 'books', {});
-    expect(res.statusCode).toBe(201);
-  });
-  it('AD28: PATCH /admin/books/:book returns 200 (inline stub)', async () => {
-    const res = await inject('PATCH', 'books/1', {});
-    expect(res.statusCode).toBe(200);
-  });
-  it('AD29: POST /admin/book-categories returns 201 (inline stub)', async () => {
-    const res = await inject('POST', 'book-categories', {});
-    expect(res.statusCode).toBe(201);
-  });
-  it('AD30: PATCH /admin/book-categories/:category returns 200 (inline stub)', async () => {
-    const res = await inject('PATCH', 'book-categories/1', {});
-    expect(res.statusCode).toBe(200);
-  });
-  it('AD31: DELETE /admin/book-categories/:category returns 200 (inline stub)', async () => {
-    const res = await inject('DELETE', 'book-categories/1');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('status', 'ok');
-  });
-  it('AD32: GET /admin/books/:book/reviews/pending returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'books/1/reviews/pending');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('data');
-  });
-  it('AD33: PATCH /admin/books/:book/reviews/:review/approve returns 200 (inline stub)', async () => {
-    const res = await inject('PATCH', 'books/1/reviews/2/approve', {});
-    expect(res.statusCode).toBe(200);
-  });
-  it('AD34: DELETE /admin/books/:book/reviews/:review returns 200 (inline stub)', async () => {
-    const res = await inject('DELETE', 'books/1/reviews/2');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('status', 'ok');
-  });
-
   // ── Rulesets ──────────────────────────────────────────────────────────────────
-  it('AD35: GET /admin/rulesets returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'rulesets');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('data');
-  });
-  it('AD36: GET /admin/rulesets/:ruleset returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'rulesets/1');
-    expect(res.statusCode).toBe(200);
-  });
-  it('AD37: POST /admin/rulesets returns 201 (inline stub)', async () => {
-    const res = await inject('POST', 'rulesets', {});
-    expect(res.statusCode).toBe(201);
-  });
-  it('AD38: PATCH /admin/rulesets/:ruleset returns 200 (inline stub)', async () => {
-    const res = await inject('PATCH', 'rulesets/1', {});
-    expect(res.statusCode).toBe(200);
-  });
-
   // ── Transfer Outbox ───────────────────────────────────────────────────────────
   it('AD39: GET /admin/transfer-outbox returns 200', async () => {
     const res = await inject('GET', 'transfer-outbox');
@@ -335,50 +170,64 @@ describe('Phase 0.3U — AdminController', () => {
   });
 
   // ── Connected Payouts ─────────────────────────────────────────────────────────
-  it('AD41: GET /admin/connected-payouts returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'connected-payouts');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('data');
+  // ── Auctions ──────────────────────────────────────────────────────────────────
+  it.each([
+    ['AD43', 'POST', '', { title: 'x' }, 201, 'create', [{ title: 'x' }]],
+    ['AD44', 'PATCH', '/1', { title: 'x' }, 200, 'update', [1, { title: 'x' }]],
+    ['AD45', 'POST', '/1/items', { art_lot_id: 5 }, 201, 'addItem', [1, { art_lot_id: 5 }, 7]],
+    ['AD47', 'POST', '/1/publish', {}, 200, 'publish', [1]],
+    ['AD48', 'POST', '/1/open', {}, 200, 'open', [1]],
+    ['AD49', 'POST', '/1/close', {}, 200, 'close', [1]],
+    ['AD50', 'GET', '/1', undefined, 200, 'show', [1]],
+    ['AD51', 'GET', '/1/available-lots?q=sea', undefined, 200, 'availableLots', [1, { q: 'sea' }]],
+  ])('%s: %s /admin/auctions%s', async (_id, verb, path, body, code, method, args) => {
+    const res = await inject(verb as any, `auctions${path}`, body as any);
+    expect(res.statusCode).toBe(code);
+    expect(JSON.parse(res.payload)).toEqual({ method, args });
   });
-  it('AD42: GET /admin/connected-payouts/:id returns 200 (inline stub)', async () => {
-    const res = await inject('GET', 'connected-payouts/1');
-    expect(res.statusCode).toBe(200);
+  it('AD46: DELETE /admin/auctions/:auction/items/:item answers without a text', async () => {
+    const res = await inject('DELETE', 'auctions/1/items/10');
+    expect(res.statusCode).toBe(204);
+    expect(res.payload).toBe('');
   });
 
-  // ── Auctions ──────────────────────────────────────────────────────────────────
-  it('AD43: POST /admin/auctions returns 201', async () => {
-    const res = await inject('POST', 'auctions', { title: 'Test', slug: 'test', starts_at: '2027-01-01T00:00:00Z', ends_at: '2027-01-07T00:00:00Z' });
-    expect(res.statusCode).toBe(201);
-    expect(JSON.parse(res.payload)).toHaveProperty('status', 'draft');
+  it.each([
+    ['GET', 'audit-log?action=x', 'auditLog', [{ action: 'x' }]],
+    ['GET', 'audit-log/3', 'auditEntry', [3]],
+    ['GET', 'reconciliation-runs', 'reconciliationRuns', [{}]],
+    ['GET', 'reconciliation-runs/3', 'reconciliationRun', [3]],
+    ['POST', 'reconciliation-runs', 'reconcile', [7, { a: 1 }]],
+    ['GET', 'reconciliation-mismatches', 'mismatches', [{}]],
+    ['GET', 'reconciliation-mismatches/3', 'mismatch', [3]],
+    ['PATCH', 'reconciliation-mismatches/3', 'updateMismatch', [3, { a: 1 }]],
+    ['POST', 'artmetro/routes', 'createRoute', [{ a: 1 }]],
+    ['PATCH', 'artmetro/routes/3', 'updateRoute', [3, { a: 1 }]],
+    ['PATCH', 'artmetro/routes/3/publish', 'togglePublish', [3, { a: 1 }]],
+    ['POST', 'artmetro/routes/3/stops', 'addStop', [3, { a: 1 }]],
+    ['GET', 'split-profiles', 'splitProfiles', [{}]],
+    ['POST', 'split-profiles', 'createSplitProfile', [7, { a: 1 }]],
+    ['PATCH', 'split-profiles/3/deprecate', 'deprecateSplitProfile', [7, 3]],
+    ['GET', 'rulesets', 'rulesets', []],
+    ['GET', 'rulesets/3', 'ruleset', [3]],
+    ['POST', 'rulesets', 'createRuleset', [{ a: 1 }]],
+    ['PATCH', 'rulesets/3', 'updateRuleset', [3, { a: 1 }]],
+    ['GET', 'connected-payouts', 'connectedPayouts', [{}]],
+    ['GET', 'connected-payouts/3', 'connectedPayout', [3]],
+  ])('%s %s calls %s', async (method, url, name, args) => {
+    const res = await inject(method, url, method === 'GET' ? undefined : { a: 1 });
+    expect(res.statusCode).toBe(method === 'POST' ? 201 : 200);
+    expect(res.json()).toEqual({ method: name, args });
   });
-  it('AD44: PATCH /admin/auctions/:auction returns 200', async () => {
-    const res = await inject('PATCH', 'auctions/1', { title: 'Updated' });
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('title', 'Updated');
+
+  it('removing a stop answers 204', async () => {
+    expect((await inject('DELETE', 'artmetro/routes/3/stops/4')).statusCode).toBe(204);
   });
-  it('AD45: POST /admin/auctions/:auction/items returns 201', async () => {
-    const res = await inject('POST', 'auctions/1/items', { art_lot_id: 5, lot_number: 1 });
-    expect(res.statusCode).toBe(201);
-    expect(JSON.parse(res.payload)).toHaveProperty('auction_id', 1);
-  });
-  it('AD46: DELETE /admin/auctions/:auction/items/:item returns 200', async () => {
-    const res = await inject('DELETE', 'auctions/1/items/10');
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('deleted', true);
-  });
-  it('AD47: POST /admin/auctions/:auction/publish returns 200', async () => {
-    const res = await inject('POST', 'auctions/1/publish', {});
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('status', 'published');
-  });
-  it('AD48: POST /admin/auctions/:auction/open returns 200', async () => {
-    const res = await inject('POST', 'auctions/1/open', {});
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('status', 'live');
-  });
-  it('AD49: POST /admin/auctions/:auction/close returns 200', async () => {
-    const res = await inject('POST', 'auctions/1/close', {});
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.payload)).toHaveProperty('status', 'closed');
+
+  it('GET settlements/7/statement downloads a PDF that nobody may keep', async () => {
+    mockAdminService.settlementStatement.mockResolvedValueOnce({ name: 'settlement-pi_1".pdf', pdf: Buffer.from('%PDF-1.3') });
+    const res = await inject('GET', 'settlements/7/statement');
+    expect([res.statusCode, res.headers['content-type'], res.headers['cache-control'], res.headers['content-disposition'], res.payload])
+      .toEqual([200, 'application/pdf', 'private, no-store', 'attachment; filename="settlement-pi_1_.pdf"', '%PDF-1.3']);
+    expect(mockAdminService.settlementStatement).toHaveBeenCalledWith(7);
   });
 });

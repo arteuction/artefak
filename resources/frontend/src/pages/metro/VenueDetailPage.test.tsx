@@ -104,6 +104,17 @@ describe('VenueDetailPage — venue metadata', () => {
         await waitFor(() => expect(screen.getByRole('heading', { name: 'Национална галерия' })).toBeInTheDocument());
     });
 
+    it('shows the opening hours, and nothing when there are none', async () => {
+        mockGet.mockResolvedValue({ data: makeVenue({ opening_hours: { Mon: 'closed', Tue: '10:00-18:00' } }) });
+        const { unmount } = render(<Wrapper><VenueDetailPage /></Wrapper>);
+        expect(await screen.findByRole('region', { name: 'Opening hours' })).toHaveTextContent('MondayclosedTuesday10:00-18:00');
+        unmount();
+        mockGet.mockResolvedValue({ data: makeVenue({ slug: 'other', opening_hours: null }) });
+        render(<Wrapper><VenueDetailPage /></Wrapper>);
+        await screen.findByRole('heading', { name: 'Национална галерия' });
+        expect(screen.queryByRole('region', { name: 'Opening hours' })).not.toBeInTheDocument();
+    });
+
     it('shows city', async () => {
         mockGet.mockResolvedValue({ data: makeVenue() });
         render(<Wrapper><VenueDetailPage /></Wrapper>);

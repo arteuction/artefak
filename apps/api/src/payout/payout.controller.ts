@@ -1,8 +1,8 @@
-import { Controller, Get, Param, Query, UseGuards, DefaultValuePipe, ParseIntPipe } from '@nestjs/common';
+import { Controller, Get, Param, ParseIntPipe, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { CurrentUser } from '../auth/current-user.decorator';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PayoutService } from './payout.service';
 
 @ApiTags('payouts')
@@ -13,23 +13,14 @@ export class PayoutController {
   constructor(private readonly payoutService: PayoutService) {}
 
   @Get('artist')
-  @ApiOperation({ summary: "List authenticated artist's payouts" })
-  artistPayouts(
-    @CurrentUser() user: AuthenticatedUser,
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.payoutService.artistPayouts(user.id, page, perPage);
+  @ApiOperation({ summary: 'What the caller earned with works and books: sums for each currency, and the lines' })
+  artistPayouts(@CurrentUser() user: AuthenticatedUser, @Query() query: Record<string, unknown>) {
+    return this.payoutService.artistPayouts(user.id, query);
   }
 
   @Get('gallery/:gallery')
-  @ApiOperation({ summary: "List gallery's payouts" })
-  galleryPayouts(
-    @Param('gallery', ParseIntPipe) galleryId: number,
-    @CurrentUser() _user: AuthenticatedUser,
-    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page = 1,
-    @Query('per_page', new DefaultValuePipe(20), ParseIntPipe) perPage = 20,
-  ) {
-    return this.payoutService.galleryPayouts(galleryId, page, perPage);
+  @ApiOperation({ summary: 'What a gallery earned, for its owner and finance staff' })
+  galleryPayouts(@Param('gallery', ParseIntPipe) galleryId: number, @CurrentUser() user: AuthenticatedUser, @Query() query: Record<string, unknown>) {
+    return this.payoutService.galleryPayouts(galleryId, user.id, query);
   }
 }

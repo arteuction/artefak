@@ -26,6 +26,7 @@ const fn = () => jest.fn() as any;
 const mockPrisma = {
   artist_profiles: { findMany: fn(), count: fn(), findUnique: fn() },
   artworks: { findMany: fn(), count: fn() },
+  auctionItem: { findMany: fn() },
   $transaction: fn(),
 };
 
@@ -93,5 +94,17 @@ describe('Phase 0.3U â€” ArtistService', () => {
     const result = await svc.getArtistArtworks('test-artist', 2, 10);
     expect(result.meta.current_page).toBe(2);
     expect(result.meta.per_page).toBe(10);
+  });
+
+  it('AS8: the page of an artist has no review, and only works that are for sale', async () => {
+    mockPrisma.artist_profiles.findUnique.mockResolvedValue({ ...STUB_PROFILE, review_note: 'secret', reviewed_by: BigInt(3) });
+    mockPrisma.$transaction.mockResolvedValueOnce([[], 0]);
+    mockPrisma.auctionItem.findMany.mockResolvedValueOnce([
+      { id: BigInt(5), status: 'sold', art_lots: { artworks: { id: BigInt(7), title: 'Sea', slug: 'sea' } } },
+    ]);
+    const page = await svc.showArtist('test-artist');
+    expect(Object.keys(page.profile).sort()).toEqual(['bio', 'display_name', 'id', 'instagram_handle', 'slug', 'website']);
+    expect(page.recent_sales).toEqual([{ id: BigInt(7), title: 'Sea', slug: 'sea', auction_item_id: BigInt(5), auction_item_status: 'sold' }]);
+    expect(mockPrisma.artworks.findMany.mock.calls.at(-1)![0]).toMatchObject({ where: { status: 'listed', deleted_at: null } });
   });
 });

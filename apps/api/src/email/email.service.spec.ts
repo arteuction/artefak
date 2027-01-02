@@ -3,7 +3,7 @@
  *
  * EM1  send — logs warning and no-ops when not configured
  * EM2  send — calls transport.sendMail when configured
- * EM3  sendRegistrationConfirmation — delegates to send
+ * EM3  user text is escaped in HTML
  * EM4  sendOutbidNotification — formats amount correctly
  * EM5  sendPaymentConfirmation — formats amount correctly
  * EM6  sendBookPurchaseConfirmation — delegates to send
@@ -12,10 +12,12 @@
 
 import { jest } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
+import { moneyText } from '../common/money-text';
 import { EmailService } from './email.service';
 
 describe('Phase 0.6 — EmailService', () => {
   let svc: EmailService;
+  const LOT = { title: 'Starry Night', auctionId: 7n, bestCents: 150005n, nextCents: 160005n, currency: 'eur' };
 
   beforeAll(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -45,24 +47,31 @@ describe('Phase 0.6 — EmailService', () => {
     (svc as any).enabled = false;
   });
 
-  it('EM3: sendRegistrationConfirmation — delegates to send without error', async () => {
+  it('EM3: names and titles stay text in a message', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendRegistrationConfirmation('user@example.com', 'Alice');
-    expect(sendSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ to: 'user@example.com', subject: expect.stringContaining('Welcome') })
-    );
+    await svc.sendPaymentConfirmation('user@example.com', '<a href="https://evil.test">Win</a>', 100, 'EUR');
+    await svc.sendOutbidNotification('user@example.com', { ...LOT, title: '<img src=x>' });
+    await svc.sendConsignmentChanges('user@example.com', { title: 'A', gallery: null, reason: '<img src=x>' });
+    for (const [message] of sendSpy.mock.calls as any) expect(message.html).not.toMatch(/evil\.test">|<img/);
     sendSpy.mockRestore();
   });
 
   it('EM4: sendOutbidNotification — formats EUR amount correctly', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendOutbidNotification('buyer@example.com', 'Starry Night', 150000, 'EUR');
+    await svc.sendOutbidNotification('buyer@example.com', LOT);
     expect(sendSpy).toHaveBeenCalledWith(
       expect.objectContaining({ subject: expect.stringContaining('outbid') })
     );
     const call = (sendSpy.mock.calls[0] as any)[0];
-    expect(call.html).toContain('1500.00');
+    expect(call.html).toContain('EUR 1500.05');
+    expect(call.text).toContain('EUR 1600.05');
+    expect(call.text).toContain('/auctions/7/live');
     sendSpy.mockRestore();
+  });
+
+  it('amounts are exact, also beyond the precision of floating point', () => {
+    expect(moneyText(9007199254740993n, 'EUR')).toBe('EUR 90071992547409.93');
+    expect(moneyText(5, 'eur')).toBe('EUR 0.05');
   });
 
   it('EM5: sendPaymentConfirmation — formats amount in text', async () => {
@@ -86,10 +95,35 @@ describe('Phase 0.6 — EmailService', () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
     await svc.sendEmailVerification('user@example.com', 'abc123token');
     expect(sendSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ subject: expect.stringContaining('Verify') })
+      expect.objectContaining({ subject: expect.stringContaining('Confirm') })
     );
     const call = (sendSpy.mock.calls[0] as any)[0];
     expect(call.text).toContain('abc123token');
+    sendSpy.mockRestore();
+  });
+
+  it('EM8: a password link carries its code behind the #, which browsers do not send to servers', async () => {
+    const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
+    await svc.sendPasswordReset('ana@example.com', 'a.b_c-d.e');
+    const [{ to, html, text }] = sendSpy.mock.calls[0] as any;
+    expect(to).toBe('ana@example.com');
+    for (const part of [html, text]) expect(part).toMatch(/https?:\/\/[^/]+\/reset-password#token=a\.b_c-d\.e/);
+    for (const byLink of [true, false]) await svc.sendPasswordChanged('ana@example.com', byLink);
+    const [, [first], [second]] = sendSpy.mock.calls as any;
+    for (const mail of [first, second]) expect(mail.text).toContain('/forgot-password');
+    expect([first, second].map((mail) => mail.text.includes('password of this mailbox'))).toEqual([true, false]); // only then somebody read the mailbox
+    sendSpy.mockRestore();
+  });
+
+  it('EM9: a new address gets a link with its code behind the #, and the old one learns no new address', async () => {
+    const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
+    await svc.sendEmailChange('new@example.com', 'a.b_c-d.e');
+    await svc.sendEmailChanged('old@example.com');
+    const [[first], [second]] = sendSpy.mock.calls as any;
+    expect(first.to).toBe('new@example.com');
+    for (const part of [first.html, first.text]) expect(part).toMatch(/https?:\/\/[^/]+\/confirm-email#token=a\.b_c-d\.e/);
+    expect(second.to).toBe('old@example.com');
+    expect(second.text).not.toContain('new@example.com');
     sendSpy.mockRestore();
   });
 });

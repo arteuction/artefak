@@ -9,7 +9,7 @@
  * RF6  second partial refund writes only the cumulative delta (33.33 + 66.66 == 99.99, no lost cent)
  * RF7  cumulative refund above gross: throws, nothing written
  * RF8  line states: transferred -> reversal order, processing -> reversal_pending, pending -> canceled
- * RF9  unsupported refund recipient (author/co_author): throws
+ * RF9  author/co_author lines are refunded like any other
  * RF10 partial refund below gross: settlement partially_refunded
  */
 
@@ -22,13 +22,14 @@ const fn = () => jest.fn() as any;
 
 const mockTx = {
   $queryRaw:           fn(),
-  refunds:             { findUnique: fn(), aggregate: fn(), create: fn() },
+  refunds:             { findUnique: fn(), aggregate: fn(), create: fn(), update: fn() },
   settlement_lines:    { findMany: fn(), update: fn() },
-  refund_lines:        { findMany: fn(), create: fn() },
+  refund_lines:        { findMany: fn(), create: fn(), update: fn() },
   ledger_entries:      { create: fn() },
-  transfer_outbox:     { updateMany: fn() },
+  transfer_outbox:     { updateMany: fn(), update: fn(), findMany: fn() },
   transfer_reversal_orders: { create: fn() },
   settlements:         { update: fn() },
+  book_entitlements:   { findFirst: fn() },
 };
 const mockPrisma = { $transaction: fn() };
 
@@ -41,7 +42,7 @@ const lines = (over: Partial<Record<number, any>> = {}) => [
 ];
 
 function arrange(o: {
-  settlement?: any; existing?: any; prior?: number; lines?: any[]; prevLines?: any[];
+  settlement?: any; existing?: any; prior?: number; lines?: any[]; prevLines?: any[]; payouts?: any[];
 } = {}) {
   mockTx.$queryRaw.mockResolvedValue(o.settlement === undefined ? [SETTLEMENT] : o.settlement ? [o.settlement] : []);
   mockTx.refunds.findUnique.mockResolvedValue(o.existing ?? null);
@@ -53,6 +54,7 @@ function arrange(o: {
   mockTx.refund_lines.create.mockImplementation(async () => ({ id: BigInt(++n) }));
   mockTx.ledger_entries.create.mockResolvedValue({});
   mockTx.transfer_outbox.updateMany.mockResolvedValue({ count: 1 });
+  mockTx.transfer_outbox.findMany.mockResolvedValue(o.payouts ?? []);
   mockTx.transfer_reversal_orders.create.mockResolvedValue({ id: BigInt(700) });
   mockTx.settlements.update.mockResolvedValue({});
   mockTx.settlement_lines.update.mockResolvedValue({});
@@ -92,7 +94,7 @@ describe('RefundService', () => {
   });
 
   it('RF3: duplicate stripe_refund_id — returns existing id, nothing written', async () => {
-    arrange({ existing: { id: BigInt(42) } });
+    arrange({ existing: { id: BigInt(42), refund_status: 'succeeded' } });
     const r = await svc.process(P);
     expect(r.refundId).toBe(BigInt(42));
     expect(r.reversalOrderIds).toEqual([]);
@@ -180,9 +182,10 @@ describe('RefundService', () => {
     expect(mockTx.transfer_outbox.updateMany).toHaveBeenCalledTimes(1);
   });
 
-  it('RF9: unsupported refund recipient — throws', async () => {
+  it('RF9: author line keeps its recipient_type on the refund line', async () => {
     arrange({ lines: lines({ 0: { recipient_type: 'author' } }) });
-    await expect(svc.process(P)).rejects.toThrow('not supported');
+    await svc.process(P);
+    expect((mockTx.refund_lines.create.mock.calls[0] as any)[0].data.recipient_type).toBe('author');
   });
 
   it('RF10: partial refund below gross — is_partial and partially_refunded', async () => {
@@ -190,5 +193,61 @@ describe('RefundService', () => {
     await svc.process({ ...P, amountCents: 5000 });
     expect((mockTx.refunds.create.mock.calls[0] as any)[0].data.is_partial).toBe(true);
     expect((mockTx.settlements.update.mock.calls[0] as any)[0].data.status).toBe('partially_refunded');
+  });
+
+  it('RF11: partial refund before the payout — the payout gets smaller, and nothing has to be reversed', async () => {
+    arrange();
+    await svc.process({ ...P, amountCents: 1000 });
+    expect(refundLineAmounts()).toEqual([450, 450, 100]);
+    expect(mockTx.settlement_lines.update).not.toHaveBeenCalled();
+    expect((mockTx.transfer_outbox.updateMany.mock.calls as any[]).map((c) => c[0].data.amount_cents)).toEqual([4050, 4050, 900]);
+    expect((mockTx.refund_lines.update.mock.calls as any[]).every((c) => c[0].data.status === 'reversed')).toBe(true);
+  });
+
+  it.each(['transferred', 'reversal_pending', 'reversed'])('RF12: a later refund takes back its part of a transfer whose line is %s', async (status) => {
+    arrange({ prior: 3000, lines: lines({ 0: { status, stripe_transfer_id: 'tr_artist' } }), prevLines: [{ settlement_line_id: BigInt(101), amount_cents: 1350 }] });
+    await svc.process({ ...P, stripeRefundId: 're_2', amountCents: 7000 });
+    expect(mockTx.transfer_reversal_orders.create.mock.calls[0][0].data).toMatchObject({ amount_cents: 3150, stripe_transfer_id: 'tr_artist', idempotency_key: 'rev_re_2_line_101' });
+  });
+
+  it.each([
+    ['waits for a retry', { status: 'pending', attempt: 1, external_ref: 'to-1' }, false],
+    ['is taken', { status: 'processing', attempt: 1, external_ref: 'to-1' }, false],
+    ['gave up', { status: 'failed', attempt: 5, external_ref: 'to-1' }, true],
+    ['gave up without a mark', { status: 'failed', attempt: 5, external_ref: null }, false],
+  ])('RF13: a tried payout that %s is left to the worker', async (_case, payout, again) => {
+    arrange({ payouts: [{ id: BigInt(9), settlement_line_id: BigInt(101), ...payout }] });
+    await svc.process(P);
+    expect(mockTx.settlement_lines.update.mock.calls[0][0]).toMatchObject({ where: { id: BigInt(101) }, data: { status: 'reversal_pending' } });
+    expect((mockTx.transfer_outbox.updateMany.mock.calls as any[]).map((c) => c[0].where.settlement_line_id)).toEqual([BigInt(102), BigInt(103)]);
+    expect(mockTx.transfer_outbox.update.mock.calls.map((c: any) => c[0].data)).toEqual(again ? [expect.objectContaining({ status: 'pending', attempt: 0 })] : []);
+  });
+
+  it('RF14: a refund that Stripe completes later is booked then, once', async () => {
+    arrange({ existing: { id: BigInt(42), refund_status: 'pending' } });
+    mockTx.refunds.update.mockResolvedValue({ id: BigInt(42) });
+    expect((await svc.process(P)).refundId).toBe(BigInt(42));
+    expect(mockTx.refunds.create).not.toHaveBeenCalled();
+    expect(refundLineAmounts()).toEqual([4500, 4500, 1000]);
+  });
+
+  it('RF15: a refund that fails later changes only its own status, and is reported when it was booked', async () => {
+    const error = jest.spyOn((svc as any).logger, 'error').mockImplementation(() => undefined);
+    arrange({ existing: { id: BigInt(42), refund_status: 'pending' } });
+    await svc.process({ ...P, refundStatus: 'failed' });
+    expect(mockTx.refunds.update.mock.calls[0][0]).toMatchObject({ data: { refund_status: 'failed' } });
+    expect(error).not.toHaveBeenCalled();
+    arrange({ existing: { id: BigInt(42), refund_status: 'succeeded' } });
+    await svc.process({ ...P, refundStatus: 'failed' });
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('Correct it by hand'));
+    expect(mockTx.refunds.update).toHaveBeenCalledTimes(1);
+    expect(written()).toBe(0);
+  });
+
+  it.each(['failed', 'canceled'])('RF16: a refund that is %s is not booked when an older event arrives late', async (refund_status) => {
+    arrange({ existing: { id: BigInt(42), refund_status } });
+    expect((await svc.process(P)).refundId).toBe(BigInt(42));
+    expect(mockTx.refunds.update).not.toHaveBeenCalled();
+    expect(written()).toBe(0);
   });
 });

@@ -1,8 +1,6 @@
 /**
  * Phase 0.6B — S3Service unit tests
  *
- * S31  disabled (no credentials): stubUploadUrl returns stub URL with encoded key
- * S32  disabled: stubDownloadUrl returns stub URL with encoded key
  * S33  enabled flag is false when env vars not set
  * S34  enabled flag is true when AWS_REGION + AWS_S3_BUCKET + AWS_ACCESS_KEY_ID all set
  * S35  enabled flag is true when AWS_ROLE_ARN is used instead of access key
@@ -12,7 +10,7 @@
 import { S3Service } from './s3.service';
 
 describe('Phase 0.6B — S3Service', () => {
-  describe('stub URL methods', () => {
+  describe('without settings', () => {
     let svc: S3Service;
 
     beforeAll(() => {
@@ -21,18 +19,6 @@ describe('Phase 0.6B — S3Service', () => {
       delete process.env.AWS_ACCESS_KEY_ID;
       delete process.env.AWS_ROLE_ARN;
       svc = new S3Service();
-    });
-
-    it('S31: stubUploadUrl encodes key in URL', () => {
-      const url = svc.stubUploadUrl('artworks/test image.jpg');
-      expect(url).toContain('stub-s3.local');
-      expect(url).toContain(encodeURIComponent('artworks/test image.jpg'));
-    });
-
-    it('S32: stubDownloadUrl encodes key in URL', () => {
-      const url = svc.stubDownloadUrl('quarantine/1/file.png');
-      expect(url).toContain('stub-s3.local');
-      expect(url).toContain(encodeURIComponent('quarantine/1/file.png'));
     });
 
     it('S33: enabled is false when env vars not set', () => {

@@ -10,6 +10,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthContext } from '@/context/AuthContext';
 import type { AuthUser } from '@/lib/auth';
 import Layout from './Layout';
@@ -34,12 +35,16 @@ function makeUser(role: NonNullable<AuthUser['role']> = 'buyer'): AuthUser {
     return { id: 1, name: 'Иван Петров', email: 'ivan@example.com', role };
 }
 
+const queryClient = new QueryClient();
+
 function renderLayout(
     user: AuthUser | null = null,
     refresh: () => Promise<void> = async () => {},
+    loading = false,
 ) {
     return render(
-        <AuthContext.Provider value={{ user, loading: false, refresh }}>
+        <QueryClientProvider client={queryClient}>
+        <AuthContext.Provider value={{ user, loading, refresh }}>
             <MemoryRouter initialEntries={['/']}>
                 <Routes>
                     <Route element={<Layout />}>
@@ -48,10 +53,35 @@ function renderLayout(
                 </Routes>
             </MemoryRouter>
         </AuthContext.Provider>
+        </QueryClientProvider>
     );
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+describe('Layout — session', () => {
+    it('a page waits until it is known who is signed in', () => {
+        renderLayout(null, undefined, true);
+        expect(screen.queryByText('Home content')).not.toBeInTheDocument();
+    });
+
+    it('signing out forgets the pages of this user', async () => {
+        queryClient.setQueryData(['my-offers'], ['private']);
+        renderLayout(makeUser());
+        await userEvent.click(screen.getByText('Sign out'));
+        expect(queryClient.getQueryData(['my-offers'])).toBeUndefined();
+    });
+});
+
+describe('Layout — failed sign-out', () => {
+    it('says that the user is still signed in', async () => {
+        mockLogout.mockRejectedValueOnce(new Error('Network Error'));
+        renderLayout(makeUser());
+        await userEvent.click(screen.getByText('Sign out'));
+        expect(await screen.findByRole('alert')).toHaveTextContent('still signed in');
+        expect(mockNavigate).not.toHaveBeenCalled();
+    });
+});
 
 describe('Layout — structure', () => {
     it('renders the brand name "ARTeuCtion"', () => {
@@ -111,12 +141,17 @@ describe('Layout — logged out', () => {
 describe('Layout — logged in as artist', () => {
     it('shows user name', () => {
         renderLayout(makeUser('artist'));
-        expect(screen.getByText('Иван Петров')).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Иван Петров' })).toHaveAttribute('href', '/account');
     });
 
     it('shows My works link for artist role', () => {
         renderLayout(makeUser('artist'));
         expect(screen.getByRole('link', { name: 'My works' })).toBeInTheDocument();
+    });
+
+    it('shows My sales link for artist role', () => {
+        renderLayout(makeUser('artist'));
+        expect(screen.getByRole('link', { name: 'My sales' })).toHaveAttribute('href', '/dashboard/sales');
     });
 
     it('does not show My offers link for artist role', () => {
@@ -134,6 +169,11 @@ describe('Layout — logged in as buyer', () => {
     it('shows My offers link for buyer role', () => {
         renderLayout(makeUser('buyer'));
         expect(screen.getByRole('link', { name: 'My offers' })).toBeInTheDocument();
+    });
+
+    it('shows a buyer how to sell their art', () => {
+        renderLayout(makeUser('buyer'));
+        expect(screen.getByRole('link', { name: 'Sell your art' })).toHaveAttribute('href', '/dashboard/profile');
     });
 
     it('does not show My works link for buyer role', () => {

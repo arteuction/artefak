@@ -1,25 +1,15 @@
 import axios from 'axios';
+import { API_BASE, attachSession } from './session';
 
 export const api = axios.create({
-    baseURL: '/api/v1',
+    baseURL: API_BASE,
     headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
-        'X-Requested-With': 'XMLHttpRequest',
     },
-    withCredentials: true,
 });
 
-api.interceptors.request.use((config) => {
-    const token = document.cookie
-        .split('; ')
-        .find((row) => row.startsWith('XSRF-TOKEN='))
-        ?.split('=')[1];
-    if (token) {
-        config.headers['X-XSRF-TOKEN'] = decodeURIComponent(token);
-    }
-    return config;
-});
+attachSession(api);
 
 export type PaginatedResponse<T> = {
     data: T[];
@@ -96,13 +86,18 @@ export type Auction = {
     starts_at: string | null;
     ends_at: string | null;
     created_at: string;
+    /** Where it takes place. Not every auction has a place. */
+    venue?: { id: number; name: string; slug: string; address: string | null; city: string } | null;
 };
+
+/** "Hall, 1 Main Street, Vidin" */
+export const placeText = ({ name, address, city }: NonNullable<Auction['venue']>): string => [name, address, city].filter(Boolean).join(', ');
 
 export type GalleryConsignment = {
     id: number;
     artwork_id: number;
     gallery_id: number;
-    status: 'pending' | 'active' | 'completed' | 'rejected';
+    status: 'draft' | 'active' | 'completed' | 'expired' | 'terminated';
     commission_bps: number;
     notes: string | null;
     created_at: string;
@@ -135,6 +130,8 @@ export type Venue = {
     lng: number | null;
     website_url: string | null;
     status: 'active' | 'inactive';
+    /** For each day, such as { Mon: '10:00-18:00' }. Only the page of one venue has them. */
+    opening_hours?: Record<string, unknown> | null;
 };
 
 export type VenueArtwork = {
@@ -181,14 +178,78 @@ export type Publication = {
     access?: 'none' | 'purchased' | 'free';
 };
 
-export type ArtLot = {
+/** One lot in an auction. `id` is the number that bids and live updates use. */
+export type AuctionItem = {
     id: number;
-    artwork_id: number;
-    auction_id: number | null;
-    status: string;
-    reserve_price_cents: number | null;
+    auction_id: number;
+    lot_number: number;
+    status: 'pending' | 'open' | 'reserve_not_met' | 'sold' | 'passed' | 'canceled';
+    currency: string;
+    estimate_low_cents?: number | null;
+    estimate_high_cents?: number | null;
     starting_bid_cents: number | null;
     current_bid_cents: number | null;
     bid_count: number;
+    /** The lowest bid that the API accepts now. */
+    next_bid_cents: number;
+    artwork: { id: number; title: string; slug: string; medium: string | null; image_derivatives: ArtworkImageDerivatives | null };
+};
+
+/** Whether bidders may, or must, give a maximum up to which the API bids for them. */
+export type AutomaticBidding = 'disabled' | 'enabled' | 'required';
+
+/** A lot on which the signed-in user has bid. `maximum_cents` is set while we bid for them. */
+export type MyLot = { auction_item_id: number; leading: boolean; amount_cents: number; maximum_cents: number | null };
+
+/** One thing that the signed-in user sells. */
+export type LotForSale = {
+    id: number;
+    sale_mode: string;
+    status: string;
+    currency: string;
+    starting_bid_cents: number | null;
+    /** Only the seller and the staff may see it. */
+    reserve_price_cents: number | null;
+    buy_now_price_cents: number | null;
+    created_at: string | null;
+    artwork: Pick<Artwork, 'id' | 'title' | 'slug' | 'image_derivatives'>;
+    open_offers: number;
+    auction: { id: number; title: string; status: string; starts_at: string; ends_at: string; item_status: string } | null;
+    /** The highest bid stayed below the reserve price, and the seller has not decided yet. After a counter-offer they can only decline. */
+    waiting_bid: { reserve_id: number; amount_cents: number; counter_offer_cents: number | null } | null;
+    /** Of a sold lot: the whole payment was given back. */
+    refunded: boolean;
+    /** Of a sold lot: the price, and how far the sale is. */
+    sale: { price_cents: number | null; progress: 'unpaid' | 'paid' | 'shipped' | 'delivered' | 'disputed' | null } | null;
+    /** After such a refund: the work is still with this person, and has no later lot. */
+    can_sell_again: boolean;
+};
+
+/** A lot of an auction that the signed-in user has won. */
+export type WonLot = {
+    id: number;
+    lot_number: number;
+    fulfillment_status: 'none' | 'awaiting_payment' | 'paid' | 'preparing' | 'shipped' | 'delivered' | 'payment_failed' | 'returned';
+    payment_status: 'authorized' | 'authorization_expired' | 'captured' | 'canceled' | 'failed' | null;
+    payment_deadline: string | null;
+    /** The whole payment was given back, so the sale is over. */
+    refunded: boolean;
+    amount_cents: number | null;
+    currency: string;
+    auction: { id: number; title: string; slug: string };
+    artwork: { id: number; title: string; slug: string; image_derivatives: ArtworkImageDerivatives | null };
+    delivery: {
+        shipping_name: string; shipping_line1: string; shipping_line2: string | null; shipping_city: string;
+        shipping_postal_code: string; shipping_country: string;
+        carrier: string | null; tracking_number: string | null; shipped_at: string | null; delivered_at: string | null;
+    } | null;
+};
+
+export type ArtLot = {
+    id: number;
+    sale_mode: string;
+    status: string;
+    starting_bid_cents: number | null;
+    buy_now_price_cents: number | null;
     currency: string;
 };
