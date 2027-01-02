@@ -171,6 +171,8 @@ The first run against MariaDB showed that no NestJS payment path could have work
 | L2 | Book checkout stores profile `book_default` (70/15/15), which `SplitProfile` does not know, so finalising a paid purchase throws: the buyer is charged and gets no access | Needs a decision: 70/15/15 or `library_80_10_10` |
 | L3 | If `payment_intent.succeeded` arrives before `checkout.session.completed`, a book purchase is never finalised. Stripe does not guarantee the order | Fix together with L2 |
 | L4 | Winning bids are never captured. `SettleAuction` runs only on `payment_intent.amount_capturable_updated`, which Stripe sends when the bid is placed, while the auction is still live. Nothing runs it after the auction closes, so the authorization expires after 7 days | Needs a decision: capture automatically when the auction closes, or by an admin |
+| L5 | Any signed-in user can mark another person's sale as shipped or delivered, close a sell-now sale, and create or change impact projects. `FulfillmentController` and `ImpactProjectController` check only the login. Confirming delivery also records the ownership transfer | Needs a decision on who may do each. NestJS has the same gap |
+| L6 | `DELETE /galleries/{gallery}/staff/{user}` always fails, because the controller passes argument names that `RevokeGalleryStaff` does not have | Small fix in Laravel |
 
 **Open, in NestJS:**
 
@@ -218,6 +220,33 @@ Until this date the built API could not start, and nothing showed it: Jest mocks
 
 Open:
 
-- **Authorization:** the other controllers have not been compared with the Laravel policies. `evidence`, `api-clients`, `partners` and `domain-events` need only a login, but are stubs without data.
+- **Authorization:** see Section J.
 - **Book routes:** Laravel uses the id, NestJS the slug. Only the download route accepts both.
 - **POST, PATCH and DELETE routes** are not covered by the smoke test.
+
+## Section J: Who may do what (2026-12-30)
+
+The NestJS controllers were compared with the Laravel policies and controllers. Before this, any signed-in user could for example approve their own artist application, create institutions and venues, or add evidence to another artist's work. The smoke test now checks in CI that an ordinary user gets 403 on the write routes below.
+
+| Resource | Rule, as in Laravel |
+|---|---|
+| Donation recipients, venues, creating galleries, reviewing artist applications, evidence | `admin`, `operator` |
+| Institutions, API clients, partner onboarding, domain events, impact event evidence | `admin` |
+| Exhibitions | Staff, or active members of a gallery at the venue |
+| Artworks: create | `artist`, `admin`, `operator` |
+| Artworks: change, submit, evidence, SDG claims, revisions, images | Owner or staff |
+| Artworks: rights | Owner or `admin` |
+| Drafts and archived artworks | Visible to the owner and staff only, never listed |
+| Evidence and SDG claims of an artwork | Others see only verified public evidence and approved claims |
+| Gallery details | Staff, or a gallery `manager` |
+| Gallery staff | Staff, or a gallery `owner` (`manager` may change roles) |
+
+Fixed on the way: submitting an artwork wrote a status that is not in the database, activating a revision left the previous one active, and updating a gallery accepted any column, including the Stripe account.
+
+Differences from Laravel: `admin` and `operator` can add gallery staff, because otherwise a gallery without an owner can never get one. Removing the last owner is refused for everybody.
+
+Open:
+
+- L5 above: shipping, delivery, closing a sale and impact projects.
+- The draft check covers `GET /artworks/{artwork}`. Rights, revisions and the IIIF and Linked Art routes of a draft still answer everybody. Laravel does the same for the rights.
+- `auction-items/{item}/re-authorize` and `sell-now-offers/{id}/confirm-payment` are stubs.

@@ -10,12 +10,17 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { NestFastifyApplication, FastifyAdapter } from '@nestjs/platform-fastify';
-import { NotFoundException } from '@nestjs/common';
+import { ExecutionContext, NotFoundException } from '@nestjs/common';
 import { DonationRecipientController } from './donation-recipient.controller';
 import { DonationRecipientService } from './donation-recipient.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 
-const mockJwtGuard = { canActivate: () => true };
+const mockJwtGuard = {
+  canActivate: (ctx: ExecutionContext) => {
+    ctx.switchToHttp().getRequest().user = { id: 1, role: 'admin' };
+    return true;
+  },
+};
 
 const STUB_RECIPIENT = {
   id: 1, name: 'Sofia Art Foundation', legal_type: 'ngo',

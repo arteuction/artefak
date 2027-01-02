@@ -1,4 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import type { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma.service';
 
 @Injectable()
@@ -39,7 +40,8 @@ export class ExhibitionService {
     return exhibition;
   }
 
-  async createExhibition(dto: { title: string; slug: string; venue_id: number; starts_at: string; ends_at: string; description?: string }) {
+  async createExhibition(user: AuthenticatedUser, dto: { title: string; slug: string; venue_id: number; starts_at: string; ends_at: string; description?: string }) {
+    await this.assertVenueManager(user, BigInt(dto.venue_id));
     return this.prisma.exhibitions.create({
       data: {
         title: dto.title,
@@ -53,8 +55,9 @@ export class ExhibitionService {
     });
   }
 
-  async updateExhibition(idOrSlug: string, dto: { title?: string; description?: string; is_active?: boolean; starts_at?: string; ends_at?: string }) {
+  async updateExhibition(idOrSlug: string, user: AuthenticatedUser, dto: { title?: string; description?: string; is_active?: boolean; starts_at?: string; ends_at?: string }) {
     const exhibition = await this.getExhibition(idOrSlug);
+    await this.assertVenueManager(user, exhibition.venue_id);
     const data: Record<string, unknown> = {};
     if (dto.title) data['title'] = dto.title;
     if (dto.description !== undefined) data['description'] = dto.description;
@@ -68,8 +71,9 @@ export class ExhibitionService {
     });
   }
 
-  async tagSdgs(idOrSlug: string, sdgNumbers: number[]) {
+  async tagSdgs(idOrSlug: string, user: AuthenticatedUser, sdgNumbers: number[]) {
     const exhibition = await this.getExhibition(idOrSlug);
+    await this.assertVenueManager(user, exhibition.venue_id);
     await this.prisma.artmetro_exhibition_sdg.deleteMany({ where: { exhibition_id: exhibition.id } });
     if (sdgNumbers.length > 0) {
       await this.prisma.artmetro_exhibition_sdg.createMany({
@@ -77,5 +81,15 @@ export class ExhibitionService {
       });
     }
     return { exhibition_id: exhibition.id, sdg_numbers: sdgNumbers };
+  }
+
+  /** Admins, operators, or active staff of a gallery at the exhibition's venue. */
+  private async assertVenueManager(user: AuthenticatedUser, venueId: bigint): Promise<void> {
+    if (user.role === 'admin' || user.role === 'operator') return;
+    const member = await this.prisma.gallery_staff.findFirst({
+      where: { user_id: BigInt(user.id), status: 'active', galleries: { venue_id: venueId } },
+      select: { id: true },
+    });
+    if (!member) throw new ForbiddenException('Gallery staff or admin required.');
   }
 }

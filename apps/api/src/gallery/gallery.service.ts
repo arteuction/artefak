@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
 
 export interface GalleriesQuery {
@@ -6,6 +6,17 @@ export interface GalleriesQuery {
   type?: string;
   page?: number;
   perPage?: number;
+}
+
+export interface GalleryUpdate {
+  name?: string; type?: string; venue_id?: number | null; website?: string | null; contact_email?: string | null;
+  legal_name?: string | null; eik?: string | null; status?: string;
+}
+
+const STAFF_ROLES = ['owner', 'finance', 'curator', 'sales'];
+const isStaff = (role: string) => role === 'admin' || role === 'operator';
+function assertStaffRole(role: string): void {
+  if (!STAFF_ROLES.includes(role)) throw new UnprocessableEntityException(`role must be one of: ${STAFF_ROLES.join(', ')}`);
 }
 
 @Injectable()
@@ -78,12 +89,16 @@ export class GalleryService {
     });
   }
 
-  async updateGallery(idOrSlug: string, _userId: number, role: string, dto: { name?: string; website?: string; contact_email?: string; legal_name?: string }) {
-    if (role !== 'admin' && role !== 'operator') throw new ForbiddenException('Insufficient permissions');
+  /** Staff, or an active manager of the gallery. Only staff may change the status. */
+  async updateGallery(idOrSlug: string, userId: number, role: string, dto: GalleryUpdate) {
     const gallery = await this.getGallery(idOrSlug);
+    await this.assertGalleryRole(gallery.id, userId, role, ['manager']);
+    if (dto.status !== undefined && !isStaff(role)) throw new UnprocessableEntityException('Only staff may change the status.');
+    // Copy only known fields, so a request cannot set for example stripe_account_id.
+    const { name, type, venue_id, website, contact_email, legal_name, eik, status } = dto;
     return this.prisma.galleries.update({
       where: { id: gallery.id },
-      data: dto as any,
+      data: { name, type, venue_id, website, contact_email, legal_name, eik, status, updated_at: new Date() } as any,
       select: { id: true, name: true, slug: true, type: true, status: true, updated_at: true },
     });
   }
@@ -91,39 +106,65 @@ export class GalleryService {
   async listStaff(idOrSlug: string) {
     const gallery = await this.getGallery(idOrSlug);
     return this.prisma.gallery_staff.findMany({
-      where: { gallery_id: gallery.id },
+      where: { gallery_id: gallery.id, status: 'active' },
       select: { id: true, role: true, status: true, user_id: true, invited_at: true, accepted_at: true },
     });
   }
 
-  async addStaff(idOrSlug: string, _userId: number, role: string, dto: { user_id: number; role: string }) {
-    if (role !== 'admin' && role !== 'operator') throw new ForbiddenException('Insufficient permissions');
+  /** Admins, operators or an owner of the gallery. A revoked member is activated again. */
+  async addStaff(idOrSlug: string, userId: number, role: string, dto: { user_id: number; role: string }) {
     const gallery = await this.getGallery(idOrSlug);
-    return this.prisma.gallery_staff.create({
-      data: { gallery_id: gallery.id, user_id: BigInt(dto.user_id), role: dto.role, invited_at: new Date() },
-      select: { id: true, gallery_id: true, user_id: true, role: true, status: true, invited_at: true },
-    });
+    await this.assertGalleryRole(gallery.id, userId, role, ['owner']);
+    assertStaffRole(dto.role);
+    const key = { gallery_id: gallery.id, user_id: BigInt(dto.user_id), role: dto.role };
+    const select = { id: true, gallery_id: true, user_id: true, role: true, status: true, invited_at: true };
+    const existing = await this.prisma.gallery_staff.findFirst({ where: key, select });
+    if (existing?.status === 'active') return existing;
+
+    const invitation = { status: 'active', invited_at: new Date(), invited_by: BigInt(userId), updated_at: new Date() };
+    return existing
+      ? this.prisma.gallery_staff.update({ where: { id: existing.id }, data: { ...invitation, accepted_at: null }, select })
+      : this.prisma.gallery_staff.create({ data: { ...key, ...invitation, created_at: new Date() }, select });
   }
 
-  async updateStaff(idOrSlug: string, staffId: number, _userId: number, role: string, dto: { role?: string; status?: string }) {
-    if (role !== 'admin' && role !== 'operator') throw new ForbiddenException('Insufficient permissions');
+  async updateStaff(idOrSlug: string, staffId: number, userId: number, role: string, dto: { role: string }) {
     const gallery = await this.getGallery(idOrSlug);
+    await this.assertGalleryRole(gallery.id, userId, role, ['owner', 'manager']);
+    assertStaffRole(dto.role);
     const staff = await this.prisma.gallery_staff.findFirst({ where: { id: BigInt(staffId), gallery_id: gallery.id } });
     if (!staff) throw new NotFoundException(`Staff member ${staffId} not found`);
     return this.prisma.gallery_staff.update({
       where: { id: staff.id },
-      data: dto as any,
+      data: { role: dto.role, updated_at: new Date() },
       select: { id: true, role: true, status: true, updated_at: true },
     });
   }
 
-  async removeStaff(idOrSlug: string, staffUserId: number, _userId: number, role: string) {
-    if (role !== 'admin' && role !== 'operator') throw new ForbiddenException('Insufficient permissions');
+  /** Revokes every role of the user in the gallery. The rows stay as history. */
+  async removeStaff(idOrSlug: string, staffUserId: number, userId: number, role: string) {
     const gallery = await this.getGallery(idOrSlug);
-    const staff = await this.prisma.gallery_staff.findFirst({ where: { gallery_id: gallery.id, user_id: BigInt(staffUserId) } });
-    if (!staff) throw new NotFoundException(`Staff member ${staffUserId} not found`);
-    await this.prisma.gallery_staff.delete({ where: { id: staff.id } });
+    await this.assertGalleryRole(gallery.id, userId, role, ['owner']);
+    const active = { gallery_id: gallery.id, status: 'active' };
+    const roles = await this.prisma.gallery_staff.findMany({ where: { ...active, user_id: BigInt(staffUserId) }, select: { role: true } });
+    if (roles.length === 0) throw new NotFoundException(`Staff member ${staffUserId} not found`);
+    if (roles.some((row) => row.role === 'owner')) {
+      const others = await this.prisma.gallery_staff.count({ where: { ...active, role: 'owner', user_id: { not: BigInt(staffUserId) } } });
+      if (others === 0) throw new UnprocessableEntityException('Cannot revoke the last owner of a gallery.');
+    }
+    await this.prisma.gallery_staff.updateMany({
+      where: { ...active, user_id: BigInt(staffUserId) },
+      data: { status: 'revoked', updated_at: new Date() },
+    });
     return { deleted: true };
+  }
+
+  private async assertGalleryRole(galleryId: bigint, userId: number, role: string, allowed: string[]): Promise<void> {
+    if (isStaff(role)) return;
+    const member = await this.prisma.gallery_staff.findFirst({
+      where: { gallery_id: galleryId, user_id: BigInt(userId), status: 'active', role: { in: allowed } },
+      select: { id: true },
+    });
+    if (!member) throw new ForbiddenException('Insufficient permissions');
   }
 
   async listGalleryLots(idOrSlug: string) {

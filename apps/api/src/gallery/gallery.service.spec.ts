@@ -17,14 +17,14 @@
  * GS14 updateStaff — non-admin: throws ForbiddenException
  * GS15 listGalleryLots — returns art lots for gallery
  * GS16 addStaff — admin: creates gallery_staff row with correct gallery_id
- * GS17 removeStaff — found: deletes row and returns { deleted: true }
+ * GS17 removeStaff — found: revokes the roles and returns { deleted: true }
  * GS18 removeStaff — non-admin: throws ForbiddenException
  * GS19 updateStaff — staff not found: throws NotFoundException
  */
 
 import { jest } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
-import { NotFoundException, ForbiddenException } from '@nestjs/common';
+import { NotFoundException, ForbiddenException, UnprocessableEntityException } from '@nestjs/common';
 import { GalleryService } from './gallery.service';
 import { PrismaService } from '../prisma.service';
 
@@ -37,7 +37,7 @@ const STUB_GALLERY = {
 const fn = () => jest.fn() as any;
 const mockPrisma = {
   galleries: { findMany: fn(), findUnique: fn(), count: fn(), create: fn(), update: fn() },
-  gallery_staff: { findMany: fn(), findFirst: fn(), create: fn(), update: fn(), delete: fn() },
+  gallery_staff: { findMany: fn(), findFirst: fn(), count: fn(), create: fn(), update: fn(), updateMany: fn() },
   art_lots: { findMany: fn() },
   $transaction: fn(),
 };
@@ -101,6 +101,7 @@ describe('Phase 0.3V — GalleryService', () => {
   });
 
   it('GS8: updateGallery — non-admin: throws ForbiddenException', async () => {
+    mockPrisma.galleries.findUnique.mockResolvedValueOnce(STUB_GALLERY);
     await expect(svc.updateGallery('test-gallery', 1, 'buyer', { name: 'X' })).rejects.toThrow(ForbiddenException);
   });
 
@@ -112,12 +113,13 @@ describe('Phase 0.3V — GalleryService', () => {
   });
 
   it('GS10: addStaff — non-admin: throws ForbiddenException', async () => {
-    await expect(svc.addStaff('test-gallery', 1, 'buyer', { user_id: 2, role: 'agent' })).rejects.toThrow(ForbiddenException);
+    mockPrisma.galleries.findUnique.mockResolvedValueOnce(STUB_GALLERY);
+    await expect(svc.addStaff('test-gallery', 1, 'buyer', { user_id: 2, role: 'curator' })).rejects.toThrow(ForbiddenException);
   });
 
   it('GS11: removeStaff — staff not found: throws NotFoundException', async () => {
     mockPrisma.galleries.findUnique.mockResolvedValueOnce(STUB_GALLERY);
-    mockPrisma.gallery_staff.findFirst.mockResolvedValueOnce(null);
+    mockPrisma.gallery_staff.findMany.mockResolvedValueOnce([]);
     await expect(svc.removeStaff('test-gallery', 99, 1, 'admin')).rejects.toThrow(NotFoundException);
   });
 
@@ -131,13 +133,14 @@ describe('Phase 0.3V — GalleryService', () => {
   it('GS13: updateStaff — admin: updates staff member', async () => {
     mockPrisma.galleries.findUnique.mockResolvedValueOnce(STUB_GALLERY);
     mockPrisma.gallery_staff.findFirst.mockResolvedValueOnce({ id: BigInt(1), gallery_id: STUB_GALLERY.id });
-    mockPrisma.gallery_staff.update.mockResolvedValueOnce({ id: BigInt(1), role: 'senior', status: 'active' });
-    const result = await svc.updateStaff('test-gallery', 1, 1, 'admin', { role: 'senior' });
-    expect(result.role).toBe('senior');
+    mockPrisma.gallery_staff.update.mockResolvedValueOnce({ id: BigInt(1), role: 'finance', status: 'active' });
+    const result = await svc.updateStaff('test-gallery', 1, 1, 'admin', { role: 'finance' });
+    expect(result.role).toBe('finance');
   });
 
   it('GS14: updateStaff — non-admin: throws ForbiddenException', async () => {
-    await expect(svc.updateStaff('test-gallery', 1, 1, 'artist', { role: 'senior' })).rejects.toThrow(ForbiddenException);
+    mockPrisma.galleries.findUnique.mockResolvedValueOnce(STUB_GALLERY);
+    await expect(svc.updateStaff('test-gallery', 1, 1, 'artist', { role: 'finance' })).rejects.toThrow(ForbiddenException);
   });
 
   it('GS15: listGalleryLots — returns art lots for gallery', async () => {
@@ -159,20 +162,20 @@ describe('Phase 0.3V — GalleryService', () => {
     expect(result.role).toBe('curator');
   });
 
-  it('GS17: removeStaff — found: deletes row and returns { deleted: true }', async () => {
+  it('GS17: removeStaff — found: revokes the roles and returns { deleted: true }', async () => {
     mockPrisma.galleries.findUnique.mockResolvedValueOnce(STUB_GALLERY);
-    mockPrisma.gallery_staff.findFirst.mockResolvedValueOnce({ id: BigInt(5), gallery_id: BigInt(1), user_id: BigInt(20) });
-    mockPrisma.gallery_staff.delete.mockResolvedValueOnce({});
+    mockPrisma.gallery_staff.findMany.mockResolvedValueOnce([{ role: 'curator' }]);
     const result = await svc.removeStaff('test-gallery', 20, 1, 'admin');
-    expect(mockPrisma.gallery_staff.delete).toHaveBeenCalledTimes(1);
-    const arg = mockPrisma.gallery_staff.delete.mock.calls[0][0] as any;
-    expect(arg.where.id).toEqual(BigInt(5));
+    expect(mockPrisma.gallery_staff.updateMany.mock.calls[0][0]).toMatchObject({
+      where: { gallery_id: BigInt(1), user_id: BigInt(20), status: 'active' }, data: { status: 'revoked' },
+    });
     expect(result.deleted).toBe(true);
   });
 
   it('GS18: removeStaff — non-admin: throws ForbiddenException', async () => {
+    mockPrisma.galleries.findUnique.mockResolvedValueOnce(STUB_GALLERY);
     await expect(svc.removeStaff('test-gallery', 20, 1, 'buyer')).rejects.toThrow(ForbiddenException);
-    expect(mockPrisma.gallery_staff.delete).not.toHaveBeenCalled();
+    expect(mockPrisma.gallery_staff.updateMany).not.toHaveBeenCalled();
   });
 
   it('GS19: updateStaff — staff not found: throws NotFoundException', async () => {
@@ -180,5 +183,48 @@ describe('Phase 0.3V — GalleryService', () => {
     mockPrisma.gallery_staff.findFirst.mockResolvedValueOnce(null);
     await expect(svc.updateStaff('test-gallery', 999, 1, 'admin', { role: 'curator' })).rejects.toThrow(NotFoundException);
     expect(mockPrisma.gallery_staff.update).not.toHaveBeenCalled();
+  });
+
+  it('GS20: a gallery owner may add, change and remove staff', async () => {
+    mockPrisma.galleries.findUnique.mockResolvedValue(STUB_GALLERY);
+    mockPrisma.gallery_staff.findFirst.mockImplementation(async ({ where }: any) =>
+      where.role?.in ? (where.role.in.includes('owner') ? { id: BigInt(9) } : null) : where.id ? { id: BigInt(5) } : null);
+    mockPrisma.gallery_staff.findMany.mockResolvedValue([{ role: 'sales' }]);
+    await svc.addStaff('test-gallery', 7, 'buyer', { user_id: 20, role: 'sales' });
+    await svc.updateStaff('test-gallery', 5, 7, 'buyer', { role: 'finance' });
+    await svc.removeStaff('test-gallery', 20, 7, 'buyer');
+    expect(mockPrisma.gallery_staff.create).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.gallery_staff.update).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.gallery_staff.updateMany).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.gallery_staff.findFirst.mock.calls[0][0].where)
+      .toEqual({ gallery_id: BigInt(1), user_id: BigInt(7), status: 'active', role: { in: ['owner'] } });
+    // Owning a gallery does not make somebody its manager.
+    await expect(svc.updateGallery('test-gallery', 7, 'buyer', { name: 'x' })).rejects.toThrow(ForbiddenException);
+  });
+
+  it('GS21: a manager may update the gallery, but not its status', async () => {
+    mockPrisma.galleries.findUnique.mockResolvedValue(STUB_GALLERY);
+    mockPrisma.gallery_staff.findFirst.mockResolvedValue({ id: BigInt(9) });
+    await svc.updateGallery('test-gallery', 7, 'buyer', { name: 'x', stripe_account_id: 'acct_other' } as any);
+    expect(mockPrisma.galleries.update.mock.calls[0][0].data).not.toHaveProperty('stripe_account_id');
+    await expect(svc.updateGallery('test-gallery', 7, 'buyer', { status: 'inactive' })).rejects.toThrow(UnprocessableEntityException);
+    expect(mockPrisma.galleries.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('GS22: adding a revoked member activates the same row', async () => {
+    mockPrisma.galleries.findUnique.mockResolvedValue(STUB_GALLERY);
+    mockPrisma.gallery_staff.findFirst.mockResolvedValue({ id: BigInt(5), status: 'revoked' });
+    await svc.addStaff('test-gallery', 1, 'admin', { user_id: 20, role: 'sales' });
+    expect(mockPrisma.gallery_staff.create).not.toHaveBeenCalled();
+    expect(mockPrisma.gallery_staff.update.mock.calls[0][0]).toMatchObject({ where: { id: BigInt(5) }, data: { status: 'active' } });
+  });
+
+  it('GS23: the last owner cannot be removed, and unknown roles are refused', async () => {
+    mockPrisma.galleries.findUnique.mockResolvedValue(STUB_GALLERY);
+    mockPrisma.gallery_staff.findMany.mockResolvedValue([{ role: 'owner' }]);
+    mockPrisma.gallery_staff.count.mockResolvedValue(0);
+    await expect(svc.removeStaff('test-gallery', 20, 1, 'admin')).rejects.toThrow(UnprocessableEntityException);
+    await expect(svc.addStaff('test-gallery', 1, 'admin', { user_id: 2, role: 'agent' })).rejects.toThrow(UnprocessableEntityException);
+    expect(mockPrisma.gallery_staff.updateMany).not.toHaveBeenCalled();
   });
 });

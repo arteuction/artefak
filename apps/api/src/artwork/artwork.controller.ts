@@ -1,6 +1,9 @@
 import { Controller, Get, Post, Patch, Param, Query, Body, UseGuards, HttpCode, ParseIntPipe } from '@nestjs/common';
 import { ApiOperation, ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/optional-jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { ArtworkService, ArtworksQuery } from './artwork.service';
@@ -17,9 +20,10 @@ export class ArtworkController {
   }
 
   @Get(':artwork')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get artwork by ID or slug' })
-  show(@Param('artwork') artwork: string) {
-    return this.artworkService.getArtwork(artwork);
+  show(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.getVisibleArtwork(artwork, user);
   }
 
   @Get(':artwork/lots')
@@ -30,7 +34,8 @@ export class ArtworkController {
 
   @Post()
   @HttpCode(201)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('artist', 'admin', 'operator')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create artwork' })
   store(@CurrentUser() user: AuthenticatedUser, @Body() body: { title: string; slug: string; medium?: string; description?: string; year_created?: number; dimensions?: string }) {
@@ -55,9 +60,10 @@ export class ArtworkController {
   }
 
   @Get(':artwork/evidence')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List evidence for artwork' })
-  listEvidence(@Param('artwork') artwork: string) {
-    return this.artworkService.listEvidence(artwork);
+  listEvidence(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.listEvidence(artwork, user);
   }
 
   @Post(':artwork/evidence')
@@ -66,13 +72,14 @@ export class ArtworkController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Submit evidence for artwork' })
   createEvidence(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { type: string; issuer?: string; notes?: string }) {
-    return this.artworkService.createEvidence(artwork, user.id, body);
+    return this.artworkService.createEvidence(artwork, user.id, user.role, body);
   }
 
   @Get(':artwork/sdg-claims')
+  @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'List SDG claims for artwork' })
-  listSdgClaims(@Param('artwork') artwork: string) {
-    return this.artworkService.listSdgClaims(artwork);
+  listSdgClaims(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser | null) {
+    return this.artworkService.listSdgClaims(artwork, user);
   }
 
   @Post(':artwork/sdg-claims')
@@ -81,7 +88,7 @@ export class ArtworkController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create SDG claim for artwork' })
   createSdgClaim(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { sdg_number: number; rationale: string }) {
-    return this.artworkService.createSdgClaim(artwork, user.id, body);
+    return this.artworkService.createSdgClaim(artwork, user.id, user.role, body);
   }
 
   @Get(':artwork/linked-art')
@@ -130,7 +137,7 @@ export class ArtworkController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create revision for artwork' })
   createRevision(@Param('artwork') artwork: string, @CurrentUser() user: AuthenticatedUser, @Body() body: { title: string; medium?: string; description?: string; reason?: string }) {
-    return this.artworkService.createRevision(artwork, user.id, body);
+    return this.artworkService.createRevision(artwork, user.id, user.role, body);
   }
 
   @Post(':artwork/revisions/:revision/activate')

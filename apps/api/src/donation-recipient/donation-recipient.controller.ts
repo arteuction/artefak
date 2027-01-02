@@ -4,6 +4,8 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 import { DonationRecipientService } from './donation-recipient.service';
 
 @ApiTags('donation-recipients')
@@ -28,7 +30,8 @@ export class DonationRecipientController {
 
   @Post()
   @HttpCode(201)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin', 'operator')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create donation recipient (admin)' })
   store(@Body() body: { name: string; legal_type?: string; eligibility_basis?: string; deduction_bps?: number }) {
@@ -36,7 +39,8 @@ export class DonationRecipientController {
   }
 
   @Patch(':donationRecipient')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin', 'operator')
   @ApiBearerAuth()
   @HttpCode(200)
   @ApiOperation({ summary: 'Update donation recipient (admin)' })

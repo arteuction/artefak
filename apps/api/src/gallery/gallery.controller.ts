@@ -1,9 +1,12 @@
 import { Controller, Get, Post, Patch, Delete, Param, Query, Body, UseGuards, HttpCode, ParseIntPipe } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RolesGuard } from '../auth/roles.guard';
+import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { GalleryService, GalleriesQuery } from './gallery.service';
+import type { GalleryUpdate } from './gallery.service';
 
 @ApiTags('galleries')
 @Controller('galleries')
@@ -42,7 +45,8 @@ export class GalleryController {
 
   @Post()
   @HttpCode(201)
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin', 'operator')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create a gallery' })
   create(@CurrentUser() _user: AuthenticatedUser, @Body() dto: { name: string; slug: string; type?: string; website?: string; contact_email?: string; legal_name?: string }) {
@@ -56,7 +60,7 @@ export class GalleryController {
   update(
     @Param('gallery') gallery: string,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: { name?: string; website?: string; contact_email?: string; legal_name?: string },
+    @Body() dto: GalleryUpdate,
   ) {
     return this.galleryService.updateGallery(gallery, user.id, user.role, dto);
   }
@@ -82,7 +86,7 @@ export class GalleryController {
     @Param('gallery') gallery: string,
     @Param('staffMember', ParseIntPipe) staffId: number,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: { role?: string; status?: string },
+    @Body() dto: { role: string },
   ) {
     return this.galleryService.updateStaff(gallery, staffId, user.id, user.role, dto);
   }
