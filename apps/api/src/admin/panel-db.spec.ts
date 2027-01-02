@@ -54,6 +54,9 @@ describeWithDb('Admin pages on MariaDB', () => {
         `DELETE FROM admin_audit_log WHERE actor_id IN ${users}`,
         `DELETE FROM disputes WHERE opened_by IN ${users}`,
         `DELETE FROM consignments WHERE owner_id IN ${users}`,
+        `DELETE FROM sell_now_offers WHERE buyer_id IN ${users}`,
+        `DELETE FROM auction_fulfillments WHERE winner_user_id IN ${users}`,
+        `DELETE FROM bids WHERE user_id IN ${users}`,
         `DELETE FROM auction_items WHERE auction_id IN (SELECT id FROM auctions WHERE slug LIKE '${P}-%')`,
         `DELETE FROM art_lots WHERE consignor_id IN ${users}`,
         `DELETE FROM artwork_evidence WHERE artwork_id IN (SELECT id FROM artworks WHERE slug LIKE '${P}-%')`,
@@ -141,6 +144,29 @@ describeWithDb('Admin pages on MariaDB', () => {
     });
     expect((await panel.lots({ q: `${P} sea`, status: 'active' })).data).toEqual([]);
     await expect(panel.lots({ status: 'gone' })).rejects.toThrow('status must be one of');
+  });
+
+  it('lists what was sold, with the buyer, the price and the address', async () => {
+    const lot = await db.art_lots.create({ data: { artwork_id: stone, consignor_id: ana, status: 'sold', sale_mode: 'hybrid', currency: 'EUR' } });
+    const auction = await db.auction.create({ data: { title: `${P} Done`, slug: `${P}-done`, starts_at: new Date(), ends_at: new Date(), status: 'closed' } });
+    const item = await db.auctionItem.create({ data: { auction_id: auction.id, art_lot_id: lot.id, lot_number: 4, status: 'sold', fulfillment_status: 'preparing' } });
+    const bid = await db.bid.create({ data: { auction_item_id: item.id, user_id: boss, amount_cents: 7000n, status: 'accepted' } });
+    await db.auctionItem.update({ where: { id: item.id }, data: { winning_bid_id: bid.id } });
+    await db.auctionItem.create({ data: { auction_id: auction.id, art_lot_id: (await db.art_lots.create({ data: { artwork_id: sea, consignor_id: ana, status: 'unsold', sale_mode: 'auction' } })).id, lot_number: 5, status: 'passed' } });
+    await db.auction_fulfillments.create({ data: { auction_item_id: item.id, winner_user_id: boss, shipping_name: `${P} Receiver`, shipping_line1: 'Street 1', shipping_city: 'Sofia', shipping_postal_code: '1000', shipping_country: 'BG' } });
+    const people = { buyer: { id: boss, name: `${P} Boss`, email: `${P}-Boss@test.invalid` }, seller: { id: ana, name: `${P} Ana`, email: `${P}-Ana@test.invalid` }, gallery: null, artwork: { id: stone, title: `${P} Stone`, slug: `${P}-Stone` } };
+    for (const q of [`${P} stone`, `${P} boss`, `${P} receiver`])
+      expect((await panel.deliveries({ q })).data).toEqual([expect.objectContaining({ ...people, id: item.id, lot_number: 4, fulfillment_status: 'preparing', price_cents: 7000n, currency: 'EUR', delivery: expect.objectContaining({ shipping_city: 'Sofia' }) })]);
+    expect((await panel.deliveries({ q: `${P} stone`, fulfillment_status: 'shipped' })).data).toEqual([]);
+    expect((await panel.deliveries({ q: `${P} sea` })).data).toEqual([]); // not sold
+    await expect(panel.deliveries({ fulfillment_status: 'none' })).rejects.toThrow('must be one of');
+
+    const offer = { art_lot_id: lot.id, buyer_id: boss, offered_price_cents: 900n, currency: 'EUR' };
+    const sale = await db.sell_now_offers.create({ data: { ...offer, agreed_price_cents: 950n, status: 'paid' } });
+    await db.sell_now_offers.create({ data: { ...offer, status: 'rejected' } });
+    expect((await panel.directSales({ q: `${P} stone` })).data).toEqual([expect.objectContaining({ ...people, id: sale.id, status: 'paid', price_cents: 950n })]);
+    expect((await panel.directSales({ q: `${P} boss`, status: 'closed' })).data).toEqual([]);
+    await expect(panel.directSales({ status: 'submitted' })).rejects.toThrow('must be one of');
   });
 
   it('lists consignments with the people, and everybody else sees only their own', async () => {
