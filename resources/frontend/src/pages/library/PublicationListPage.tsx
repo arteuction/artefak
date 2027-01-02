@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { PaginatedResponse, Publication } from '@/lib/api';
 import { Badge, EmptyState, Spinner } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 function formatEur(cents: number, currency = 'EUR'): string {
     return new Intl.NumberFormat('en-GB', { style: 'currency', currency }).format(cents / 100);
@@ -60,6 +61,7 @@ function PublicationCard({ pub }: { pub: Publication }) {
 }
 
 export default function PublicationListPage() {
+    useDocTitle('Books');
     const { data, isLoading } = useQuery({
         queryKey: ['publications'],
         queryFn: async () => {

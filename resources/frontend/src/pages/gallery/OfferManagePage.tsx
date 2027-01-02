@@ -8,6 +8,7 @@ import { api } from '@/lib/api';
 import type { PaginatedResponse, SellNowOffer } from '@/lib/api';
 import { useAuth } from '@/context/AuthContext';
 import { Badge, Button, EmptyState, Input, Spinner } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 const STATUS_VARIANT: Record<string, 'default' | 'live' | 'sold' | 'draft' | 'auction'> = {
     submitted:  'auction',
@@ -118,6 +119,7 @@ function CounterOfferForm({
 }
 
 export default function OfferManagePage() {
+    useDocTitle('Offers received');
     const { user } = useAuth();
     const queryClient = useQueryClient();
     const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -154,7 +156,7 @@ export default function OfferManagePage() {
 
     return (
         <div>
-            <h1 className="text-3xl font-semibold mb-6">Offers to manage</h1>
+            <h1 className="text-3xl font-semibold mb-6">Offers received</h1>
 
             {isLoading && (
                 <div className="flex justify-center py-16">
@@ -205,7 +207,7 @@ export default function OfferManagePage() {
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                     <Badge variant={STATUS_VARIANT[offer.status] ?? 'default'}>
-                                        {STATUS_LABEL[offer.status] ?? offer.status}
+                                        {offer.refunded ? 'Refunded' : STATUS_LABEL[offer.status] ?? offer.status}
                                     </Badge>
                                     {offer.status === 'submitted' && (
                                         <button

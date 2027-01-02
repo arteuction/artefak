@@ -6,9 +6,11 @@ import { errorMessage } from '@/lib/errors';
 import { isStatus } from '@/lib/session';
 import { useAuth } from '@/context/AuthContext';
 import { Spinner } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 /** Opened from the link in the confirmation e-mail. */
 export default function VerifyEmailPage() {
+    useDocTitle('Confirm your e-mail address');
     const token = useSearchParams()[0].get('token');
     const { user, refresh } = useAuth();
 

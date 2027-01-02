@@ -360,6 +360,9 @@ describeWithDb('Sell-now on MariaDB', () => {
       await expect(svc.saveAddress(id, buyer.id, address)).rejects.toThrow('refunded');
       await expect(svc.ship(id, { carrier: 'Speedy', tracking_number: 'T-1' })).rejects.toThrow('refunded');
       expect((await new ProfileService(db).getMyOffers(buyer.id)).data.find((offer) => offer.id === BigInt(id))).toMatchObject({ refunded: true });
+      const sold = (await new ProfileService(db).getGalleryOffers(seller.id)).data.find((offer) => offer.id === BigInt(id));
+      expect(sold).toMatchObject({ refunded: true });
+      for (const secret of ['delivery', 'stripe_payment_intent_id']) expect(sold).not.toHaveProperty(secret);
     } finally { await db.settlements.delete({ where: { id: settlement.id } }); }
   });
 

@@ -130,7 +130,7 @@ describe('OfferManagePage — empty state', () => {
         mockGet.mockResolvedValue(makePaginatedResponse([]));
         render(<Wrapper><OfferManagePage /></Wrapper>);
         await waitFor(() => screen.getByText(/no offers/i));
-        expect(screen.getByRole('heading', { name: /offers to manage/i })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: /offers received/i })).toBeInTheDocument();
     });
 });
 
@@ -181,6 +181,13 @@ describe('OfferManagePage — status badges', () => {
         render(<Wrapper><OfferManagePage /></Wrapper>);
         await waitFor(() => screen.getByText('Черноморски залез'));
         expect(screen.getByText(label)).toBeInTheDocument();
+    });
+
+    it('a sale whose payment was given back is not shown as paid', async () => {
+        mockGet.mockResolvedValue(makePaginatedResponse([makeOffer({ status: 'paid', refunded: true })]));
+        render(<Wrapper><OfferManagePage /></Wrapper>);
+        expect(await screen.findByText('Refunded')).toBeInTheDocument();
+        expect(screen.queryByText('Paid')).not.toBeInTheDocument();
     });
 });
 

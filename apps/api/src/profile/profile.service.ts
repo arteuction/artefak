@@ -118,11 +118,10 @@ export class ProfileService {
   async getMyOffers(userId: number, page = 1, perPage = 20) {
     const offers = await this.offers({ buyer_id: BigInt(userId) }, page, perPage);
     const sales = await this.prisma.sell_now_offers.findMany({
-      where: { id: { in: offers.data.map(({ id }) => id) } }, select: { id: true, stripe_payment_intent_id: true, delivery: DELIVERY },
+      where: { id: { in: offers.data.map(({ id }) => id) } }, select: { id: true, delivery: DELIVERY },
     });
-    const refunded = await this.refunded(sales.flatMap((sale) => sale.stripe_payment_intent_id ?? []));
-    const more = new Map(sales.map(({ id, delivery, stripe_payment_intent_id: payment }) => [id, { delivery, refunded: refunded.has(payment ?? '') }]));
-    return { ...offers, data: offers.data.map((offer) => ({ ...offer, ...more.get(offer.id) })) };
+    const deliveries = new Map(sales.map(({ id, delivery }) => [id, delivery]));
+    return { ...offers, data: offers.data.map((offer) => ({ ...offer, delivery: deliveries.get(offer.id) ?? null })) };
   }
 
   /** Offers on the lots that the user sells. The address of a buyer is not for the seller. */
@@ -143,11 +142,12 @@ export class ProfileService {
       where, orderBy: [{ created_at: 'desc' }],
       select: {
         id: true, art_lot_id: true, buyer_id: true, offered_price_cents: true, counter_price_cents: true, agreed_price_cents: true,
-        currency: true, status: true, expires_at: true, notes: true, created_at: true, updated_at: true,
+        currency: true, status: true, expires_at: true, notes: true, created_at: true, updated_at: true, stripe_payment_intent_id: true,
         art_lots: { select: { artworks: { select: { id: true, title: true, slug: true } } } },
       },
     }, { page, per_page });
-    return { data: data.map(({ art_lots, ...offer }) => ({ ...offer, artwork: art_lots.artworks })), meta };
+    const refunded = await this.refunded(data.flatMap((offer) => offer.stripe_payment_intent_id ?? []));
+    return { data: data.map(({ art_lots, stripe_payment_intent_id: payment, ...offer }) => ({ ...offer, artwork: art_lots.artworks, refunded: refunded.has(payment ?? '') })), meta };
   }
 
   /** The auction lots that the user won, with what is left for them to do. */

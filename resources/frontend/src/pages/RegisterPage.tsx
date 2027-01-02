@@ -5,8 +5,10 @@ import { register } from '@/lib/auth';
 import { errorMessage } from '@/lib/errors';
 import { useAuth } from '@/context/AuthContext';
 import { Button, Input } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 export default function RegisterPage() {
+    useDocTitle('Create an account');
     const [form, setForm] = useState({ name: '', email: '', password: '' });
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);

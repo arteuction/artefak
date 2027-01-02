@@ -119,7 +119,7 @@ export type SellNowOffer = {
     artwork?: { id: number; title: string; slug: string };
     /** Only in the list of the buyer. */
     delivery?: Delivery | null;
-    /** The whole payment was given back. Only in the list of the buyer. */
+    /** The whole payment was given back. */
     refunded?: boolean;
 };
 

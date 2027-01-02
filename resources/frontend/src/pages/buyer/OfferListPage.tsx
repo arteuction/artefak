@@ -10,6 +10,7 @@ import DeliveryAddress from '@/components/DeliveryAddress';
 import Pages from '@/components/Pages';
 import ReportProblem from '@/components/ReportProblem';
 import { Badge, Button, EmptyState, Spinner } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 const STATUS_VARIANT: Record<string, 'default' | 'live' | 'sold' | 'draft' | 'auction'> = {
     submitted:  'default',
@@ -124,6 +125,7 @@ function purchase({ status, delivery, refunded }: SellNowOffer): string | null {
 }
 
 export default function OfferListPage() {
+    useDocTitle('My offers');
     const payment = useSearchParams()[0].get('payment'); // set when Stripe sends the buyer back
     const { user } = useAuth();
     const queryClient = useQueryClient();
@@ -157,7 +159,7 @@ export default function OfferListPage() {
     }
 
     return (
-        <div>
+        <div className="max-w-3xl">
             <h1 className="text-3xl font-semibold mb-6">My offers</h1>
 
             {payment === 'success' && (

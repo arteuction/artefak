@@ -4,8 +4,10 @@ import { api } from '@/lib/api';
 import type { Artwork, PaginatedResponse } from '@/lib/api';
 import ArtworkCard from '@/components/ArtworkCard';
 import { Button, EmptyState, Input, Spinner } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 export default function ArtworkListPage() {
+    useDocTitle('Artworks');
     const [page, setPage] = useState(1);
     const [search, setSearch] = useState('');
     const [medium, setMedium] = useState('');

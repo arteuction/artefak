@@ -5,6 +5,7 @@ import { api, placeText } from '@/lib/api';
 import type { Auction, PaginatedResponse } from '@/lib/api';
 import { Badge, Button, EmptyState, Spinner } from '@/components/ui';
 import { useJsonLd } from '@/lib/useJsonLd';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 const AUCTION_STATUS_VARIANT: Record<string, 'live' | 'auction' | 'draft'> = {
     live:      'live',
@@ -28,6 +29,7 @@ function formatDateRange(start: string | null, end: string | null): string {
 }
 
 export default function AuctionListPage() {
+    useDocTitle('Auctions');
     const [page, setPage] = useState(1);
     // The list has the announced and running auctions. Those that are over have to be asked for.
     const [past, setPast] = useState(false);

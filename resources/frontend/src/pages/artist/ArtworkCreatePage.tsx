@@ -4,6 +4,7 @@ import { useMutation } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/errors';
 import { Button, Input } from '@/components/ui';
+import { useDocTitle } from '@/lib/useDocTitle';
 
 type CreateArtworkPayload = {
     title: string;
@@ -23,6 +24,7 @@ const TEXTAREA_CLASS =
     'w-full rounded-[var(--radius-sm)] border border-[var(--color-border)] px-3 py-2 text-sm bg-[var(--color-bg)] text-[var(--color-text)] focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)]';
 
 export default function ArtworkCreatePage() {
+    useDocTitle('New artwork');
     const navigate = useNavigate();
     const [form, setForm] = useState<CreateArtworkPayload>({
         title: '',
