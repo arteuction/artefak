@@ -18,7 +18,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Field | Value |
 |---|---|
 | `origin/main` | `3d2f30bc`: PRs #50, #41, #34 and #32 were merged on 2026-12-31. No deployment was started in GitHub since |
-| Open pull requests, in this order | #72, #35 to #40, #42 to #49, #51 to #71, #73 to #75, and the one with this file. Each is stacked on the one before. #72 is #33 again, which was merged into an old branch and not into `main` |
+| Open pull requests, in this order | #72, #35 to #40, #42 to #49, #51 to #71, and all from #73 on. Each is stacked on the one before. #72 is #33 again, which was merged into an old branch and not into `main` |
 | How to merge | From the lowest up. "Delete branch" after each merge, so that GitHub points the next pull request to `main` |
 | Workflows | `ci.yml`, `deploy.yml`, `security.yml`, `staging.yml` |
 
@@ -31,7 +31,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Accounts and permissions | Works. JWT with rotating refresh tokens, passwords of Laravel users, 12 policies. A forgotten password can be changed with a link from an e-mail; Laravel has no such thing. People change their name, password and address, download their data and delete their account on `/account` |
 | Auctions | Works: bids with a reserved card payment, automatic bids (off by default), reserve price, closing, winners |
 | Stripe | Checkout, bids with 3-D Secure, transfers, refunds, reversals, payouts of connected accounts. Webhook events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `payment_intent.*` (3), `charge.refunded`, `refund.*` (3), `payout.*` (3) |
-| Settlement | The same amounts as Laravel in 1,200 cases (`tests/Fixtures/settlement-vectors.json`). Not compared with real past sales |
+| Settlement | The same amounts as Laravel in 1,200 cases (`tests/Fixtures/settlement-vectors.json`). Not compared with real past sales yet: `check-sales.js` does it |
 | Scheduled work | 10 jobs, everything that Laravel schedules. No BullMQ: rows in the database with a lease |
 | Images and book files | Signed uploads, checked images with public copies |
 | Search | Full-text index of MariaDB, the same as Laravel in production. No search server |
@@ -41,7 +41,7 @@ Domain-by-domain ownership: `DOMAIN_OWNERSHIP_MATRIX.md`. Migration scope and ga
 | Becoming an artist | A buyer describes themselves and applies, the staff decides, and an approval gives the role `artist`. Before, nobody could become an artist on the new website |
 | Pages for sellers | An artist puts a work up for sale, follows it, takes it back, and decides about a bid below the reserve price. No "buy now" button yet: buyers can only make offers |
 | A new installation without Laravel | `docker-compose.nestjs.yml`. CI starts it and uses it from outside. For trying out; a server needs its own settings |
-| Before the move | `node dist/commands/check-data.js` only reads an existing database and says what has to be done first. `process-event.js` processes a stored event from Stripe once more, for a sale without a settlement. Never used on production |
+| Before the move | `node dist/commands/check-data.js` only reads an existing database and says what has to be done first. `process-event.js` processes a stored event from Stripe once more, for a sale without a settlement. `check-sales.js` calculates all past sales and refunds again and compares them, and only reads. Never used on production |
 | Import of artworks from CSV | `node dist/commands/import-artworks.js` |
 | Answers 501 | The IIIF image service, and confirming a sell-now payment by hand |
 | Admin panel | Pages under `/admin` on the website for all eight Filament resources, and one for alerts and failed work. Admins only. Nobody has worked with them yet |

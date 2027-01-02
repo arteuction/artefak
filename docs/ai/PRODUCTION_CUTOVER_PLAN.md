@@ -94,6 +94,7 @@ For each domain, execute these steps in order. Do not skip steps.
 
 ### Pre-Cutover Checklist (all domains)
 - [ ] `node dist/commands/check-data.js` in `apps/api`, with the address of the production database, says "Nothing stands in the way of the move."
+- [ ] `node dist/commands/check-sales.js` says that all past sales are the same, to the cent (financial domains)
 - [ ] Stage 2 exit criteria met for this domain
 - [ ] Staging integration tests green for this domain
 - [ ] Response comparison (Laravel vs NestJS) shows zero diffs for 48 hours
@@ -199,7 +200,7 @@ Before sign-off on any domain cutover:
 - [ ] Pagination meta (current_page, last_page, total) matches Laravel output
 
 ### Financial (settlement / payout / donation domains only)
-- [ ] 10 randomly selected historical transactions: NestJS output matches Laravel output to the cent
+- [ ] All historical sales and refunds: NestJS output matches Laravel output to the cent (`node dist/commands/check-sales.js`)
 - [ ] Three-ledger invariant: no `ledger_entries` row has a corresponding `donations` or `impact_events` row for the same transaction
 - [ ] No floating-point arithmetic in any amount field (verify via DB type: BIGINT only)
 

@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
-import { Money } from './money';
+import { refundParts } from './refund-split';
 
 /** The refund came before its sale was booked, or the payment does not belong to a sale at all. */
 export class UnknownPayment extends Error {
@@ -126,10 +126,6 @@ export class RefundService {
       });
       if (lines.length === 0) throw new Error(`Settlement ${settlement.id} has no lines to refund.`);
 
-      const cumulative = Money.fromCents(priorSucceeded + p.amountCents, currency).allocate(
-        lines.map((l) => Number(l.amount_cents)),
-      );
-
       const prevLines = await tx.refund_lines.findMany({
         where: { refund_id: { not: refund.id }, refunds: { settlement_id: settlement.id, refund_status: 'succeeded' as any } },
         select: { settlement_line_id: true, amount_cents: true },
@@ -145,9 +141,12 @@ export class RefundService {
         prevByLine.set(k, (prevByLine.get(k) ?? 0) + Number(pl.amount_cents));
       }
 
+      const before = lines.map((line) => prevByLine.get(String(line.id)) ?? 0);
+      const parts  = refundParts(lines.map((line) => Number(line.amount_cents)), before, priorSucceeded, p.amountCents);
+
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        const delta = cumulative[i].cents - (prevByLine.get(String(line.id)) ?? 0);
+        const delta = parts[i];
         if (delta <= 0) continue;
 
         const refundLine = await tx.refund_lines.create({
@@ -209,7 +208,7 @@ export class RefundService {
             data: { status: 'pending', attempt: 0, next_attempt_at: new Date(now.getTime() + 5 * 60_000), updated_at: now },
           });
         } else {
-          const left = Number(line.amount_cents) - cumulative[i].cents;
+          const left = Number(line.amount_cents) - before[i] - delta;
           await tx.refund_lines.update({ where: { id: refundLine.id }, data: { status: 'reversed', updated_at: now } });
           if (left === 0) await tx.settlement_lines.update({ where: { id: line.id }, data: { status: 'canceled' as any, updated_at: now } });
           await tx.transfer_outbox.updateMany({

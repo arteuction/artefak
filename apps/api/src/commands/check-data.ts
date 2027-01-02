@@ -67,6 +67,14 @@ const checks = (marks: boolean): { check: string; blocks: boolean; sql: string; 
     todo: 'The parts of this sale still count as money of the artist and the fund. Use "node dist/commands/process-event.js <number> --again".' },
   { check: 'refunds that have been waiting for days', blocks: false, sql: `SELECT id FROM refunds WHERE refund_status = 'pending' AND created_at < NOW() - INTERVAL 10 DAY`, todo: 'They are not taken from the shares. Look in Stripe. When the money went back, use "node dist/commands/process-event.js <number> --again" with the event charge.refunded of this payment.' },
   { check: 'older events from Stripe that are not finished', blocks: false, sql: `SELECT id FROM webhook_events WHERE status <> 'processed' AND NOT (${UNFINISHED_NOW})`, todo: 'Laravel does not try them again. "node dist/commands/process-event.js <number>" does, also after the move, or says why it is not possible.' },
+  { check: 'shares that were stopped although a part of them is still owed', blocks: false, sql: `
+      SELECT l.id FROM settlement_lines l WHERE l.status = 'canceled' AND l.stripe_account_id IS NOT NULL
+        AND l.amount_cents > (SELECT COALESCE(SUM(p.amount_cents), 0) FROM refund_lines p JOIN refunds r ON r.id = p.refund_id AND r.refund_status = 'succeeded' WHERE p.settlement_line_id = l.id)`,
+    todo: 'A part of the sale was given back, and nothing sends the rest of these shares. Look in Stripe, then somebody has to send it by hand.' },
+  { check: 'refunds that were not taken back from a share that was already sent', blocks: false, sql: `
+      SELECT p.id FROM refund_lines p JOIN refunds r ON r.id = p.refund_id AND r.refund_status = 'succeeded' JOIN settlement_lines l ON l.id = p.settlement_line_id
+      WHERE p.status = 'pending' AND p.amount_cents > 0 AND l.stripe_transfer_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM transfer_reversal_orders o WHERE o.refund_line_id = p.id)`,
+    todo: 'The recipient still has money that the buyer got back, and nothing asks for it. Look in Stripe, then somebody has to take it back by hand.' },
   { check: 'sales whose parts are not the whole', blocks: true, sql: 'SELECT s.id FROM settlements s LEFT JOIN settlement_lines l ON l.settlement_id = s.id GROUP BY s.id, s.gross_cents HAVING COALESCE(SUM(l.amount_cents), 0) <> s.gross_cents', todo: 'Compare the sale with Stripe.' },
   { check: 'sales with more given back than paid', blocks: true, sql: `SELECT s.id FROM settlements s JOIN refunds r ON r.settlement_id = s.id AND r.refund_status = 'succeeded' GROUP BY s.id, s.gross_cents HAVING SUM(r.amount_cents) > s.gross_cents`, todo: 'Compare the refunds with Stripe.' },
 

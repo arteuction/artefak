@@ -513,6 +513,7 @@ Other things are only named, because waiting for them would not help. They can b
 - **Rows that the API refuses**: something for sale, or won and not paid, in another currency than EUR or with a split profile that does not exist or does not fit.
 - **Payments that need a decision**: a paid bid or book without a settlement, a paid offer in another currency than EUR or without an event that says that the money came, an offer that somebody confirmed by hand, and a payment that Stripe reports and that belongs to no paid sale.
 - **What Laravel has given up**: older events from Stripe that are not finished, and refunds that have been waiting for more than 10 days.
+- **Shares of recipients with an account at Stripe**: a share that was stopped although a part of it is still owed, and a refund that was not taken back from a share that was already sent.
 
 **A payment without a settlement**: its event from Stripe counts as processed, so nothing looks at it again, and Stripe sends an old event again only for 15 days (30 with its command line tool). The event is still in `webhook_events`:
 
@@ -521,6 +522,8 @@ Other things are only named, because waiting for them would not help. They can b
 - It only writes down whose money it is. No transfer is made, as for every sale of art or of a book: nothing pays those shares out yet.
 - The sale gets the date of that day. The nightly comparison with Stripe then reports this one day as different, and the admins hear of it for up to 30 days. Do all of them on the same day.
 - The command never takes money: it refuses the event that captures the winning bids of an auction. Nothing writes the settlement of a bid whose money was taken by hand.
+
+**Past sales**: `node dist/commands/check-sales.js` (also read-only, `--from=2026-01-01` for a part of them) calculates every sale and every refund again and compares them with what was written down: the price and the profile with the offer or book, the price with the bid, the shares, each line, each entry of the ledger and the status. It prints numbers of rows and amounts, and ends with 1 when something differs or when there are no sales. It replaces the "10 past transactions" of `PRODUCTION_CUTOVER_PLAN.md` with all of them. It was tried on 390 sales with 774 refunds (180 of them of a few cents) that the code of Laravel wrote in the throwaway database. It does not check how co-authors divide their part, because their shares may have changed since.
 
 The command sees Laravel's queue only when it is in the database. With `QUEUE_CONNECTION=redis`, let the worker finish it first.
 
