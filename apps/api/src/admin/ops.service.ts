@@ -1,6 +1,8 @@
 import { Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { moneyText } from '../common/money-text';
 import { paged, type PageQuery } from '../common/paged';
 import { PrismaService } from '../prisma.service';
+import { nextKey } from '../stripe/idempotency-key';
 
 @Injectable()
 export class OpsService {
@@ -30,23 +32,65 @@ export class OpsService {
    * Gives a failed transfer one more attempt. As in Laravel, the idempotency key changes, because
    * Stripe would answer the old key with the stored failure. The cron first looks for a transfer
    * that an earlier attempt may have created, so this does not pay twice.
+   *
+   * It finds that transfer by external_ref. A row that was tried without one needs a person
+   * who has looked in Stripe and says that there is no transfer.
    */
-  async retryTransfer(id: number) {
+  async retryTransfer(id: number, noTransferAtStripe = false) {
     const row = await this.prisma.transfer_outbox.findUnique({ where: { id: BigInt(id) } });
     if (!row) throw new NotFoundException(`Transfer outbox row #${id} not found.`);
 
     const now = new Date();
+    const unmarked = row.external_ref === null && row.stripe_transfer_id === null && row.attempt > 0;
+    if (row.status === 'failed' && unmarked && !noTransferAtStripe)
+      throw new UnprocessableEntityException(
+        `Row #${id} was tried before without a mark. Look in Stripe for a transfer of ${moneyText(row.amount_cents, row.currency)} to ${row.stripe_account_id}. If there is none, send no_transfer_at_stripe: true.`,
+      );
     const { count } = await this.prisma.transfer_outbox.updateMany({
       where: { id: row.id, status: 'failed' },
       data: {
         status: 'pending',
-        stripe_idempotency_key: `${row.stripe_idempotency_key}_retry_${Math.floor(now.getTime() / 1000)}`,
+        ...(unmarked && { external_ref: `to-${id}-${now.getTime()}` }),
+        stripe_idempotency_key: nextKey(row.stripe_idempotency_key),
         next_attempt_at: now, last_error: null, updated_at: now,
       },
     });
     if (count !== 1)
       throw new UnprocessableEntityException(`Row #${id} has status '${row.status}'; only 'failed' rows can be retried.`);
     return { message: `Row #${id} reset to pending for retry.` };
+  }
+
+  async failedReversals(limit = 50) {
+    const rows = await this.prisma.transfer_reversal_orders.findMany({ where: { status: 'failed' }, orderBy: [{ updated_at: 'desc' }], take: limit });
+    return { data: rows, meta: { count: rows.length } };
+  }
+
+  /**
+   * Gives a reversal that gave up all its attempts again, for example when the recipient has a balance again.
+   * The cron first looks for a reversal that was made already, also by hand in Stripe.
+   */
+  async retryReversal(id: number) {
+    const order = await this.prisma.transfer_reversal_orders.findUnique({ where: { id: BigInt(id) }, select: { id: true, status: true, idempotency_key: true } });
+    if (!order) throw new NotFoundException(`Transfer reversal #${id} not found.`);
+    const now = new Date();
+    const { count } = await this.prisma.transfer_reversal_orders.updateMany({
+      where: { id: order.id, status: 'failed' },
+      data: { status: 'pending', attempt: 0, idempotency_key: nextKey(order.idempotency_key), next_attempt_at: now, last_error: null, updated_at: now },
+    });
+    if (count !== 1) throw new UnprocessableEntityException(`Reversal #${id} has status '${order.status}'; only 'failed' ones can be tried again.`);
+    return { message: `Reversal #${id} will be tried again.` };
+  }
+
+  /** Gives an event that gave up all its attempts again. An e-mail that was sent is not sent twice. */
+  async retryDomainEvent(id: number) {
+    const { count } = await this.prisma.domain_events.updateMany({
+      where: { id: BigInt(id), status: 'failed' },
+      data: { status: 'pending', attempt: 0, next_attempt_at: null, last_error: null, updated_at: new Date() },
+    });
+    if (count === 1) return { message: `Event #${id} will be tried again.` };
+    const event = await this.prisma.domain_events.findUnique({ where: { id: BigInt(id) }, select: { status: true } });
+    if (!event) throw new NotFoundException(`Domain event #${id} not found.`);
+    throw new UnprocessableEntityException(`Event #${id} has status '${event.status}'; only 'failed' events can be tried again.`);
   }
 
   async openReserves(limit = 50) {

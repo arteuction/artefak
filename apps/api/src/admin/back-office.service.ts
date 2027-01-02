@@ -2,6 +2,7 @@ import { Injectable, NotFoundException, UnprocessableEntityException } from '@ne
 import { day, flag, oneOf, optionalText, text, whole } from '../common/input';
 import { filters, paged } from '../common/paged';
 import { PrismaService } from '../prisma.service';
+import { compareWithStripe } from '../settlement/compare-with-stripe';
 import { recordAudit } from './audit';
 
 type Query = Record<string, any>;
@@ -117,24 +118,7 @@ export class BackOfficeService {
     if (end < start) throw new UnprocessableEntityException('period_end must not be before period_start.');
     const received    = BigInt(whole(dto.stripe_received_cents, 'stripe_received_cents', 0));
     const transferred = BigInt(whole(dto.stripe_transferred_cents, 'stripe_transferred_cents', 0));
-
-    const period = { gte: start, lt: new Date(end.getTime() + 864e5) };
-    const [settlements, transfers] = await this.prisma.$transaction([
-      this.prisma.settlements.aggregate({ where: { created_at: period }, _sum: { gross_cents: true }, _count: true }),
-      this.prisma.transfer_outbox.aggregate({ where: { status: 'dispatched', dispatched_at: period }, _sum: { amount_cents: true } }),
-    ]);
-    const gross = BigInt(settlements._sum.gross_cents ?? 0);
-    const paid  = BigInt(transfers._sum.amount_cents ?? 0);
-    const now   = new Date();
-    return { data: await this.prisma.reconciliation_runs.create({
-      data: {
-        period_start: start, period_end: end, run_by: BigInt(actorId),
-        internal_gross_cents: gross, internal_transfer_cents: paid, internal_settlement_count: settlements._count,
-        stripe_received_cents: received, stripe_transferred_cents: transferred,
-        delta_received_cents: gross - received, delta_transferred_cents: paid - transferred, mismatch_count: 0,
-        status: gross === received && paid === transferred ? 'matched' : 'mismatched', completed_at: now, created_at: now, updated_at: now,
-      },
-    }) };
+    return { data: await compareWithStripe(this.prisma, { start, end, received, transferred, runBy: BigInt(actorId) }) };
   }
 
   mismatches(query: Query) {

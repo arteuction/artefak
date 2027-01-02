@@ -3,6 +3,7 @@
  * What those services write is verified on a real database in payments-db.spec.ts.
  */
 import { jest } from '@jest/globals';
+import { UnknownPayment } from './refund.service';
 import { WebhookHandlerService } from './webhook-handler.service';
 
 const fn = () => jest.fn() as any;
@@ -21,9 +22,10 @@ const sellNow  = { execute: fn() };
 const auctions = { execute: fn() };
 const books    = { execute: fn() };
 const payouts  = { record: fn() };
+const stripe   = { listRefunds: fn() };
 
 const svc = new WebhookHandlerService(
-  prisma as any, email as any, refunds as any, sellNow as any, auctions as any, books as any, payouts as any,
+  prisma as any, email as any, refunds as any, sellNow as any, auctions as any, books as any, payouts as any, stripe as any,
 );
 
 function deliver(type: string, object: object, extra: object = {}) {
@@ -122,6 +124,18 @@ describe('WebhookHandlerService', () => {
     expect(lastStatus()).toBe('received');
   });
 
+  it('WH11b: a charge without its refunds, as new Stripe versions send it: they are read from Stripe', async () => {
+    stripe.listRefunds.mockResolvedValueOnce([{ id: 're_a', amount: 100, currency: 'eur', status: 'succeeded' }]);
+    await deliver('charge.refunded', { id: 'ch_1', payment_intent: 'pi_1' });
+    expect(stripe.listRefunds).toHaveBeenCalledWith('ch_1');
+    expect(refunds.process).toHaveBeenCalledWith(expect.objectContaining({ stripeRefundId: 're_a', paymentIntentId: 'pi_1', chargeId: 'ch_1', amountCents: 100 }));
+  });
+
+  it.each([['refund.created', 'pending', 'pending'], ['refund.updated', 'succeeded', 'succeeded'], ['refund.failed', 'failed', 'failed'], ['refund.created', 'requires_action', 'pending']])('WH11c: %s with status %s', async (type, status, stored) => {
+    await deliver(type, { id: 're_1', payment_intent: 'pi_1', charge: 'ch_1', amount: 500, currency: 'eur', status });
+    expect(refunds.process.mock.calls).toEqual([[{ stripeRefundId: 're_1', paymentIntentId: 'pi_1', amountCents: 500, currency: 'EUR', refundStatus: stored, chargeId: 'ch_1', reason: null }]]);
+  });
+
   it('WH11: every refund on a charge is passed on, in order', async () => {
     await deliver('charge.refunded', {
       id: 'ch_1', payment_intent: 'pi_1', refunds: { data: [
@@ -146,6 +160,26 @@ describe('WebhookHandlerService', () => {
       id: 'ch_2', payment_intent: 'pi_x', refunds: { data: [{ id: 're_2', amount: 500 }] },
     })).rejects.toThrow('No settlement found');
     expect(prisma.webhook_events.update.mock.calls.at(-1)[0].data).toMatchObject({ status: 'received', error: 'No settlement found' });
+  });
+
+  it('WH13b: a refund of a payment that is still unknown after a day ends, and an operator is told', async () => {
+    const error = jest.spyOn((svc as any).logger, 'error').mockImplementation(() => undefined);
+    const refund = (created: number) => deliver('refund.created', { id: 're_1', payment_intent: 'pi_x', amount: 500, status: 'succeeded' }, { created });
+    refunds.process.mockRejectedValue(new UnknownPayment('pi_x'));
+    await expect(refund(Date.now() / 1000 - 3600)).rejects.toThrow('No settlement found');
+    expect(lastStatus()).toBe('received');
+    expect(await refund(Date.now() / 1000 - 90_000)).toBe(true);
+    expect(lastStatus()).toBe('failed');
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('pi_x'));
+    refunds.process.mockRejectedValue(new Error('exceeds gross')); // other errors stay errors
+    await expect(refund(Date.now() / 1000 - 90_000)).rejects.toThrow('exceeds gross');
+  });
+
+  it.each(['charge.refunded', 'refund.created', 'refund.failed'])('WH13c: %s of a connected account is not about our sales', async (type) => {
+    await deliver(type, { id: 're_1', payment_intent: 'pi_x', amount: 500 }, { account: 'acct_1' });
+    expect(refunds.process).not.toHaveBeenCalled();
+    expect(stripe.listRefunds).not.toHaveBeenCalled();
+    expect(lastStatus()).toBe('processed');
   });
 
   it('WH14: a payout is recorded only for a connected account', async () => {

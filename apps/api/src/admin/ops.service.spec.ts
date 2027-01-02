@@ -18,6 +18,7 @@ const fn = () => jest.fn() as any;
 const mockPrisma = {
   domain_events: { findMany: fn(), findFirst: fn(), count: fn(), update: fn() },
   transfer_outbox: { findMany: fn(), findUnique: fn(), updateMany: fn(), count: fn() },
+  transfer_reversal_orders: { findUnique: fn(), updateMany: fn() },
   reserves: { findMany: fn(), count: fn() },
   consignments: { count: fn() },
   donor_fiscal_years: { findMany: fn() },
@@ -74,12 +75,24 @@ describe('Phase 0.3V — OpsService', () => {
   });
 
   it('OP5: retryTransfer — failed row: pending again with a new idempotency key', async () => {
-    mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce({ id: 1n, status: 'failed', stripe_idempotency_key: 'k' });
+    mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce({ id: 1n, status: 'failed', attempt: 5, external_ref: 'to-1-1', stripe_idempotency_key: 'k' });
     mockPrisma.transfer_outbox.updateMany.mockResolvedValueOnce({ count: 1 });
     await svc.retryTransfer(1);
     const arg = mockPrisma.transfer_outbox.updateMany.mock.calls[0][0] as any;
     expect(arg.where).toEqual({ id: 1n, status: 'failed' });
     expect(arg.data).toMatchObject({ status: 'pending', stripe_idempotency_key: expect.stringMatching(/^k_retry_\d+$/) });
+    expect(arg.data).not.toHaveProperty('external_ref');
+  });
+
+  it('OP5b: retryTransfer — a row tried without a mark needs a person who has looked in Stripe', async () => {
+    const row = { id: 1n, status: 'failed', attempt: 5, external_ref: null, stripe_transfer_id: null, stripe_account_id: 'acct_1', amount_cents: 4500, currency: 'EUR', stripe_idempotency_key: 'k' };
+    mockPrisma.transfer_outbox.findUnique.mockResolvedValue(row);
+    mockPrisma.transfer_outbox.updateMany.mockClear().mockResolvedValueOnce({ count: 1 });
+    await expect(svc.retryTransfer(1)).rejects.toThrow('a transfer of EUR 45.00 to acct_1');
+    expect(mockPrisma.transfer_outbox.updateMany).not.toHaveBeenCalled();
+    await svc.retryTransfer(1, true);
+    expect((mockPrisma.transfer_outbox.updateMany.mock.calls[0][0] as any).data).toMatchObject({ status: 'pending', external_ref: expect.stringMatching(/^to-1-\d+$/) });
+    mockPrisma.transfer_outbox.findUnique.mockReset();
   });
 
   it('OP6: retryTransfer — 404 when missing, 422 when not failed', async () => {
@@ -88,5 +101,18 @@ describe('Phase 0.3V — OpsService', () => {
     mockPrisma.transfer_outbox.findUnique.mockResolvedValueOnce({ id: 1n, status: 'dispatched', stripe_idempotency_key: 'k' });
     mockPrisma.transfer_outbox.updateMany.mockResolvedValueOnce({ count: 0 });
     await expect(svc.retryTransfer(1)).rejects.toThrow("only 'failed' rows");
+  });
+
+  it('OP7: retryReversal — only a failed one, with a new key each time', async () => {
+    const orders = mockPrisma.transfer_reversal_orders;
+    orders.findUnique.mockResolvedValueOnce(null);
+    await expect(svc.retryReversal(9)).rejects.toThrow('not found');
+    orders.findUnique.mockResolvedValueOnce({ id: 3n, status: 'failed', idempotency_key: 'rev_1_retry_1700000000' });
+    orders.updateMany.mockResolvedValueOnce({ count: 1 });
+    await svc.retryReversal(3);
+    expect(orders.updateMany.mock.calls[0][0]).toMatchObject({ where: { id: 3n, status: 'failed' }, data: { status: 'pending', attempt: 0, idempotency_key: expect.stringMatching(/^rev_1_retry_\d{13}$/) } });
+    orders.findUnique.mockResolvedValueOnce({ id: 3n, status: 'reversed', idempotency_key: 'k' });
+    orders.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(svc.retryReversal(3)).rejects.toThrow("status 'reversed'");
   });
 });

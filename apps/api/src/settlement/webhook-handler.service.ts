@@ -1,9 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma.service';
+import { StripeService } from '../stripe/stripe.service';
 import { EmailService } from '../email/email.service';
 import { ConnectedPayoutService } from './connected-payout.service';
 import { FinalizeBookPurchaseService } from './finalize-book-purchase.service';
-import { RefundService } from './refund.service';
+import { RefundService, UnknownPayment } from './refund.service';
 import { SettleAuctionService } from './settle-auction.service';
 import { SettleSellNowService } from './settle-sell-now.service';
 
@@ -12,6 +13,7 @@ import { SettleSellNowService } from './settle-sell-now.service';
  * Port of Laravel HandleStripeWebhook. Each money path lives in its own service.
  *
  * A failed event goes back to 'received' and the error is rethrown, so it can be retried.
+ * A refund of a payment that we still do not know after a day ends as 'failed'. Operators are told about it.
  */
 @Injectable()
 export class WebhookHandlerService {
@@ -19,6 +21,9 @@ export class WebhookHandlerService {
 
   /** After this long a 'processing' event is taken over: its worker died. */
   private static readonly LEASE_MS = 5 * 60 * 1000;
+
+  /** So long can a refund wait for its sale to be booked. */
+  private static readonly UNKNOWN_PAYMENT_MS = 24 * 60 * 60 * 1000;
 
   constructor(
     private readonly prisma:   PrismaService,
@@ -28,6 +33,7 @@ export class WebhookHandlerService {
     private readonly auctions: SettleAuctionService,
     private readonly books:    FinalizeBookPurchaseService,
     private readonly payouts:  ConnectedPayoutService,
+    private readonly stripe:   StripeService,
   ) {}
 
   /** Returns true when the event is processed, false when another worker holds it. */
@@ -39,7 +45,7 @@ export class WebhookHandlerService {
       where: {
         id,
         OR: [
-          { status: 'received' },
+          { status: { in: ['received', 'failed'] } }, // a failed one can be sent again from the Dashboard of Stripe
           { status: 'processing', updated_at: { lt: new Date(now.getTime() - WebhookHandlerService.LEASE_MS) } },
         ],
       },
@@ -48,9 +54,15 @@ export class WebhookHandlerService {
     const row = await this.prisma.webhook_events.findUnique({ where: { id } });
     if (claimed.count === 0) return row?.status === 'processed';
 
+    const event = JSON.parse(row!.payload);
     try {
-      await this.route(JSON.parse(row!.payload));
+      await this.route(event);
     } catch (err: any) {
+      if (err instanceof UnknownPayment && event.created * 1000 < now.getTime() - WebhookHandlerService.UNKNOWN_PAYMENT_MS) {
+        this.logger.error(`${event.type} ${event.id}: ${err.message} Nothing was booked. Check this payment in Stripe.`);
+        await this.prisma.webhook_events.update({ where: { id }, data: { status: 'failed', error: err.message, updated_at: new Date() } });
+        return true; // asking Stripe to send it again would change nothing
+      }
       await this.prisma.webhook_events.update({
         where: { id },
         data:  { status: 'received', error: err?.message ?? String(err), updated_at: new Date() },
@@ -65,6 +77,9 @@ export class WebhookHandlerService {
   }
 
   private async route(event: any): Promise<void> {
+    // A connected account can have customers of its own. Their refunds are none of our sales.
+    if (event.account && /^(charge\.refunded$|refund\.)/.test(event.type)) return;
+
     switch (event.type) {
       case 'checkout.session.completed':
       case 'checkout.session.async_payment_succeeded':
@@ -79,6 +94,10 @@ export class WebhookHandlerService {
         return;
       case 'charge.refunded':
         return this.handleChargeRefunded(event);
+      case 'refund.created':
+      case 'refund.updated':
+      case 'refund.failed':
+        return this.handleRefund(event.data?.object ?? {}, event.data?.object?.payment_intent, event.id);
       case 'payout.paid':
         return this.handlePayout(event, 'paid');
       case 'payout.failed':
@@ -190,23 +209,32 @@ export class WebhookHandlerService {
 
   // Errors propagate: an out-of-order refund (no settlement yet) must be retried, and a refund
   // that exceeds gross or mismatches currency must not be booked.
+  // Since the Stripe API of 2022-11-15 a charge comes without the list of its refunds.
   private async handleChargeRefunded(event: any): Promise<void> {
     const charge = event.data?.object ?? {};
-    if (!charge.payment_intent) {
+    if (!charge.id || !charge.payment_intent) {
       this.logger.warn(`charge.refunded ${event.id} has no payment_intent — ignored`);
       return;
     }
-    for (const refund of charge.refunds?.data ?? []) {
-      await this.refunds.process({
-        stripeRefundId:  refund.id,
-        paymentIntentId: charge.payment_intent,
-        amountCents:     Number(refund.amount),
-        currency:        String(refund.currency ?? 'EUR').toUpperCase(),
-        refundStatus:    refund.status ?? 'succeeded',
-        chargeId:        charge.id ?? null,
-        reason:          refund.reason ?? null,
-      });
+    for (const refund of charge.refunds?.data ?? await this.stripe.listRefunds(charge.id))
+      await this.handleRefund({ ...refund, charge: charge.id }, charge.payment_intent, event.id);
+  }
+
+  private async handleRefund(refund: any, paymentIntent: any, eventId: string): Promise<void> {
+    const paymentIntentId = paymentIntent?.id ?? paymentIntent;
+    if (!refund.id || !paymentIntentId) {
+      this.logger.warn(`${eventId}: a refund without a payment_intent — ignored`);
+      return;
     }
+    await this.refunds.process({
+      stripeRefundId:  refund.id,
+      paymentIntentId,
+      amountCents:     Number(refund.amount),
+      currency:        String(refund.currency ?? 'EUR').toUpperCase(),
+      refundStatus:    refund.status === 'requires_action' ? 'pending' : refund.status ?? 'succeeded',
+      chargeId:        refund.charge?.id ?? refund.charge ?? null,
+      reason:          refund.reason ?? null,
+    });
   }
 
   private async handlePayout(event: any, status: 'paid' | 'failed' | 'canceled'): Promise<void> {

@@ -6,6 +6,7 @@
  */
 import { jest } from '@jest/globals';
 import { AdminService } from '../admin/admin.service';
+import { OpsService } from '../admin/ops.service';
 import { AuctionModule } from '../auction/auction.module';
 import { BidConcurrencyService } from '../auction/bid-concurrency.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
@@ -40,7 +41,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
   const gateway = { emitBidPlaced: fn(), emitBidOutbid: fn(), emitLotClosed: fn() };
   const stripe = {
     enabled: true, cancelPaymentIntent: fn(), createTransfer: fn(), retrieveTransfer: fn(),
-    findTransferByGroup: fn(), createTransferReversal: fn(),
+    findTransferByGroup: fn(), createTransferReversal: fn(), listReversals: fn(),
   };
 
   beforeAll(async () => {
@@ -52,7 +53,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
 
     bids      = new BidConcurrencyService(db, gateway as any);
     closer    = new CloseAuctionItemService(db, stripe as any, gateway as any);
-    scheduler = new SchedulerService(db, stripe as any, closer);
+    scheduler = new SchedulerService(db, stripe as any, closer, { alert: fn() } as any);
     admin     = new AdminService(db, closer);
     refunds   = new RefundService(db);
     reserves  = new ReserveService(db, closer);
@@ -69,6 +70,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     stripe.findTransferByGroup.mockResolvedValue(null);
+    stripe.listReversals.mockResolvedValue([]);
   });
   afterAll(async () => { await cleanup(); await db.$disconnect(); }, 60_000);
 
@@ -236,16 +238,26 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     expect(results.filter(Boolean)).toEqual(['sold']);
   });
 
-  it('an expired authorization is canceled on Stripe and marked, even if Stripe refuses', async () => {
+  it('an expired authorization is released and marked, but never after the money was taken', async () => {
     const { item } = await openLot();
     await bid(item.id, alice, 1000);
-    await db.bid.updateMany({ where: { auction_item_id: item.id }, data: {
-      stripe_payment_intent_id: `pi_${P}_exp`, payment_status: 'authorized', authorization_expires_at: new Date(Date.now() - 60_000),
-    } });
-    stripe.cancelPaymentIntent.mockRejectedValue(new Error('already canceled'));
+    const set = (data: object) => db.bid.updateMany({ where: { auction_item_id: item.id }, data });
+    const status = async () => (await db.bid.findFirstOrThrow({ where: { auction_item_id: item.id } })).payment_status;
+    await set({ stripe_payment_intent_id: `pi_${P}_exp`, payment_status: 'authorized', authorization_expires_at: new Date(Date.now() - 60_000) });
+
+    stripe.cancelPaymentIntent.mockRejectedValueOnce(new Error('This payment has succeeded'));
     await scheduler.expireBidAuthorizations();
-    expect(stripe.cancelPaymentIntent).toHaveBeenCalledWith(`pi_${P}_exp`);
-    expect(await db.bid.findFirst({ where: { auction_item_id: item.id } })).toMatchObject({ payment_status: 'authorization_expired' });
+    expect(await status()).toBe('authorized');
+
+    // The settlement takes the money while this job waits for Stripe.
+    stripe.cancelPaymentIntent.mockImplementationOnce(async () => { await set({ payment_status: 'captured' }); });
+    await scheduler.expireBidAuthorizations();
+    expect(await status()).toBe('captured');
+
+    await set({ payment_status: 'authorized' });
+    await scheduler.expireBidAuthorizations();
+    expect(stripe.cancelPaymentIntent).toHaveBeenLastCalledWith(`pi_${P}_exp`);
+    expect(await status()).toBe('authorization_expired');
   });
 
   it('admin: publish, open and close an auction', async () => {
@@ -275,7 +287,7 @@ describeWithDb('Lots and transfers on MariaDB', () => {
       lineNow:   () => db.settlement_lines.findUniqueOrThrow({ where: { id: line.id } }),
       outboxNow: () => db.transfer_outbox.findUniqueOrThrow({ where: { id: outbox.id } }),
       due:       () => db.transfer_outbox.update({ where: { id: outbox.id }, data: { next_attempt_at: new Date(Date.now() - 1000) } }),
-      refund:    () => refunds.process({ stripeRefundId: `re_${pi}`, paymentIntentId: pi, amountCents: 10000 }),
+      refund:    (amountCents = 10000, part = '') => refunds.process({ stripeRefundId: `re_${pi}${part}`, paymentIntentId: pi, amountCents }),
     };
   }
 
@@ -329,7 +341,60 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     expect((await sale.lineNow()).status).toBe('reversed');
   });
 
-  it('a refund during a failed transfer stops the retry', async () => {
+  it('a refund during the last attempt, whose answer is lost: the worker looks for the transfer again', async () => {
+    const sale = await settledSale();
+    await db.transfer_outbox.update({ where: { id: sale.outbox.id }, data: { attempt: 4, external_ref: 'to-last' } });
+    await sale.due();
+    stripe.createTransfer.mockImplementationOnce(async () => { await sale.refund(); throw new Error('connection lost'); });
+    await scheduler.dispatchTransferOutbox();
+    const row = await sale.outboxNow();
+    expect(row).toMatchObject({ status: 'pending', attempt: 0, external_ref: 'to-last', stripe_idempotency_key: sale.outbox.stripe_idempotency_key });
+    expect(row.next_attempt_at!.getTime()).toBeGreaterThan(Date.now() + 4 * 60_000); // it may still be on its way
+
+    await sale.due();
+    stripe.findTransferByGroup.mockResolvedValueOnce({ transfer_id: `tr_${sale.pi}`, amount: 4500 });
+    await scheduler.dispatchTransferOutbox();
+    expect(await db.transfer_reversal_orders.count({ where: { stripe_transfer_id: `tr_${sale.pi}`, status: 'pending' } })).toBe(1);
+
+    // If that does not help either, it gives up as usual.
+    const other = await settledSale();
+    await db.transfer_outbox.update({ where: { id: other.outbox.id }, data: { attempt: 4, external_ref: 'to-other' } });
+    await db.settlement_lines.update({ where: { id: other.line.id }, data: { status: 'reversal_pending' } });
+    await other.due();
+    stripe.findTransferByGroup.mockRejectedValueOnce(new Error('no answer'));
+    await scheduler.dispatchTransferOutbox();
+    expect(await other.outboxNow()).toMatchObject({ status: 'failed', next_attempt_at: null });
+  });
+
+  it('a reversal that Stripe refuses can be tried again when the recipient has money', async () => {
+    const sale = await settledSale();
+    await sale.due();
+    stripe.createTransfer.mockResolvedValueOnce({ transfer_id: `tr_${sale.pi}` });
+    await scheduler.dispatchTransferOutbox();
+    await sale.refund();
+    const order = () => db.transfer_reversal_orders.findFirstOrThrow({ where: { stripe_transfer_id: `tr_${sale.pi}` } });
+    const keys = new Set<string>();
+    stripe.createTransferReversal.mockImplementation(async ({ transfer_id, idempotency_key }: any) => {
+      if (transfer_id === `tr_${sale.pi}`) keys.add(idempotency_key);
+      throw Object.assign(new Error('insufficient balance'), { statusCode: 400 });
+    });
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      await db.transfer_reversal_orders.updateMany({ where: { stripe_transfer_id: `tr_${sale.pi}` }, data: { next_attempt_at: null } });
+      await scheduler.dispatchTransferReversals();
+    }
+    expect(await order()).toMatchObject({ status: 'failed', attempt: 5, next_attempt_at: null });
+    expect(keys.size).toBe(5); // Stripe repeats a refusal for the same key
+
+    const operator = new OpsService(db);
+    expect((await operator.failedReversals()).data.map((row) => row.id)).toContain((await order()).id);
+    await operator.retryReversal(Number((await order()).id));
+    stripe.createTransferReversal.mockImplementation(async ({ order_id }: any) => ({ reversal_id: `trr_${order_id}` }));
+    await scheduler.dispatchTransferReversals();
+    expect((await order()).status).toBe('reversed');
+    expect((await sale.lineNow()).status).toBe('reversed');
+  });
+
+  it('a full refund during a failed transfer ends it: nothing was sent, nothing is taken back', async () => {
     const sale = await settledSale();
     await sale.due();
     stripe.createTransfer.mockImplementationOnce(async () => { await sale.refund(); throw new Error('timeout'); });
@@ -337,7 +402,194 @@ describeWithDb('Lots and transfers on MariaDB', () => {
     await sale.due();
     await scheduler.dispatchTransferOutbox();
     expect(stripe.createTransfer).toHaveBeenCalledTimes(1);
-    expect(await sale.outboxNow()).toMatchObject({ status: 'failed', last_error: expect.stringContaining('refunded') });
+    expect(await sale.outboxNow()).toMatchObject({ status: 'canceled', last_error: expect.stringContaining('refunded') });
+    expect((await sale.lineNow()).status).toBe('canceled');
+    expect(await db.refund_lines.count({ where: { settlement_line_id: sale.line.id, status: 'pending' } })).toBe(0);
+  });
+
+  it('a slow run does not lose the mark of a transfer that another run has made', async () => {
+    const [slow, sale] = [await settledSale(), await settledSale()];
+    await slow.due(); await sale.due();
+    await db.transfer_outbox.update({ where: { id: slow.outbox.id }, data: { next_attempt_at: new Date(Date.now() - 60_000) } }); // the first in the list
+
+    let mark = '';
+    stripe.createTransfer.mockImplementation(async ({ idempotency_key, metadata }: any) => {
+      if (idempotency_key.startsWith(slow.pi)) {
+        // Meanwhile a second run sends the other transfer. Stripe makes it, but the answer is lost.
+        await scheduler.dispatchTransferOutbox();
+        await sale.due();
+        return { transfer_id: `tr_${slow.pi}` };
+      }
+      mark = metadata.external_ref;
+      throw new Error('connection lost');
+    });
+    stripe.findTransferByGroup.mockImplementation(async ({ externalRef }: any) => (mark && externalRef === mark ? { transfer_id: `tr_${sale.pi}`, amount: 4500 } : null));
+    await scheduler.dispatchTransferOutbox();
+
+    expect(stripe.createTransfer).toHaveBeenCalledTimes(2); // one for each sale
+    expect(await sale.outboxNow()).toMatchObject({ status: 'dispatched', external_ref: mark, stripe_transfer_id: `tr_${sale.pi}`, attempt: 2 });
+    expect((await sale.lineNow()).status).toBe('transferred');
+  });
+
+  it('a transfer that another run has just tried waits for its time', async () => {
+    const [slow, sale] = [await settledSale(), await settledSale()];
+    await slow.due(); await sale.due();
+    await db.transfer_outbox.update({ where: { id: slow.outbox.id }, data: { next_attempt_at: new Date(Date.now() - 60_000) } });
+    stripe.createTransfer.mockImplementation(async ({ idempotency_key }: any) => {
+      if (!idempotency_key.startsWith(slow.pi)) throw new Error('connection lost');
+      await scheduler.dispatchTransferOutbox();
+      return { transfer_id: `tr_${slow.pi}` };
+    });
+    await scheduler.dispatchTransferOutbox();
+    expect(await sale.outboxNow()).toMatchObject({ status: 'pending', attempt: 1 });
+  });
+
+  it('a refund after a transfer with a lost answer takes the money back', async () => {
+    const sale = await settledSale();
+    await sale.due();
+    stripe.createTransfer.mockRejectedValueOnce(new Error('connection lost'));
+    await scheduler.dispatchTransferOutbox();
+    await sale.refund();
+    expect((await sale.lineNow()).status).toBe('reversal_pending');
+
+    await sale.due();
+    stripe.findTransferByGroup.mockResolvedValueOnce({ transfer_id: `tr_${sale.pi}`, amount: 4500 });
+    await scheduler.dispatchTransferOutbox();
+    expect(await db.transfer_reversal_orders.findFirst({ where: { stripe_transfer_id: `tr_${sale.pi}` } })).toMatchObject({ amount_cents: 4500, status: 'pending' });
+    expect(stripe.createTransfer).toHaveBeenCalledTimes(1);
+  });
+
+  it('a refund before any attempt cancels the transfer', async () => {
+    const sale = await settledSale();
+    await sale.refund();
+    expect([(await sale.lineNow()).status, (await sale.outboxNow()).status]).toEqual(['canceled', 'canceled']);
+  });
+
+  it('a partial refund before the payout leaves the rest to be paid', async () => {
+    const sale = await settledSale();
+    await sale.refund(1000);
+    await admin.disburseSettlementLine(Number(sale.line.id));
+    await sale.due();
+    stripe.createTransfer.mockResolvedValueOnce({ transfer_id: `tr_${sale.pi}` });
+    await scheduler.dispatchTransferOutbox();
+    expect(stripe.createTransfer).toHaveBeenCalledWith(expect.objectContaining({ amount_cents: 4050 }));
+    expect((await sale.lineNow()).status).toBe('transferred');
+    expect(await db.transfer_reversal_orders.count({ where: { stripe_transfer_id: `tr_${sale.pi}` } })).toBe(0);
+  });
+
+  it('what was taken off the payout before it was sent is not taken back again', async () => {
+    const sale = await settledSale();
+    await sale.refund(1000);
+    await sale.due();
+    stripe.createTransfer.mockImplementationOnce(async () => { await sale.refund(2000, '_2'); return { transfer_id: `tr_${sale.pi}` }; });
+    await scheduler.dispatchTransferOutbox();
+    const orders = await db.transfer_reversal_orders.findMany({ where: { stripe_transfer_id: `tr_${sale.pi}` } });
+    expect(orders).toMatchObject([{ amount_cents: 900, idempotency_key: `rev_re_${sale.pi}_2_line_${sale.line.id}` }]);
+  });
+
+  /**
+   * Payouts, refunds, refusals, lost answers and stopped processes in random order, with a Stripe that
+   * keeps its own books. When everything has settled, the artist must have exactly their share
+   * without what was refunded, however it came to that.
+   */
+  it.each(Array.from({ length: 14 }, (_, i) => i + 1))('money sent and taken back matches the refunds, random story %i', async (seed) => {
+    let state = seed * 7919;
+    const random = (n: number) => { state = (state * 48271) % 2147483647; return state % n; };
+    const story: string[] = [];
+    const sale = await settledSale();
+    const books = { transfers: [] as { id: string; ref: string; amount: number; group: string }[], keys: new Map<string, { amount: number; id: string }>(), refused: new Set<string>(), reversals: new Map<string, { reversal_id: string; amount_cents: number; order_id: string; transfer: string }>() };
+    /** Stripe repeats its answer to a key, also a refusal. */
+    const refuse = (key: string, now: boolean, what: string) => {
+      if (now) books.refused.add(key);
+      if (!books.refused.has(key)) return;
+      story.push(what);
+      throw Object.assign(new Error('insufficient balance'), { statusCode: 400 });
+    };
+    let trouble = true;
+    let refunded = 0; let part = 0;
+    const refundSome = async () => {
+      const amount = random(8) === 0 ? 10000 - refunded : Math.min(10000 - refunded, 1 + random(4000));
+      if (amount === 0) return;
+      refunded += amount;
+      story.push(`refund ${amount}`);
+      await sale.refund(amount, `_${++part}`);
+    };
+    const fake = {
+      enabled: true,
+      async createTransfer(p: any) {
+        const fate = trouble ? random(5) : 4;
+        refuse(p.idempotency_key, fate === 0 && !books.keys.has(p.idempotency_key), 'refused');
+        if (fate === 1) await refundSome();
+        const known = books.keys.get(p.idempotency_key);
+        if (known && known.amount !== p.amount_cents) throw new Error('Keys for idempotent requests can only be used with the same parameters');
+        if (!known) {
+          const id = `tr_${sale.pi}_${books.transfers.length + 1}`;
+          books.transfers.push({ id, ref: p.metadata.external_ref, amount: p.amount_cents, group: p.transfer_group });
+          books.keys.set(p.idempotency_key, { amount: p.amount_cents, id });
+        }
+        if (fate === 2) { story.push('answer lost'); throw new Error('connection lost'); }
+        story.push(`sent ${p.amount_cents}`);
+        return { transfer_id: books.keys.get(p.idempotency_key)!.id };
+      },
+      async findTransferByGroup(p: any) {
+        if (trouble && random(4) === 0) { story.push('search failed'); throw new Error('no answer'); }
+        const found = books.transfers.filter((t) => t.group === p.transferGroup);
+        if (found.length === 0) return null;
+        if (found.length > 1 || found[0].amount !== p.amountCents) throw new Error('Check Stripe by hand');
+        return { transfer_id: found[0].id, amount: found[0].amount };
+      },
+      async retrieveTransfer(id: string) { return { transfer_id: id }; },
+      async createTransferReversal(p: any) {
+        if (!books.transfers.some((t) => t.id === p.transfer_id)) return { reversal_id: `trr_${p.order_id}` }; // of another test
+        const fate = trouble ? random(4) : 3;
+        refuse(p.idempotency_key, fate === 0 && !books.reversals.has(p.idempotency_key), 'reversal refused');
+        if (!books.reversals.has(p.idempotency_key))
+          books.reversals.set(p.idempotency_key, { reversal_id: `trr_${sale.pi}_${books.reversals.size}`, amount_cents: p.amount_cents, order_id: p.order_id, transfer: p.transfer_id });
+        if (fate === 1) { story.push('answer to the reversal lost'); throw Object.assign(new Error('no answer'), random(2) ? { statusCode: 500 } : {}); }
+        story.push(`took back ${p.amount_cents}`);
+        return books.reversals.get(p.idempotency_key)!;
+      },
+      async listReversals(id: string) { return [...books.reversals.values()].filter((reversal) => reversal.transfer === id); },
+    };
+    const worker = new SchedulerService(db, fake as any, closer, { alert: fn() } as any);
+    const operator = new OpsService(db);
+    (worker as any).logger = { log: fn(), warn: fn(), error: fn() };
+    const past = new Date(Date.now() - 1000);
+    const run = async () => {
+      await db.transfer_outbox.updateMany({ where: { id: sale.outbox.id, status: 'pending', next_attempt_at: { not: null } }, data: { next_attempt_at: past } });
+      await worker.dispatchTransferOutbox();
+      await db.transfer_reversal_orders.updateMany({ where: { refund_lines: { settlement_line_id: sale.line.id }, status: 'pending' }, data: { next_attempt_at: past } });
+      await worker.dispatchTransferReversals();
+    };
+    /** The process stops after it has taken the row. Later another one takes over. */
+    const stop = async () => {
+      await db.transfer_outbox.updateMany({ where: { id: sale.outbox.id, status: 'pending', next_attempt_at: { not: null } }, data: { next_attempt_at: past } });
+      if (!await (worker as any).claimTransfer(sale.outbox.id, sale.line.id)) return;
+      story.push('stopped');
+      if (random(2)) await refundSome();
+      await db.transfer_outbox.update({ where: { id: sale.outbox.id }, data: { lease_expires_at: past } });
+      await worker.recoverStaleClaims();
+    };
+    const release = async () => { await admin.disburseSettlementLine(Number(sale.line.id)).then(() => story.push('released'), () => undefined); };
+    const retry = async () => {
+      if ((await sale.outboxNow()).status === 'failed') { story.push('retried'); await operator.retryTransfer(Number(sale.outbox.id)); }
+      for (const { id } of await db.transfer_reversal_orders.findMany({ where: { refund_lines: { settlement_line_id: sale.line.id }, status: 'failed' } })) {
+        story.push('reversal retried'); await operator.retryReversal(Number(id));
+      }
+    };
+
+    if (random(4)) await release();
+    for (let step = 0; step < 9; step++) await [run, run, run, refundSome, stop, retry, release][random(7)]();
+    trouble = false;
+    await release();
+    for (let i = 0; i < 4; i++) { await retry(); await run(); }
+    for (let i = random(3); i > 0; i--) { await refundSome(); await run(); } // refunds long after the payout
+
+    const debits = await db.ledger_entries.aggregate({ _sum: { amount_cents: true }, where: { settlement_line_id: sale.line.id, type: 'debit' } });
+    const sent = books.transfers.reduce((sum, t) => sum + t.amount, 0);
+    const back = [...books.reversals.values()].reduce((sum, reversal) => sum + reversal.amount_cents, 0);
+    const end = { story, kept: sent - back, transfers: books.transfers.length, open: await db.refund_lines.count({ where: { settlement_line_id: sale.line.id, status: 'pending' } }), row: (await sale.outboxNow()).status };
+    expect(end).toEqual({ story, kept: 4500 - (debits._sum.amount_cents ?? 0), transfers: sent ? 1 : 0, open: 0, row: sent ? 'dispatched' : 'canceled' });
   });
 
   it('AuctionModule wires the live gateway into bidding and closing', async () => {

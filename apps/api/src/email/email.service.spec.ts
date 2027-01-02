@@ -12,10 +12,12 @@
 
 import { jest } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
+import { moneyText } from '../common/money-text';
 import { EmailService } from './email.service';
 
 describe('Phase 0.6 — EmailService', () => {
   let svc: EmailService;
+  const LOT = { title: 'Starry Night', auctionId: 7n, bestCents: 150005n, nextCents: 160005n, currency: 'eur' };
 
   beforeAll(async () => {
     const module: TestingModule = await Test.createTestingModule({
@@ -48,20 +50,28 @@ describe('Phase 0.6 — EmailService', () => {
   it('EM3: names and titles stay text in a message', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
     await svc.sendPaymentConfirmation('user@example.com', '<a href="https://evil.test">Win</a>', 100, 'EUR');
-    await svc.sendOutbidNotification('user@example.com', '<img src=x>', 100, 'EUR');
+    await svc.sendOutbidNotification('user@example.com', { ...LOT, title: '<img src=x>' });
+    await svc.sendConsignmentChanges('user@example.com', { title: 'A', gallery: null, reason: '<img src=x>' });
     for (const [message] of sendSpy.mock.calls as any) expect(message.html).not.toMatch(/evil\.test">|<img/);
     sendSpy.mockRestore();
   });
 
   it('EM4: sendOutbidNotification — formats EUR amount correctly', async () => {
     const sendSpy = jest.spyOn(svc, 'send').mockResolvedValue(undefined);
-    await svc.sendOutbidNotification('buyer@example.com', 'Starry Night', 150000, 'EUR');
+    await svc.sendOutbidNotification('buyer@example.com', LOT);
     expect(sendSpy).toHaveBeenCalledWith(
       expect.objectContaining({ subject: expect.stringContaining('outbid') })
     );
     const call = (sendSpy.mock.calls[0] as any)[0];
-    expect(call.html).toContain('1500.00');
+    expect(call.html).toContain('EUR 1500.05');
+    expect(call.text).toContain('EUR 1600.05');
+    expect(call.text).toContain('/auctions/7/live');
     sendSpy.mockRestore();
+  });
+
+  it('amounts are exact, also beyond the precision of floating point', () => {
+    expect(moneyText(9007199254740993n, 'EUR')).toBe('EUR 90071992547409.93');
+    expect(moneyText(5, 'eur')).toBe('EUR 0.05');
   });
 
   it('EM5: sendPaymentConfirmation — formats amount in text', async () => {

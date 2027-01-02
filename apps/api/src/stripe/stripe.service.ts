@@ -18,6 +18,8 @@ export interface CreateCheckoutParams {
   metadata?: Record<string, string>;
   /** Copied to the PaymentIntent, which does not inherit the session's metadata. */
   paymentIntentMetadata?: Record<string, string>;
+  /** Two requests with the same key get the same session. */
+  idempotencyKey?: string;
 }
 
 @Injectable()
@@ -54,7 +56,7 @@ export class StripeService {
       customer_email: params.customerEmail,
       metadata: params.metadata,
       payment_intent_data: params.paymentIntentMetadata ? { metadata: params.paymentIntentMetadata } : undefined,
-    });
+    }, ...(params.idempotencyKey ? [{ idempotencyKey: params.idempotencyKey }] : []));
 
     return { checkout_url: session.url, session_id: session.id };
   }
@@ -71,12 +73,8 @@ export class StripeService {
 
   async retrieveTransfer(transferId: string): Promise<{ transfer_id: string; amount: number } | null> {
     if (!this.stripe) return null;
-    try {
-      const transfer = await this.stripe.transfers.retrieve(transferId);
-      return { transfer_id: transfer.id, amount: transfer.amount };
-    } catch {
-      return null; // Not found or API error — treat as "does not exist"
-    }
+    const transfer = await this.stripe.transfers.retrieve(transferId);
+    return { transfer_id: transfer.id, amount: transfer.amount };
   }
 
   /**
@@ -84,9 +82,9 @@ export class StripeService {
    *
    * transfer_group is a grouping hint, not a unique constraint at Stripe. We verify
    * that the match has the correct external_ref in metadata, plus matching destination,
-   * currency and amount. If multiple transfers match or none match verification,
-   * returns null and the caller must raise a reconciliation incident rather than
-   * creating a new transfer.
+   * currency and amount. Returns null only when Stripe has no transfer in the group, so
+   * that a new one is safe. Throws when it is not clear: several match, those in the group
+   * do not match, or Stripe does not answer.
    */
   async findTransferByGroup(params: {
     transferGroup: string;
@@ -96,47 +94,21 @@ export class StripeService {
     destination: string;
   }): Promise<{ transfer_id: string; amount: number } | null> {
     if (!this.stripe) return null;
-    try {
-      const list = await this.stripe.transfers.list({
-        transfer_group: params.transferGroup,
-        limit: 10, // fetch more than 1 so we can detect unexpected duplicates
-      });
-      const { data } = list;
-      if (data.length === 0) return null;
+    // More than one, so that unexpected duplicates are seen.
+    const { data } = await this.stripe.transfers.list({ transfer_group: params.transferGroup, limit: 10 });
+    if (data.length === 0) return null;
 
-      const verified = data.filter(t =>
-        t.metadata?.['external_ref'] === params.externalRef &&
-        t.destination === params.destination &&
-        t.currency === params.currency.toLowerCase() &&
-        t.amount === params.amountCents,
-      );
+    const verified = data.filter(t =>
+      t.metadata?.['external_ref'] === params.externalRef &&
+      t.destination === params.destination &&
+      t.currency === params.currency.toLowerCase() &&
+      t.amount === params.amountCents,
+    );
+    if (verified.length === 1) return { transfer_id: verified[0].id, amount: verified[0].amount };
 
-      if (verified.length === 1) {
-        return { transfer_id: verified[0].id, amount: verified[0].amount };
-      }
-
-      if (verified.length > 1) {
-        // Multiple verified matches: ambiguous state — do not proceed automatically
-        this.logger.error(
-          `[reconciliation] transfer_group=${params.transferGroup} external_ref=${params.externalRef} ` +
-          `matched ${verified.length} transfers: ${verified.map(t => t.id).join(', ')} — ` +
-          `MANUAL RECONCILIATION REQUIRED`
-        );
-        return null; // caller must not create a new transfer
-      }
-
-      // Transfers exist in this group but none match verification criteria —
-      // log for investigation and do not proceed
-      this.logger.error(
-        `[reconciliation] transfer_group=${params.transferGroup} has ${data.length} transfer(s) ` +
-        `but none match external_ref/amount/currency/destination — ` +
-        `found: ${data.map(t => `${t.id}(${t.amount}${t.currency})`).join(', ')} — ` +
-        `MANUAL RECONCILIATION REQUIRED`
-      );
-      return null;
-    } catch {
-      return null;
-    }
+    throw new Error(
+      `Check Stripe by hand: ${verified.length} of the ${data.length} transfer(s) in ${params.transferGroup} match (${data.map(t => t.id).join(', ')})`,
+    );
   }
 
   /** Reverses (part of) a prior transfer to a connected account. Idempotent on the supplied key. */
@@ -174,16 +146,53 @@ export class StripeService {
     return { id: intent.id, status: intent.status };
   }
 
-  /** Releases an authorized, not captured PaymentIntent. */
+  /**
+   * What Stripe received and sent to connected accounts in a period, in cents. The end is exclusive.
+   * Card payments are of type `charge`, other methods of type `payment`. Transfers are negative there.
+   */
+  async balanceTotals(from: Date, until: Date): Promise<{ received: bigint; transferred: bigint }> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read the balance');
+    const created = { gte: Math.floor(from.getTime() / 1000), lt: Math.floor(until.getTime() / 1000) };
+    const sum = async (type: string): Promise<bigint> => {
+      let total = 0n;
+      for await (const entry of this.stripe!.balanceTransactions.list({ type, created, limit: 100 })) total += BigInt(entry.amount);
+      return total;
+    };
+    return { received: (await sum('charge')) + (await sum('payment')), transferred: -(await sum('transfer')) };
+  }
+
+  async listRefunds(chargeId: string): Promise<Stripe.Refund[]> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read refunds');
+    const refunds: Stripe.Refund[] = [];
+    for await (const refund of this.stripe.refunds.list({ charge: chargeId, limit: 100 })) refunds.push(refund);
+    return refunds;
+  }
+
+  /** Releases an authorized, not captured PaymentIntent. Throws when it is not certain that no money was taken. */
   async cancelPaymentIntent(paymentIntentId: string): Promise<void> {
     if (!this.stripe) throw new Error('Stripe is not configured: cannot cancel a payment');
-    await this.stripe.paymentIntents.cancel(paymentIntentId);
+    try {
+      await this.stripe.paymentIntents.cancel(paymentIntentId);
+    } catch (err) {
+      // Stripe refuses it also when it has canceled the payment itself, after 7 days.
+      if ((await this.stripe.paymentIntents.retrieve(paymentIntentId)).status !== 'canceled') throw err;
+    }
+  }
+
+  /** What was taken back from a transfer. `order_id` is null when it was not this application that did it. */
+  async listReversals(transferId: string): Promise<{ reversal_id: string; amount_cents: number; order_id: string | null }[]> {
+    if (!this.stripe) throw new Error('Stripe is not configured: cannot read reversals');
+    const reversals: { reversal_id: string; amount_cents: number; order_id: string | null }[] = [];
+    for await (const { id, amount, metadata } of this.stripe.transfers.listReversals(transferId, { limit: 100 }))
+      reversals.push({ reversal_id: id, amount_cents: amount, order_id: metadata?.['order_id'] ?? null });
+    return reversals;
   }
 
   async createTransferReversal(params: {
     transfer_id: string;
     amount_cents: number;
     idempotency_key: string;
+    order_id: string;
   }): Promise<{ reversal_id: string } | null> {
     if (!this.stripe) {
       this.logger.warn('Stripe not configured — skipping transfer reversal');
@@ -191,7 +200,7 @@ export class StripeService {
     }
     const reversal = await this.stripe.transfers.createReversal(
       params.transfer_id,
-      { amount: params.amount_cents },
+      { amount: params.amount_cents, metadata: { order_id: params.order_id } },
       { idempotencyKey: params.idempotency_key },
     );
     return { reversal_id: reversal.id };

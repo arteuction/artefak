@@ -8,11 +8,15 @@
  * BG5  emitBidPlaced — no-ops gracefully when server is undefined
  * BG6  handleSubscribeUser — room is always user:{JWT userId}, body params are ignored (cross-user structurally impossible)
  * BG7  handleSubscribeUser — emits TOKEN_EXPIRED when JWT has expired since connect time
+ * BG8  handleSubscribeUser — an erased or missing account gets no private events
+ * BG9  handleSubscribeAdmin — only admins and operators, by the role they have now
+ * BG10 emitAdminAlert — only to the admin room
  */
 
 import { jest } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { Test, TestingModule } from '@nestjs/testing';
+import { PrismaService } from '../prisma.service';
 import { BidGateway, BidPlacedEvent, LotClosedEvent } from './bid.gateway';
 
 describe('Phase 0.3U — BidGateway', () => {
@@ -23,10 +27,11 @@ describe('Phase 0.3U — BidGateway', () => {
   const mockServer = {
     to: mockTo,
   };
+  const findUser = jest.fn() as any;
 
   beforeAll(async () => {
     const module: TestingModule = await Test.createTestingModule({
-      providers: [BidGateway],
+      providers: [BidGateway, { provide: PrismaService, useValue: { user: { findUnique: findUser } } }],
     }).compile();
     gateway = module.get(BidGateway);
     mockTo.mockReturnValue({ emit: mockEmit });
@@ -36,6 +41,7 @@ describe('Phase 0.3U — BidGateway', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockTo.mockReturnValue({ emit: mockEmit });
+    findUser.mockResolvedValue({ email: 'a@test.invalid', role: 'buyer' });
   });
 
   it('BG1: emitBidPlaced — sends bid:placed to lot room', () => {
@@ -75,7 +81,12 @@ describe('Phase 0.3U — BidGateway', () => {
   it('BG3: handleSubscribeLot — client joins room and receives subscribed ack', () => {
     const mockJoin = jest.fn() as any;
     const mockClientEmit = jest.fn() as any;
-    const mockClient = { id: 'socket-1', join: mockJoin, emit: mockClientEmit } as any;
+    const mockClient = { id: 'socket-1', join: mockJoin, emit: mockClientEmit, rooms: new Set() } as any;
+
+    for (const wrong of [undefined, {}, { lotId: '42' }, { lotId: { a: 1 } }]) gateway.handleSubscribeLot(mockClient, wrong as any);
+    gateway.handleSubscribeLot({ ...mockClient, rooms: new Set(Array.from({ length: 500 }, (_, i) => i)) } as any, { lotId: 42 });
+    expect(mockJoin).not.toHaveBeenCalled();
+    expect(mockClientEmit).toHaveBeenCalledTimes(5);
 
     gateway.handleSubscribeLot(mockClient, { lotId: 42 });
 
@@ -108,7 +119,7 @@ describe('Phase 0.3U — BidGateway', () => {
     (gateway as any).server = mockServer;
   });
 
-  it('BG6: handleSubscribeUser — room is user:{JWT userId}, ignores any client-supplied userId', () => {
+  it('BG6: handleSubscribeUser — room is user:{JWT userId}, ignores any client-supplied userId', async () => {
     // This test confirms the structural guarantee: the room is derived from
     // client.data.userId (set from JWT at connect time), not from any message body.
     // handleSubscribeUser takes no @MessageBody — cross-user subscription is impossible by design.
@@ -126,7 +137,7 @@ describe('Phase 0.3U — BidGateway', () => {
       handshake: { auth: { token }, headers: {} },
     } as any;
 
-    gateway.handleSubscribeUser(mockClient);
+    await gateway.handleSubscribeUser(mockClient);
 
     // Must join user:10 (from JWT), not any other room
     expect(mockJoin).toHaveBeenCalledWith('user:10');
@@ -134,7 +145,7 @@ describe('Phase 0.3U — BidGateway', () => {
     delete process.env.JWT_SECRET;
   });
 
-  it('BG7: handleSubscribeUser — emits TOKEN_EXPIRED when JWT has expired since connect time', () => {
+  it('BG7: handleSubscribeUser — emits TOKEN_EXPIRED when JWT has expired since connect time', async () => {
     const secret = 'test-secret';
     process.env.JWT_SECRET = secret;
     // Construct a token whose exp is in the past: iat = 2h ago, expiresIn = 1s → exp = iat+1 (past)
@@ -156,7 +167,7 @@ describe('Phase 0.3U — BidGateway', () => {
       handshake: { auth: { token: alreadyExpiredTokenActual }, headers: {} },
     } as any;
 
-    gateway.handleSubscribeUser(mockClient);
+    await gateway.handleSubscribeUser(mockClient);
 
     // Must NOT join any private room
     expect(mockJoin).not.toHaveBeenCalled();
@@ -166,5 +177,46 @@ describe('Phase 0.3U — BidGateway', () => {
     // client.data.authenticated must be reset to false
     expect(mockClient.data.authenticated).toBe(false);
     delete process.env.JWT_SECRET;
+  });
+
+  describe('private rooms ask the database', () => {
+    const secret = 'test-secret';
+    beforeAll(() => { process.env.JWT_SECRET = secret; });
+    afterAll(() => { delete process.env.JWT_SECRET; });
+    const connected = () => ({
+      id: 's', join: jest.fn() as any, emit: jest.fn() as any, data: { authenticated: true, userId: 10 },
+      handshake: { auth: { token: jwt.sign({ sub: 10 }, secret, { expiresIn: '1h' }) }, headers: {} },
+    });
+
+    it.each([null, { email: 'deleted-10@erased.invalid', role: 'admin' }])('BG8: no account (%j)', async (user) => {
+      findUser.mockResolvedValue(user);
+      const client = connected();
+      await gateway.handleSubscribeUser(client as any);
+      await gateway.handleSubscribeAdmin(client as any);
+      expect(client.join).not.toHaveBeenCalled();
+      expect(client.emit).toHaveBeenCalledWith('error', expect.objectContaining({ code: 'UNAUTHORIZED' }));
+    });
+
+    it.each([['buyer', false], ['curator', false], ['artist', false], ['operator', true], ['admin', true]])('BG9: %s → %s', async (role, allowed) => {
+      findUser.mockResolvedValue({ email: 'a@test.invalid', role });
+      const client = connected();
+      await gateway.handleSubscribeAdmin(client as any);
+      expect(client.join.mock.calls).toEqual(allowed ? [['admin']] : []);
+      expect(client.emit).toHaveBeenCalledWith(...(allowed ? ['subscribed-admin', {}] : ['error', expect.objectContaining({ code: 'FORBIDDEN' })]));
+    });
+
+    it('BG9: without a login', async () => {
+      const client = { ...connected(), data: { authenticated: false } };
+      await gateway.handleSubscribeAdmin(client as any);
+      expect(client.join).not.toHaveBeenCalled();
+      expect(findUser).not.toHaveBeenCalled();
+    });
+  });
+
+  it('BG10: emitAdminAlert — only to the admin room', () => {
+    const alert = { alert_type: 'transfer_failed', message: '1', context: {}, fired_at: 'now' };
+    gateway.emitAdminAlert(alert);
+    expect(mockTo.mock.calls).toEqual([['admin']]);
+    expect(mockEmit).toHaveBeenCalledWith('admin:alert', alert);
   });
 });

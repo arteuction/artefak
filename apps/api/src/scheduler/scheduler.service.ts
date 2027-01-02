@@ -1,11 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PrismaService } from '../prisma.service';
+import { keyAfter } from '../stripe/idempotency-key';
 import { StripeService } from '../stripe/stripe.service';
 import { CloseAuctionItemService } from '../auction/close-auction-item.service';
+import { moneyText } from '../common/money-text';
+import { OperationalAlertsService } from './operational-alerts.service';
 
 /**
- * Scheduled task runner — mirrors Laravel Kernel scheduler exactly.
+ * Scheduled work of the auctions and of the transfers. The rest of the Laravel schedule is in
+ * domain-events, operational-alerts and nightly-reconciliation.
  *
  * auction:close-expired-lots    → every minute (matches Laravel schedule)
  * auction:expire-bid-authorizations → every hour
@@ -21,6 +25,7 @@ export class SchedulerService {
     private readonly prisma: PrismaService,
     private readonly stripe: StripeService,
     private readonly closeItem: CloseAuctionItemService,
+    private readonly alerts: OperationalAlertsService,
   ) {}
 
   /**
@@ -80,24 +85,21 @@ export class SchedulerService {
     let processed = 0;
     for (const bid of expiredBids) {
       try {
-        if (bid.stripe_payment_intent_id && this.stripe.enabled) {
-          try {
-            await this.stripe.cancelPaymentIntent(bid.stripe_payment_intent_id);
-          } catch (err: any) {
-            // Usually Stripe has canceled it already.
-            this.logger.warn(`Could not cancel ${bid.stripe_payment_intent_id}: ${err?.message}`);
-          }
-        }
+        // Throws when the money was taken already, or when Stripe does not answer. Then the bid stays as
+        // it is: marked as expired, its winner would be asked to pay a second time.
+        if (bid.stripe_payment_intent_id && this.stripe.enabled) await this.stripe.cancelPaymentIntent(bid.stripe_payment_intent_id);
 
-        await this.prisma.bid.update({
-          where: { id: bid.id },
-          data:  { payment_status: 'authorization_expired' as any, updated_at: new Date() },
+        const { count } = await this.prisma.bid.updateMany({
+          where: { id: bid.id, payment_status: 'authorized', stripe_payment_intent_id: bid.stripe_payment_intent_id },
+          data:  { payment_status: 'authorization_expired', updated_at: new Date() },
         });
+        if (count === 0) continue;
 
         if (bid.status === 'won') {
-          this.logger.warn(
-            `Winning bid ${bid.id} (item ${bid.auction_item_id}) authorization expired — ` +
-            `winner ${bid.user_id} must re-authorize EUR ${Number(bid.amount_cents) / 100}`
+          this.alerts.alert(
+            'winner_authorization_expired',
+            `The card reservation of winning bid ${bid.id} (item ${bid.auction_item_id}) expired. The winner has to authorize the payment again.`,
+            { bid_id: Number(bid.id), auction_item_id: Number(bid.auction_item_id), user_id: Number(bid.user_id), amount_cents: Number(bid.amount_cents) },
           );
         }
 
@@ -111,82 +113,6 @@ export class SchedulerService {
   }
 
   /**
-   * Every 30 seconds: dispatch pending domain_events to event listeners.
-   *
-   * Multi-instance safety: each event is claimed atomically with an UPDATE WHERE
-   * status='pending'. Only one instance can transition a row from pending→processing.
-   * An instance that crashes leaves the row in 'processing'; a lease expiry scan
-   * (see recoverStaleClaims) resets it to 'pending' after LEASE_TIMEOUT_MS.
-   */
-  private static readonly DOMAIN_EVENT_LEASE_MS = 5 * 60 * 1000; // 5 min
-
-  @Cron('*/30 * * * * *', { name: 'dispatch-domain-events' })
-  async dispatchDomainEvents(): Promise<void> {
-    const now = new Date();
-
-    const events = await this.prisma.domain_events.findMany({
-      where: { status: 'pending' as any, next_attempt_at: { lte: now } },
-      orderBy: [{ next_attempt_at: 'asc' }],
-      take: 50,
-    });
-
-    if (events.length === 0) return;
-
-    let dispatched = 0;
-    for (const event of events) {
-      // Atomic claim: UPDATE ... WHERE status = 'pending' AND id = ?
-      // If another instance already claimed it, rowsAffected = 0 and we skip.
-      const claimed = await this.prisma.$executeRaw`
-        UPDATE domain_events
-        SET    status = 'processing',
-               attempt = attempt + 1,
-               lease_expires_at = ${new Date(Date.now() + SchedulerService.DOMAIN_EVENT_LEASE_MS)},
-               updated_at = ${new Date()}
-        WHERE  id = ${event.id}
-          AND  status = 'pending'
-      `;
-      if (claimed === 0) continue; // another instance claimed it
-
-      try {
-        await this.handleDomainEvent(event.event_type, JSON.parse(event.payload));
-
-        await this.prisma.$executeRaw`
-          UPDATE domain_events
-          SET status = 'dispatched', lease_expires_at = NULL, updated_at = ${new Date()}
-          WHERE id = ${event.id}
-        `;
-        dispatched++;
-      } catch (err: any) {
-        const backoffSecs = Math.min(300, 30 * Math.pow(2, event.attempt));
-        const nextAttempt = new Date(Date.now() + backoffSecs * 1000);
-        await this.prisma.$executeRaw`
-          UPDATE domain_events
-          SET status = 'pending', lease_expires_at = NULL,
-              last_error = ${(err as any)?.message?.slice(0, 500)},
-              next_attempt_at = ${nextAttempt}, updated_at = ${new Date()}
-          WHERE id = ${event.id}
-        `;
-        this.logger.error(`domain_event ${event.id} (${event.event_type}) failed: ${err?.message}`);
-      }
-    }
-
-    if (dispatched > 0) this.logger.log(`Dispatched ${dispatched} domain event(s)`);
-  }
-
-  private async handleDomainEvent(eventType: string, payload: unknown): Promise<void> {
-    switch (eventType) {
-      case 'artwork.published':
-      case 'auction.closed':
-      case 'bid.won':
-      case 'settlement.completed':
-        this.logger.debug(`domain_event '${eventType}' received — no handler yet`);
-        break;
-      default:
-        this.logger.debug(`domain_event '${eventType}' has no registered handler`);
-    }
-  }
-
-  /**
    * Every minute: dispatch released Stripe transfer outbox entries.
    *
    * A new row has next_attempt_at = NULL and is not selected: as in Laravel, an admin starts each
@@ -197,114 +123,92 @@ export class SchedulerService {
    * status='pending'. Only one instance can transition pending→processing.
    *
    * Stripe idempotency: the key is the row's stripe_idempotency_key, the same one Laravel sends,
-   * so the two stacks can never pay one row twice. Stripe keeps keys for at least 24 hours; for
-   * later retries we first look for the original transfer before creating a new one.
+   * so the two stacks can never pay one row twice. It changes only after Stripe has refused, because
+   * Stripe repeats a refusal for the same key. Stripe keeps keys for at least 24 hours, so before
+   * every retry we first look for the original transfer.
    */
   private static readonly TRANSFER_LEASE_MS = 10 * 60 * 1000; // 10 min
   private static readonly TRANSFER_MAX_ATTEMPTS = 5;
 
-  @Cron(CronExpression.EVERY_MINUTE, { name: 'dispatch-transfer-outbox' })
+  @Cron(CronExpression.EVERY_MINUTE, { name: 'dispatch-transfer-outbox', waitForCompletion: true })
   async dispatchTransferOutbox(): Promise<void> {
     if (!this.stripe.enabled) return;
 
     const now = new Date();
-    const entries = await this.prisma.transfer_outbox.findMany({
+    const due = await this.prisma.transfer_outbox.findMany({
       where: { status: 'pending' as any, next_attempt_at: { lte: now } },
-      include: { settlement_lines: { select: { stripe_account_id: true } } },
+      select: { id: true, settlement_line_id: true },
       orderBy: [{ next_attempt_at: 'asc' }],
       take: 20,
     });
 
-    if (entries.length === 0) return;
+    if (due.length === 0) return;
 
     let dispatched = 0;
-    for (const entry of entries) {
-      // Atomic claim — skip if another instance already claimed it
-      const claimed = await this.prisma.$executeRaw`
-        UPDATE transfer_outbox
-        SET    status = 'processing',
-               attempt = attempt + 1,
-               lease_expires_at = ${new Date(Date.now() + SchedulerService.TRANSFER_LEASE_MS)},
-               updated_at = ${new Date()}
-        WHERE  id = ${entry.id}
-          AND  status = 'pending'
-      `;
-      if (claimed === 0) continue;
+    for (const { id, settlement_line_id } of due) {
+      let entry: Awaited<ReturnType<SchedulerService['claimTransfer']>>;
+      try {
+        entry = await this.claimTransfer(id, settlement_line_id);
+      } catch (err: any) {
+        this.logger.error(`transfer_outbox ${id} could not be claimed: ${err?.message}`);
+        continue;
+      }
+      if (!entry) continue;
 
       try {
-        const stripeAccount = (entry.settlement_lines as any)?.stripe_account_id ?? null;
+        const stripeAccount = entry.settlement_lines.stripe_account_id;
 
         if (stripeAccount) {
-          // Mirror the lease on the line so a concurrent refund takes the reversal_pending path.
-          await this.prisma.$executeRaw`
-            UPDATE settlement_lines SET status = 'processing', updated_at = ${new Date()}
-            WHERE id = ${entry.settlement_line_id} AND status = 'pending'
-          `;
-
           // Reconciliation strategy (handles crash-after-Stripe-before-DB scenarios):
           //
           // 1. stripe_transfer_id already persisted → retrieve directly (covers delayed
           //    retries beyond Stripe's 24h idempotency window).
-          // 2. external_ref present but no stripe_transfer_id → search Stripe by
-          //    transfer_group which encodes the external_ref; covers crash between
-          //    Stripe API success and our first DB write.
-          // 3. Neither present → create new transfer (first attempt).
+          // 2. Otherwise → search Stripe by transfer_group which encodes the external_ref
+          //    of the claim; covers a crash between Stripe API success and our first DB write.
+          // 3. Tried before, but without external_ref → nobody can find that transfer: an operator decides.
+          // 4. Nothing found → create new transfer.
           const existingTransferId = entry.stripe_transfer_id;
           if (existingTransferId) {
-            const reconciled = await this.stripe.retrieveTransfer(existingTransferId);
-            if (reconciled) {
-              this.logger.log(`transfer_outbox ${entry.id}: reconciled existing Stripe transfer ${existingTransferId}`);
-              await this.markTransferDispatched(entry.id, entry.settlement_line_id, existingTransferId);
-              dispatched++;
-              continue;
-            }
+            // Throws when Stripe does not know the transfer or does not answer: never pay again then.
+            await this.stripe.retrieveTransfer(existingTransferId);
+            this.logger.log(`transfer_outbox ${entry.id}: reconciled existing Stripe transfer ${existingTransferId}`);
+            await this.markTransferDispatched(entry.id, entry.settlement_line_id, existingTransferId);
+            dispatched++;
+            continue;
           }
 
-          // Ensure a stable external_ref exists before calling Stripe.
-          // Generated on first attempt; preserved on every subsequent retry.
-          let externalRef = (entry as any).external_ref as string | null;
+          const externalRef = entry.external_ref;
           if (!externalRef) {
-            externalRef = `to-${entry.id}-${Date.now()}`;
-            await this.prisma.$executeRaw`
-              UPDATE transfer_outbox SET external_ref = ${externalRef}, updated_at = ${new Date()} WHERE id = ${entry.id}
-            `;
+            await this.giveUp(entry, 'Tried before without a mark. Check Stripe for that transfer, then retry with no_transfer_at_stripe.');
+            continue;
           }
 
           const transferGroup = `outbox:${externalRef}`;
 
-          // If no stripe_transfer_id yet, try to find an existing transfer via
+          // Try to find an existing transfer via
           // transfer_group (covers crash after Stripe accepted but before DB write).
           // Verifies exact external_ref, amount, currency and destination to avoid
           // blindly accepting any transfer in the group.
-          if (!existingTransferId) {
-            const found = await this.stripe.findTransferByGroup({
-              transferGroup,
-              externalRef,
-              amountCents: Number(entry.amount_cents),
-              currency: entry.currency,
-              destination: stripeAccount,
-            });
-            if (found) {
-              this.logger.log(`transfer_outbox ${entry.id}: found orphaned Stripe transfer ${found.transfer_id} via transfer_group`);
-              await this.markTransferDispatched(entry.id, entry.settlement_line_id, found.transfer_id);
-              dispatched++;
-              continue;
-            }
+          const found = await this.stripe.findTransferByGroup({
+            transferGroup,
+            externalRef,
+            amountCents: Number(entry.amount_cents),
+            currency: entry.currency,
+            destination: stripeAccount,
+          });
+          if (found) {
+            this.logger.log(`transfer_outbox ${entry.id}: found orphaned Stripe transfer ${found.transfer_id} via transfer_group`);
+            await this.markTransferDispatched(entry.id, entry.settlement_line_id, found.transfer_id);
+            dispatched++;
+            continue;
           }
 
-          // The sale was refunded while this row waited for a retry. Sending the money now would pay
-          // out a refunded sale. An earlier attempt may have reached Stripe, so an operator decides.
+          // The sale was refunded while this row waited for a retry, and Stripe has no transfer for it.
           const line = await this.prisma.settlement_lines.findUnique({
             where: { id: entry.settlement_line_id }, select: { status: true },
           });
           if (line?.status !== 'processing') {
-            this.logger.error(`transfer_outbox ${entry.id}: not sent, settlement line is '${line?.status}'`);
-            await this.prisma.$executeRaw`
-              UPDATE transfer_outbox
-              SET status = 'failed', lease_expires_at = NULL, next_attempt_at = NULL,
-                  last_error = 'Not sent: the sale was refunded. Check Stripe for an earlier attempt.', updated_at = ${new Date()}
-              WHERE id = ${entry.id}
-            `;
+            await this.settleUnsentRefund(entry);
             continue;
           }
 
@@ -324,7 +228,7 @@ export class SchedulerService {
             WHERE id = ${entry.id}
           `;
 
-          this.logger.log(`transfer_outbox ${entry.id}: EUR ${Number(entry.amount_cents) / 100} dispatched to ${stripeAccount} (${result?.transfer_id ?? 'no-id'})`);
+          this.logger.log(`transfer_outbox ${entry.id}: ${moneyText(entry.amount_cents, entry.currency)} dispatched to ${stripeAccount} (${result?.transfer_id ?? 'no-id'})`);
           if (result?.transfer_id) {
             await this.markTransferDispatched(entry.id, entry.settlement_line_id, result.transfer_id);
             dispatched++;
@@ -341,21 +245,7 @@ export class SchedulerService {
           `;
         }
       } catch (err: any) {
-        const attempt = Number(entry.attempt) + 1; // the claim has already stored this value
-        const isFinal = attempt >= SchedulerService.TRANSFER_MAX_ATTEMPTS;
-        const nextAt  = isFinal ? null : new Date(Date.now() + 2 ** attempt * 60 * 1000);
-        await this.prisma.$executeRaw`
-          UPDATE transfer_outbox
-          SET status = ${isFinal ? 'failed' : 'pending'}, lease_expires_at = NULL,
-              last_error = ${String(err?.message ?? err).slice(0, 500)},
-              next_attempt_at = ${nextAt}, updated_at = ${new Date()}
-          WHERE id = ${entry.id}
-        `;
-        await this.prisma.$executeRaw`
-          UPDATE settlement_lines SET status = 'pending', updated_at = ${new Date()}
-          WHERE id = ${entry.settlement_line_id} AND status = 'processing'
-        `;
-        this.logger.error(`transfer_outbox ${entry.id} attempt ${attempt}${isFinal ? ' (FINAL)' : ''} failed: ${err?.message}`);
+        await this.transferFailed(entry, err);
       }
     }
 
@@ -366,13 +256,14 @@ export class SchedulerService {
    * Every minute: execute pending transfer_reversal_orders (port of Laravel DispatchStripeReversal).
    * Claim → Stripe reversal outside any transaction → one transaction marking the order, refund line
    * and settlement line 'reversed'. Failures back off 2^attempt minutes and go 'failed' after 5.
-   * The reversal idempotency key is stable per order, so a crash after Stripe succeeds is safe to retry.
-   * If Stripe reports insufficient connected-account balance the order ends 'failed' and needs an operator.
+   * Before each attempt we look for a reversal that an earlier one made, so a lost answer or a crash
+   * after Stripe succeeds does not take the money twice. If the connected account has no balance
+   * the order ends 'failed'. An operator starts it again (OpsService.retryReversal).
    */
   private static readonly REVERSAL_MAX_ATTEMPTS = 5;
   private static readonly REVERSAL_LEASE_MS = 5 * 60 * 1000;
 
-  @Cron(CronExpression.EVERY_MINUTE, { name: 'dispatch-transfer-reversals' })
+  @Cron(CronExpression.EVERY_MINUTE, { name: 'dispatch-transfer-reversals', waitForCompletion: true })
   async dispatchTransferReversals(): Promise<void> {
     if (!this.stripe.enabled) return;
 
@@ -394,10 +285,11 @@ export class SchedulerService {
       if (claimed === 0) continue;
 
       try {
-        const result = await this.stripe.createTransferReversal({
+        const result = await this.findReversal(order) ?? await this.stripe.createTransferReversal({
           transfer_id: order.stripe_transfer_id,
           amount_cents: Number(order.amount_cents),
           idempotency_key: order.idempotency_key,
+          order_id: String(order.id),
         });
         if (!result) throw new Error('Stripe returned no reversal');
 
@@ -425,6 +317,7 @@ export class SchedulerService {
         await this.prisma.$executeRaw`
           UPDATE transfer_reversal_orders
           SET status = ${isFinal ? 'failed' : 'pending'}, attempt = ${attempt},
+              idempotency_key = ${keyAfter(order.idempotency_key, err)},
               last_error = ${String(err?.message ?? err).slice(0, 500)},
               next_attempt_at = ${nextAt}, processing_started_at = NULL, updated_at = ${new Date()}
           WHERE id = ${order.id}
@@ -435,20 +328,137 @@ export class SchedulerService {
   }
 
   /**
+   * The reversal that this order has made already. One without our mark was made by Laravel or by a
+   * person: it counts when the amount is right and no other order has it.
+   */
+  private async findReversal(order: { id: bigint; stripe_transfer_id: string; amount_cents: number }): Promise<{ reversal_id: string } | null> {
+    const made = await this.stripe.listReversals(order.stripe_transfer_id);
+    const own = made.find((reversal) => reversal.order_id === String(order.id));
+    if (own) return own;
+    const unmarked = made.filter((reversal) => reversal.order_id === null && reversal.amount_cents === Number(order.amount_cents));
+    if (unmarked.length === 0) return null;
+    const taken = await this.prisma.transfer_reversal_orders.findMany({
+      where: { stripe_reversal_id: { in: unmarked.map((reversal) => reversal.reversal_id) } }, select: { stripe_reversal_id: true },
+    });
+    return unmarked.find((reversal) => !taken.some((other) => other.stripe_reversal_id === reversal.reversal_id)) ?? null;
+  }
+
+  /**
+   * Takes a row for one attempt, or answers null when another run has it or has just tried it.
+   * One transaction, line first as in RefundService: a refund sees either both rows free or both taken.
+   * The first attempt stores external_ref, the mark by which its transfer can be found at Stripe.
+   */
+  private claimTransfer(id: bigint, lineId: bigint) {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM settlement_lines WHERE id = ${lineId} FOR UPDATE`;
+      const now = new Date();
+      const claimed = await tx.$executeRaw`
+        UPDATE transfer_outbox
+        SET    external_ref = CASE WHEN attempt = 0 AND external_ref IS NULL THEN ${`to-${id}-${now.getTime()}`} ELSE external_ref END,
+               status = 'processing',
+               attempt = attempt + 1,
+               lease_expires_at = ${new Date(now.getTime() + SchedulerService.TRANSFER_LEASE_MS)},
+               updated_at = ${now}
+        WHERE  id = ${id}
+          AND  status = 'pending'
+          AND  next_attempt_at <= ${now}
+      `;
+      if (claimed === 0) return null;
+      // Mirror the lease on the line so a concurrent refund takes the reversal_pending path.
+      await tx.$executeRaw`
+        UPDATE settlement_lines SET status = 'processing', updated_at = ${now}
+        WHERE id = ${lineId} AND status = 'pending' AND stripe_account_id IS NOT NULL
+      `;
+      return tx.transfer_outbox.findUniqueOrThrow({
+        where: { id }, include: { settlement_lines: { select: { stripe_account_id: true, status: true } } },
+      });
+    }, { isolationLevel: 'ReadCommitted' });
+  }
+
+  /** One attempt failed: the row waits for the next one, or gives up. The line is locked first, as in RefundService. */
+  private async transferFailed(
+    entry: { id: bigint; settlement_line_id: bigint; attempt: number; stripe_idempotency_key: string; settlement_lines: { status: string } }, err: any,
+  ): Promise<void> {
+    const attempt = Number(entry.attempt); // counted by the claim
+    const isFinal = await this.prisma.$transaction(async (tx) => {
+      const [line] = await tx.$queryRaw<{ status: string }[]>`SELECT status FROM settlement_lines WHERE id = ${entry.settlement_line_id} FOR UPDATE`;
+      const last = attempt >= SchedulerService.TRANSFER_MAX_ATTEMPTS;
+      // A refund came during this attempt and left it to us to find out whether anything was sent. We look again,
+      // but not at once, because the transfer may still be on its way.
+      const refunded = last && entry.settlement_lines.status === 'processing' && line.status === 'reversal_pending';
+      const nextAt = refunded ? new Date(Date.now() + 5 * 60_000) : last ? null : new Date(Date.now() + 2 ** attempt * 60 * 1000);
+      await tx.$executeRaw`
+        UPDATE transfer_outbox
+        SET status = ${last && !refunded ? 'failed' : 'pending'}, lease_expires_at = NULL, attempt = ${refunded ? 0 : attempt},
+            stripe_idempotency_key = ${keyAfter(entry.stripe_idempotency_key, err)},
+            last_error = ${String(err?.message ?? err).slice(0, 500)},
+            next_attempt_at = ${nextAt}, updated_at = ${new Date()}
+        WHERE id = ${entry.id}
+      `;
+      await tx.$executeRaw`
+        UPDATE settlement_lines SET status = 'pending', updated_at = ${new Date()}
+        WHERE id = ${entry.settlement_line_id} AND status = 'processing'
+      `;
+      return last && !refunded;
+    }, { isolationLevel: 'ReadCommitted' });
+    this.logger.error(`transfer_outbox ${entry.id} attempt ${attempt}${isFinal ? ' (FINAL)' : ''} failed: ${err?.message}`);
+  }
+
+  /** Stops the retries. The row stays 'failed', which operators are told about, until one of them acts. */
+  private async giveUp(entry: { id: bigint; settlement_line_id: bigint }, reason: string): Promise<void> {
+    this.logger.error(`transfer_outbox ${entry.id}: not sent. ${reason}`);
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.$executeRaw`
+        UPDATE settlement_lines SET status = 'pending', updated_at = ${now} WHERE id = ${entry.settlement_line_id} AND status = 'processing'
+      `,
+      this.prisma.$executeRaw`
+        UPDATE transfer_outbox
+        SET status = 'failed', lease_expires_at = NULL, next_attempt_at = NULL, last_error = ${reason}, updated_at = ${now}
+        WHERE id = ${entry.id}
+      `,
+    ]);
+  }
+
+  /**
+   * The sale was refunded, fully or partly, and the attempts before it have sent nothing. Nothing has to
+   * be taken back then: what is left of the payout is sent with a new key, because Stripe refuses
+   * an old key with another amount.
+   */
+  private async settleUnsentRefund(entry: { id: bigint; settlement_line_id: bigint; stripe_idempotency_key: string }): Promise<void> {
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM settlement_lines WHERE id = ${entry.settlement_line_id} FOR UPDATE`;
+      const line = await tx.settlement_lines.findUniqueOrThrow({ where: { id: entry.settlement_line_id }, select: { status: true, amount_cents: true } });
+      if (line.status !== 'reversal_pending' && line.status !== 'canceled') return null;
+
+      const { _sum } = await tx.refund_lines.aggregate({
+        _sum: { amount_cents: true }, where: { settlement_line_id: entry.settlement_line_id, refunds: { refund_status: 'succeeded' } },
+      });
+      const refunded = _sum.amount_cents ?? 0;
+      const left = line.status === 'canceled' ? 0 : line.amount_cents - refunded;
+      const now = new Date();
+      await tx.refund_lines.updateMany({ where: { settlement_line_id: entry.settlement_line_id, status: 'pending' }, data: { status: 'reversed', updated_at: now } });
+      await tx.settlement_lines.update({ where: { id: entry.settlement_line_id }, data: { status: left > 0 ? 'pending' : 'canceled', updated_at: now } });
+      await tx.transfer_outbox.update({ where: { id: entry.id }, data: left > 0
+        ? { status: 'pending', amount_cents: left, stripe_idempotency_key: `${entry.stripe_idempotency_key}_net_${refunded}`,
+            attempt: 0, next_attempt_at: now, lease_expires_at: null, last_error: null, updated_at: now }
+        : { status: 'canceled', next_attempt_at: null, lease_expires_at: null, last_error: 'Canceled: settlement refunded', updated_at: now } });
+      return left > 0 ? `${left} cents are left to send` : 'canceled';
+    }, { isolationLevel: 'ReadCommitted' });
+    if (outcome === null) await this.giveUp(entry, 'The settlement line is in an unexpected state.');
+    else this.logger.log(`transfer_outbox ${entry.id}: refunded before anything was sent, ${outcome}`);
+  }
+
+  /**
    * Success state, mirroring Laravel DispatchStripeTransfer step 3a: outbox → dispatched and the
    * line records the transfer id (reversals need it). The line advances to 'transferred' only if
    * it is still in our 'processing' lease; a refund that already set it to 'reversal_pending' wins,
-   * and then the reversal orders it could not create without a transfer id are created here.
+   * and then the reversal orders it could not create without a transfer id are created here. A refund
+   * line that is 'reversed' already was taken off the payout before it was sent.
    */
   private async markTransferDispatched(outboxId: bigint, lineId: bigint, transferId: string): Promise<void> {
     const now = new Date();
     await this.prisma.$transaction([
-      this.prisma.$executeRaw`
-        UPDATE transfer_outbox
-        SET status = 'dispatched', stripe_transfer_id = ${transferId}, lease_expires_at = NULL,
-            dispatched_at = ${now}, updated_at = ${now}
-        WHERE id = ${outboxId}
-      `,
       this.prisma.$executeRaw`
         UPDATE settlement_lines
         SET stripe_transfer_id = ${transferId},
@@ -465,7 +475,13 @@ export class SchedulerService {
         JOIN refund_lines rl ON rl.settlement_line_id = sl.id
         JOIN refunds r ON r.id = rl.refund_id AND r.refund_status = 'succeeded'
         LEFT JOIN transfer_reversal_orders o ON o.refund_line_id = rl.id
-        WHERE sl.id = ${lineId} AND sl.status = 'reversal_pending' AND o.id IS NULL
+        WHERE sl.id = ${lineId} AND sl.status = 'reversal_pending' AND rl.status = 'pending' AND o.id IS NULL
+      `,
+      this.prisma.$executeRaw`
+        UPDATE transfer_outbox
+        SET status = 'dispatched', stripe_transfer_id = ${transferId}, lease_expires_at = NULL,
+            dispatched_at = ${now}, updated_at = ${now}
+        WHERE id = ${outboxId}
       `,
     ]);
   }
@@ -478,14 +494,7 @@ export class SchedulerService {
   async recoverStaleClaims(): Promise<void> {
     const now = new Date();
 
-    const [domainRecovered, transferRecovered, reversalRecovered] = await Promise.all([
-      this.prisma.$executeRaw`
-        UPDATE domain_events
-        SET    status = 'pending', lease_expires_at = NULL, updated_at = ${now}
-        WHERE  status = 'processing'
-          AND  lease_expires_at IS NOT NULL
-          AND  lease_expires_at < ${now}
-      `,
+    const [transferRecovered, reversalRecovered] = await Promise.all([
       this.prisma.$executeRaw`
         UPDATE transfer_outbox
         SET    status = 'pending', lease_expires_at = NULL, updated_at = ${now}
@@ -502,8 +511,6 @@ export class SchedulerService {
       `,
     ]);
 
-    if (Number(domainRecovered) > 0)
-      this.logger.warn(`Recovered ${Number(domainRecovered)} stale domain_event claim(s)`);
     if (Number(transferRecovered) > 0)
       this.logger.warn(`Recovered ${Number(transferRecovered)} stale transfer_outbox claim(s)`);
     if (Number(reversalRecovered) > 0)

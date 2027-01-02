@@ -30,7 +30,7 @@ const FORBIDDEN_WRITES = [
   'PATCH artworks/{artwork}/rights', 'GET artworks/{artwork}', 'GET evidence', 'GET api-clients', 'GET domain-events',
   'POST art-lots', 'POST consignments', 'POST auction-items/1/ship', 'POST auction-items/1/confirm-delivery',
   'POST sell-now-offers/1/confirm-delivery', 'POST sell-now-offers/1/close',
-  'POST admin/settlement-lines/1/disburse', 'POST ops/transfer-outbox/1/retry',
+  'POST admin/settlement-lines/1/disburse', 'POST ops/transfer-outbox/1/retry', 'POST ops/domain-events/1/retry',
 ];
 const failures = [];
 const unavailable = [];
@@ -130,6 +130,19 @@ try {
   check(draft.status === 200, `the owner opens the draft: ${draft.status}`);
   const auctions = await (await call('GET', '/api/v1/auctions')).text();
   check(/"id":\d+/.test(auctions), 'ids are JSON numbers');
+
+  // Socket.io without its client: connect to /bids and follow a lot, as the page of a live auction does.
+  const answer = await new Promise((done) => {
+    const socket = new WebSocket(`${BASE.replace('http', 'ws')}/socket.io/?EIO=4&transport=websocket`);
+    const timer = setTimeout(() => done('no answer'), 5000);
+    socket.onmessage = ({ data }) => {
+      if (data.startsWith('0')) socket.send('40/bids,');
+      else if (data.startsWith('40/bids,')) socket.send('42/bids,["subscribe-lot",{"lotId":1}]');
+      else if (data.startsWith('42/bids,')) { clearTimeout(timer); socket.close(); done(data); }
+    };
+    socket.onerror = () => done('refused');
+  });
+  check(answer === '42/bids,["subscribed",{"lotId":1}]', `a live auction answers: ${answer}`);
 
   // ArtMetro clients use the Laravel address, and museum viewers run on other sites.
   const label = await call('GET', '/api/artifacts/unknown');

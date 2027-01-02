@@ -48,10 +48,11 @@ Never run Laravel and NestJS consumers for the same job type against the same pr
 | Domain-event dispatch | `DispatchDomainEventsCommand` | `dispatch-domain-events` cron (lease claims) | One consumer per environment |
 | Transfer outbox | Laravel job | `dispatch-transfer-outbox` cron | Switch only with settlement/payout |
 | Transfer reversals | `DispatchStripeReversal` job | `dispatch-transfer-reversals` cron | Switch with refunds/settlement; never both consumers on one DB |
-| Stale-claim recovery | — | `recover-stale-claims` cron | NestJS-only; leases are the multi-instance guard |
+| Stale-claim recovery | — | `recover-stale-claims` and `recover-domain-events` crons | NestJS-only; leases are the multi-instance guard. A transfer that Laravel left unfinished is reported, not repeated |
+| Alerts and nightly reconciliation | `arteuction:check-operational-alerts`, `reconciliation:nightly` | `check-operational-alerts`, `nightly-reconciliation` crons | Both may run: they only read and add a reconciliation row per night |
 | Stripe webhooks | `/stripe/webhook` (primary) | `/api/v1/stripe/webhook` | Shadow mode: Stripe delivers to both, only Laravel writes, ≥30 clean days before switching (`PRODUCTION_CUTOVER_PLAN.md`) |
 
-NestJS crons register at app start. A NestJS instance pointed at a shared DB while Laravel still owns those domains **would run its crons and write**. Start every such instance with `SCHEDULER_ENABLED=false` (supported since 2026-11-11; default is enabled, so the safe value must be set explicitly). Finer per-domain flags do not exist yet — the switch is all-or-nothing for the six crons.
+NestJS crons register at app start. A NestJS instance pointed at a shared DB while Laravel still owns those domains **would run its crons and write**. Start every such instance with `SCHEDULER_ENABLED=false` (supported since 2026-11-11; default is enabled, so the safe value must be set explicitly). Finer per-domain flags do not exist yet — the switch is all-or-nothing for all crons.
 
 ## 6. Rollback
 
