@@ -4,7 +4,7 @@
   ConflictException,
   ForbiddenException,
   BadRequestException,
-  NotFoundException, UnprocessableEntityException,
+  Logger, NotFoundException, ServiceUnavailableException, UnprocessableEntityException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
@@ -18,6 +18,10 @@ import { isErased } from './erased-user';
 const ACCESS_TOKEN_TTL  = 15 * 60;         // 15 minutes
 const REFRESH_TOKEN_TTL = 30 * 24 * 3600;  // 30 days
 const USED_TOKEN_SECONDS = 20;             // how long a used refresh token still works
+
+/** Its own key, so that a link from an e-mail can never be used as an access token. */
+const verificationSecret = () =>
+  crypto.createHmac('sha256', process.env.JWT_SECRET ?? 'change-me-in-production').update('verify-email').digest('hex');
 
 /** MariaDB ends one of two deadlocked transactions with error 1213 and expects a retry. */
 async function retryOnDeadlock<T>(run: () => Promise<T>, attempts = 3): Promise<T> {
@@ -41,8 +45,13 @@ function normalizeBcryptHash(hash: string): string {
   return hash.startsWith('$2y$') ? '$2b$' + hash.slice(4) : hash;
 }
 
+/** Stored with the prefix of PHP: both applications read this table, and Laravel refuses `$2b$`. */
+const hashPassword = async (password: string): Promise<string> => '$2y$' + (await bcrypt.hash(password, 12)).slice(4);
+
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
@@ -180,77 +189,63 @@ export class AuthService {
     password: string,
   ): Promise<AuthenticatedUser> {
     if (isErased(email)) throw new UnprocessableEntityException('This e-mail address cannot be used.');
-    const existing = await this.prisma.user.findUnique({ where: { email } });
-    if (existing) {
-      throw new ConflictException('Email already registered');
-    }
+    if (await this.prisma.user.findUnique({ where: { email }, select: { id: true } })) throw new ConflictException('Email already registered');
 
-    const hash = await bcrypt.hash(password, 12);
-
-    await this.prisma.$executeRaw`
-      INSERT INTO users (name, email, password, role, created_at, updated_at)
-      VALUES (${name}, ${email}, ${hash}, 'buyer', UTC_TIMESTAMP(), UTC_TIMESTAMP())
-    `;
-
-    const user = await this.prisma.user.findUnique({
-      where: { email },
-      select: { id: true, email: true, role: true, email_verified_at: true },
+    const now = new Date();
+    const user = await this.prisma.user.create({
+      data: { name, email, password: await hashPassword(password), role: 'buyer', created_at: now, updated_at: now },
+      select: { id: true, email: true, role: true },
+    }).catch((error: { code?: string }) => {
+      throw error.code === 'P2002' ? new ConflictException('Email already registered') : error; // two requests at once
     });
 
-    return {
-      id: Number(user!.id),
-      email: user!.email,
-      role: user!.role as UserRole,
-      emailVerifiedAt: user!.email_verified_at,
-    };
+    // The account works without the message, and the user can ask for it again.
+    if (this.email.enabled) {
+      void this.email.sendEmailVerification(email, this.verificationToken(user.id, email))
+        .catch((error: Error) => this.logger.warn(`Confirmation e-mail of user ${user.id} failed: ${error.message}`));
+    }
+
+    return { id: Number(user.id), email: user.email, role: user.role as UserRole, emailVerifiedAt: null };
   }
 
   // ── Email verification ────────────────────────────────────────────────────────
 
-  async sendVerificationEmail(userId: number): Promise<{ token: string }> {
+  /** The code goes only to the mailbox. In the answer it would let anybody confirm any address. */
+  async sendVerificationEmail(userId: number): Promise<{ sent: true }> {
     const user = await this.prisma.user.findUnique({
       where: { id: BigInt(userId) },
       select: { id: true, email: true, email_verified_at: true },
     });
     if (!user) throw new NotFoundException('User not found');
     if (user.email_verified_at) throw new BadRequestException('Email already verified');
+    if (!this.email.enabled) throw new ServiceUnavailableException('E-mail cannot be sent right now.');
 
-    const token = crypto.randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24h
-
-    await this.prisma.$executeRaw`
-      INSERT INTO email_verification_tokens (user_id, token, expires_at, created_at)
-      VALUES (${userId}, ${token}, ${expiresAt}, UTC_TIMESTAMP())
-      ON DUPLICATE KEY UPDATE token = ${token}, expires_at = ${expiresAt}, created_at = UTC_TIMESTAMP()
-    `;
-
-    // Fire-and-forget: email delivery failure must not block the response
-    void Promise.resolve(this.email.sendEmailVerification(user.email, token)).catch(() => void 0);
-
-    return { token };
+    try {
+      await this.email.sendEmailVerification(user.email, this.verificationToken(user.id, user.email));
+    } catch (error) {
+      this.logger.warn(`Confirmation e-mail of user ${user.id} failed: ${(error as Error).message}`);
+      throw new ServiceUnavailableException('The e-mail could not be sent. Please try again later.');
+    }
+    return { sent: true };
   }
 
-  async verifyEmail(token: string): Promise<{ verified: boolean }> {
-    const rows = await this.prisma.$queryRaw<Array<{ user_id: number; expires_at: Date }>>`
-      SELECT user_id, expires_at
-      FROM email_verification_tokens
-      WHERE token = ${token}
-      LIMIT 1
-    `;
+  async verifyEmail(token: string): Promise<{ verified: true }> {
+    let claim: { sub: number; email: string };
+    try {
+      claim = this.jwt.verify(token, { secret: verificationSecret() });
+    } catch {
+      throw new BadRequestException('Invalid or expired verification link');
+    }
+    // A link to an address that the account no longer has confirms nothing.
+    const user = await this.prisma.user.findFirst({ where: { id: BigInt(claim.sub), email: claim.email }, select: { id: true, email_verified_at: true } });
+    if (!user) throw new BadRequestException('Invalid or expired verification link');
+    if (!user.email_verified_at) await this.prisma.user.update({ where: { id: user.id }, data: { email_verified_at: new Date() } });
+    return { verified: true }; // also when the link is opened twice
+  }
 
-    const row = rows[0];
-    if (!row) throw new BadRequestException('Invalid or expired verification token');
-    if (new Date() > row.expires_at) throw new BadRequestException('Verification token has expired');
-
-    await this.prisma.$executeRaw`
-      UPDATE users SET email_verified_at = UTC_TIMESTAMP(), updated_at = UTC_TIMESTAMP()
-      WHERE id = ${row.user_id}
-    `;
-    await this.prisma.$executeRaw`
-      DELETE FROM email_verification_tokens WHERE user_id = ${row.user_id}
-    `;
-
-    return { verified: true };
+  /** Signed and short-lived, so nothing has to be stored. */
+  private verificationToken(id: bigint, email: string): string {
+    return this.jwt.sign({ sub: Number(id), email }, { secret: verificationSecret(), expiresIn: '24h' });
   }
 
   // ── Auth audit log ────────────────────────────────────────────────────────────

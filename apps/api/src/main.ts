@@ -6,6 +6,7 @@ import {
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import { configureApp, laravelUrl } from './configure-app';
+import { trustProxy } from './common/rate-limit';
 import { assertProductionConfig } from './config-validation.service';
 
 async function bootstrap() {
@@ -15,7 +16,7 @@ async function bootstrap() {
 
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule,
-    new FastifyAdapter({ logger: true, rewriteUrl: (req: { url?: string }) => laravelUrl(req.url ?? '/') }),
+    new FastifyAdapter({ logger: true, trustProxy: trustProxy(), rewriteUrl: (req: { url?: string }) => laravelUrl(req.url ?? '/') }),
   );
 
   app.enableShutdownHooks();

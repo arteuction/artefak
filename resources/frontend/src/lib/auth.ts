@@ -7,6 +7,8 @@ export type AuthUser = {
     name: string;
     email: string;
     role: 'buyer' | 'artist' | 'admin' | 'operator' | 'curator' | null;
+    /** Null until the user opens the link in the confirmation e-mail. */
+    email_verified_at?: string | null;
 };
 
 /** The signed-in user, or null. Guests need no request. Null while `hasSession()` means: ask again later. */
@@ -22,6 +24,12 @@ export async function getAuthUser(): Promise<AuthUser | null> {
 
 export async function login(email: string, password: string): Promise<void> {
     const { data } = await axios.post<{ access_token: string }>(`${API_BASE}/auth/login`, { email, password }, { withCredentials: true });
+    setAccessToken(data.access_token);
+}
+
+/** Creates a buyer account and signs in. */
+export async function register(name: string, email: string, password: string): Promise<void> {
+    const { data } = await axios.post<{ access_token: string }>(`${API_BASE}/auth/register`, { name, email, password }, { withCredentials: true });
     setAccessToken(data.access_token);
 }
 

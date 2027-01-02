@@ -1,0 +1,107 @@
+/** A new account: the form, the link in the e-mail, and the reminder until it is opened. */
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { AxiosError, type AxiosResponse } from 'axios';
+import type { ReactNode } from 'react';
+import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuthContext } from '@/context/AuthContext';
+import type { AuthUser } from '@/lib/auth';
+import Layout from '@/components/Layout';
+import RegisterPage from './RegisterPage';
+import VerifyEmailPage from './VerifyEmailPage';
+
+const { post, register, navigate } = vi.hoisted(() => ({ post: vi.fn(), register: vi.fn(), navigate: vi.fn() }));
+vi.mock('@/lib/api', () => ({ api: { post } }));
+vi.mock('@/lib/auth', () => ({ register, logout: vi.fn() }));
+vi.mock('react-router-dom', async (original) => ({ ...(await original<typeof import('react-router-dom')>()), useNavigate: () => navigate }));
+
+const refresh = vi.fn(async () => {});
+const show = (page: ReactNode, { user = null as AuthUser | null, url = '/' } = {}) => render(
+    <QueryClientProvider client={new QueryClient()}>
+        <AuthContext.Provider value={{ user, loading: false, refresh }}>
+            <MemoryRouter initialEntries={[url]}>{page}</MemoryRouter>
+        </AuthContext.Provider>
+    </QueryClientProvider>,
+);
+const refused = (status: number, message: string) => new AxiosError('x', undefined, undefined, null, { status, data: { message } } as AxiosResponse);
+const ana = (email_verified_at: string | null): AuthUser => ({ id: 1, name: 'Ana', email: 'ana@test.com', role: 'buyer', email_verified_at });
+
+beforeEach(() => vi.clearAllMocks());
+
+describe('RegisterPage', () => {
+    const submit = () => {
+        show(<RegisterPage />);
+        fireEvent.change(screen.getByLabelText(/^name/i), { target: { value: 'Ana' } });
+        fireEvent.change(screen.getByLabelText(/^email/i), { target: { value: 'ana@test.com' } });
+        fireEvent.change(screen.getByLabelText(/^password/i), { target: { value: 'password123' } });
+        fireEvent.click(screen.getByRole('button', { name: /create account/i }));
+    };
+
+    it('creates the account and continues signed in', async () => {
+        register.mockResolvedValue(undefined);
+        submit();
+        await waitFor(() => expect(navigate).toHaveBeenCalledWith('/'));
+        expect(register).toHaveBeenCalledWith('Ana', 'ana@test.com', 'password123');
+        expect(refresh).toHaveBeenCalled();
+    });
+
+    it('says why the account was refused', async () => {
+        register.mockRejectedValue(refused(409, 'Email already registered'));
+        submit();
+        expect(await screen.findByRole('alert')).toHaveTextContent('Email already registered');
+        expect(navigate).not.toHaveBeenCalled();
+    });
+});
+
+describe('VerifyEmailPage', () => {
+    it('confirms the address from the link and reads the user again', async () => {
+        post.mockResolvedValue({ data: { verified: true } });
+        show(<VerifyEmailPage />, { url: '/verify-email?token=abc' });
+        expect(await screen.findByText(/your address is confirmed/i)).toBeInTheDocument();
+        expect(post).toHaveBeenCalledWith('/auth/verify-email', { token: 'abc' });
+        expect(refresh).toHaveBeenCalled();
+    });
+
+    it('says when the link is too old', async () => {
+        post.mockRejectedValue(refused(400, 'Invalid or expired verification link'));
+        show(<VerifyEmailPage />, { url: '/verify-email?token=old' });
+        expect(await screen.findByRole('alert')).toHaveTextContent('Invalid or expired verification link');
+    });
+
+    it('does not blame the link when the server is away', async () => {
+        post.mockRejectedValue(refused(502, ''));
+        show(<VerifyEmailPage />, { url: '/verify-email?token=good' });
+        expect(await screen.findByRole('alert')).toHaveTextContent('could not be confirmed right now');
+        expect(screen.getByRole('alert')).not.toHaveTextContent('ask for a new one');
+    });
+
+    it('asks nothing without a code', () => {
+        show(<VerifyEmailPage />, { url: '/verify-email' });
+        expect(screen.getByRole('alert')).toBeInTheDocument();
+        expect(post).not.toHaveBeenCalled();
+    });
+});
+
+describe('the reminder', () => {
+    it('sends a new link, and says so only when it was sent', async () => {
+        post.mockRejectedValueOnce(refused(503, 'E-mail cannot be sent right now.')).mockResolvedValueOnce({ data: { sent: true } });
+        show(<Layout />, { user: ana(null) });
+        fireEvent.click(screen.getByRole('button', { name: /send a new link/i }));
+        expect(await screen.findByText('E-mail cannot be sent right now.')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /send a new link/i }));
+        expect(await screen.findByText(/we sent a new link to ana@test.com/i)).toBeInTheDocument();
+    });
+
+    it('reads the user again when the address was confirmed in another tab', async () => {
+        post.mockRejectedValueOnce(refused(400, 'Email already verified'));
+        show(<Layout />, { user: ana(null) });
+        fireEvent.click(screen.getByRole('button', { name: /send a new link/i }));
+        await waitFor(() => expect(refresh).toHaveBeenCalled());
+    });
+
+    it('is not shown once the address is confirmed', () => {
+        show(<Layout />, { user: ana('2026-12-30T00:00:00Z') });
+        expect(screen.queryByText(/please confirm your address/i)).not.toBeInTheDocument();
+    });
+});

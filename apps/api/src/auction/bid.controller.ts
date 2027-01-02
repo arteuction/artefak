@@ -1,3 +1,4 @@
+import { PerMinute } from '../common/rate-limit';
 import {
   Controller,
   Post,
@@ -31,6 +32,7 @@ export class BidController {
    * Mirrors Laravel PlaceBid action — requires authenticated buyer.
    */
   @Post()
+  @PerMinute(30)
   @HttpCode(HttpStatus.CREATED)
   @UseGuards(JwtAuthGuard)
   async store(

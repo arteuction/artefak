@@ -316,6 +316,17 @@ Tried in a real browser against a local API and MariaDB, with test users: browsi
 Not done yet:
 
 - **A bid** still ends with an error, because the page does not collect a card.
-- **There is no registration page**, although the sign-in page links to it. The API can register.
+- **A forgotten password cannot be changed**, as in Laravel. Neither application has a reset.
 - **Nothing was uploaded.** The upload is tested with a fake bucket.
 - **The website is not deployed anywhere.** `deploy/Caddyfile` serves neither this build nor the NestJS routes `/api/v1` and `/socket.io`.
+
+### Accounts
+
+Registration has a page now, and a new user gets an e-mail with a link that confirms the address. An unconfirmed address blocks nothing, as in Laravel. The website shows a reminder that can send a new link. Tried with a local mail catcher and a real browser, not with a real mail provider.
+
+Two routes in NestJS did not do what they said:
+
+- Asking for a confirmation link used a table that no migration creates, so it failed. It would also have returned the code in its answer, which confirms any address. The link is now signed, works for 24 hours and goes only to the mailbox.
+- Sign-in was meant to allow 10 attempts per minute, but the setting had no effect and only the general limit of 120 applied. The limits of Laravel now apply: 10 for sign-in, registration and checkout, 30 for bids and scans, 60 for visits.
+
+`TRUST_PROXY` names the proxies that may report the address of a visitor. The default is a proxy on the same machine. With a proxy elsewhere it must be set, or all visitors share one limit.

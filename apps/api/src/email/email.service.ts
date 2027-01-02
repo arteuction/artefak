@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import nodemailer, { Transporter } from 'nodemailer';
+import { appUrl } from '../common/public-urls';
 
 export interface SendEmailParams {
   to: string | string[];
@@ -7,6 +8,9 @@ export interface SendEmailParams {
   html: string;
   text?: string;
 }
+
+/** Names and titles are typed by users. In a message they must stay text. */
+const escapeHtml = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 @Injectable()
 export class EmailService {
@@ -52,21 +56,12 @@ export class EmailService {
     });
   }
 
-  async sendRegistrationConfirmation(to: string, name: string): Promise<void> {
-    await this.send({
-      to,
-      subject: 'Welcome to ARTeuCtion — confirm your email',
-      html: `<h2>Welcome, ${name}!</h2><p>Thank you for registering with ARTeuCtion. Your account is now active.</p>`,
-      text: `Welcome, ${name}! Thank you for registering with ARTeuCtion.`,
-    });
-  }
-
   async sendOutbidNotification(to: string, artworkTitle: string, newBidCents: number, currency: string): Promise<void> {
     const amount = (newBidCents / 100).toFixed(2);
     await this.send({
       to,
       subject: `You've been outbid on "${artworkTitle}"`,
-      html: `<p>Someone placed a higher bid of <strong>${currency} ${amount}</strong> on <em>${artworkTitle}</em>.</p><p>Visit ARTeuCtion to place a new bid.</p>`,
+      html: `<p>Someone placed a higher bid of <strong>${currency} ${amount}</strong> on <em>${escapeHtml(artworkTitle)}</em>.</p><p>Visit ARTeuCtion to place a new bid.</p>`,
       text: `You've been outbid on "${artworkTitle}". New highest bid: ${currency} ${amount}.`,
     });
   }
@@ -76,7 +71,7 @@ export class EmailService {
     await this.send({
       to,
       subject: `Payment confirmed for "${artworkTitle}"`,
-      html: `<p>Your payment of <strong>${currency} ${amount}</strong> for <em>${artworkTitle}</em> has been confirmed.</p>`,
+      html: `<p>Your payment of <strong>${currency} ${amount}</strong> for <em>${escapeHtml(artworkTitle)}</em> has been confirmed.</p>`,
       text: `Payment of ${currency} ${amount} confirmed for "${artworkTitle}".`,
     });
   }
@@ -85,19 +80,19 @@ export class EmailService {
     await this.send({
       to,
       subject: `Your book is ready: "${bookTitle}"`,
-      html: `<p>You can now access <em>${bookTitle}</em> in your ARTeuCtion library.</p>`,
+      html: `<p>You can now access <em>${escapeHtml(bookTitle)}</em> in your ARTeuCtion library.</p>`,
       text: `"${bookTitle}" is now available in your library.`,
     });
   }
 
+  /** Anybody can register with the address of somebody else, so the message carries no text of theirs, also not the name. */
   async sendEmailVerification(to: string, token: string): Promise<void> {
-    const appUrl = process.env.APP_URL ?? 'https://arteuction.com';
-    const link = `${appUrl}/verify-email?token=${token}`;
+    const link = `${appUrl()}/verify-email?token=${token}`;
     await this.send({
       to,
-      subject: 'Verify your ARTeuCtion email address',
-      html: `<p>Please verify your email address by clicking the link below:</p><p><a href="${link}">Verify email</a></p><p>This link expires in 24 hours.</p>`,
-      text: `Verify your email: ${link} (expires in 24 hours)`,
+      subject: 'Confirm your ARTeuCtion e-mail address',
+      html: `<p>Hello,</p><p>Please confirm that this address is yours:</p><p><a href="${link}">Confirm the address</a></p><p>The link works for 24 hours. If you have no ARTeuCtion account, ignore this message.</p>`,
+      text: `Hello,\n\nPlease confirm that this address is yours: ${link}\n\nThe link works for 24 hours. If you have no ARTeuCtion account, ignore this message.`,
     });
   }
 }

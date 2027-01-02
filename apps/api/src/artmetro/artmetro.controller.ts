@@ -1,4 +1,5 @@
 /** Laravel serves these outside /api/v1, as /api/artifacts/… and /api/routes/…. `laravelUrl` in configure-app.ts maps those here. */
+import { PerMinute } from '../common/rate-limit';
 import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../auth/auth.types';
@@ -17,7 +18,7 @@ export class ArtmetroController {
   @Get('artifacts/:qrToken') @ApiOperation({ summary: 'Get artifact info by QR token' })
   artifact(@Param('qrToken') qrToken: string) { return this.artmetro.artifact(qrToken); }
 
-  @Post('artifacts/:qrToken/scans') @HttpCode(201) @UseGuards(OptionalJwtAuthGuard) @ApiOperation({ summary: 'Record QR scan' })
+  @Post('artifacts/:qrToken/scans') @PerMinute(30) @HttpCode(201) @UseGuards(OptionalJwtAuthGuard) @ApiOperation({ summary: 'Record QR scan' })
   scan(@Param('qrToken') qrToken: string, @CurrentUser() user: AuthenticatedUser | null, @Req() req: { ip?: string; headers: Record<string, string | undefined> }, @Body() body?: Json) {
     return this.artmetro.recordScan(qrToken, {
       userId: user?.id ?? null, ip: req.ip, userAgent: req.headers['user-agent'], referrer: req.headers['referer'],
@@ -25,7 +26,7 @@ export class ArtmetroController {
     }, body);
   }
 
-  @Post('artifacts/:artifact/visit') @HttpCode(202) @UseGuards(OptionalJwtAuthGuard) @ApiOperation({ summary: 'Record artifact visit' })
+  @Post('artifacts/:artifact/visit') @PerMinute(60) @HttpCode(202) @UseGuards(OptionalJwtAuthGuard) @ApiOperation({ summary: 'Record artifact visit' })
   visit(@Param('artifact', ParseIntPipe) id: number, @CurrentUser() user: AuthenticatedUser | null, @Body() body?: Json) {
     return this.artmetro.recordVisit(id, user?.id ?? null, body);
   }

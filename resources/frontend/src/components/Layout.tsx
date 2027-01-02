@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/context/AuthContext';
 import { Spinner } from '@/components/ui';
+import ConfirmEmailNotice from '@/components/ConfirmEmailNotice';
 import { logout } from '@/lib/auth';
 
 export default function Layout() {
@@ -84,6 +85,8 @@ export default function Layout() {
                     </div>
                 </div>
             </header>
+
+            {user?.email_verified_at === null && <ConfirmEmailNotice email={user.email} />}
 
             {failed && (
                 <p role="alert" className="px-6 py-2 text-center text-sm text-red-600">

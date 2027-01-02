@@ -1,3 +1,4 @@
+import { PerMinute } from '../common/rate-limit';
 import {
   Controller, Get, Post, Param, Query, Body,
   UseGuards, ParseIntPipe, DefaultValuePipe, HttpCode, NotImplementedException,
@@ -82,6 +83,7 @@ export class SellNowController {
   }
 
   @Post('sell-now-offers/:id/checkout-session')
+  @PerMinute(10)
   @HttpCode(200)
   @ApiOperation({ summary: 'Create Stripe checkout session for sell-now offer' })
   checkoutSession(

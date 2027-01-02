@@ -15,6 +15,7 @@ import { JwtAuthGuard } from './jwt-auth.guard';
 import { JwtRefreshGuard } from './jwt-refresh.guard';
 import { CurrentUser } from './current-user.decorator';
 import { AuthenticatedUser } from './auth.types';
+import { PerMinute } from '../common/rate-limit';
 
 const REFRESH_COOKIE_OPTIONS = {
   httpOnly: true,
@@ -24,27 +25,36 @@ const REFRESH_COOKIE_OPTIONS = {
   path: '/api/v1/auth',
 };
 
+/** One plain address. A comma, colon or bracket would make a mail program read a list or another address. */
+const PART = '[^\\s@<>"(),:;[\\]\\\\]+';
+const ADDRESS = new RegExp(`^${PART}@${PART}\\.${PART}$`);
+
+/** Name, e-mail address and password of a new account, checked as in Laravel. */
+function registration(body: Record<string, unknown> | undefined): [name: string, email: string, password: string] {
+  const { name, email, password } = body ?? {};
+  if (typeof name !== 'string' || typeof email !== 'string' || typeof password !== 'string' || !name.trim() || !email.trim() || !password) {
+    throw new BadRequestException('name, email and password are required');
+  }
+  if (name.trim().length > 255) throw new BadRequestException('name must be at most 255 characters');
+  if (email.trim().length > 255 || !ADDRESS.test(email.trim())) throw new BadRequestException('email must be an e-mail address');
+  if (password.length < 8) throw new BadRequestException('password must be at least 8 characters');
+  return [name.trim(), email.trim(), password];
+}
+
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   // â”€â”€ POST /api/v1/auth/register â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   @Post('register')
+  @PerMinute(10)
   @HttpCode(HttpStatus.CREATED)
   async register(
-    @Body() body: { name?: string; email?: string; password?: string },
+    @Body() body: Record<string, unknown>,
     @Res({ passthrough: true }) res: Response,
     @Req() req: Request,
   ) {
-    const { name, email, password } = body;
-    if (!name || !email || !password) {
-      throw new BadRequestException('name, email and password are required');
-    }
-    if (password.length < 8) {
-      throw new BadRequestException('password must be at least 8 characters');
-    }
-
-    const user = await this.authService.register(name, email, password);
+    const user = await this.authService.register(...registration(body));
     const { accessToken, refreshToken } = await this.authService.issueTokenPair(user);
 
     await this.authService.logAuthEvent(user.id, 'register', req.ip);
@@ -59,6 +69,7 @@ export class AuthController {
 
   // â”€â”€ POST /api/v1/auth/login â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   @Post('login')
+  @PerMinute(10)
   @HttpCode(HttpStatus.OK)
   async login(
     @Body() body: { email?: string; password?: string },
@@ -66,7 +77,7 @@ export class AuthController {
     @Req() req: Request,
   ) {
     const { email, password } = body;
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email || !password) {
       throw new BadRequestException('email and password are required');
     }
 
@@ -133,6 +144,7 @@ export class AuthController {
 
   // ── POST /api/v1/auth/send-verification-email ─────────────────────────────
   @Post('send-verification-email')
+  @PerMinute(3)
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard)
   async sendVerificationEmail(@CurrentUser() user: AuthenticatedUser) {
@@ -142,8 +154,8 @@ export class AuthController {
   // ── POST /api/v1/auth/verify-email ────────────────────────────────────────
   @Post('verify-email')
   @HttpCode(HttpStatus.OK)
-  async verifyEmail(@Body() body: { token?: string }) {
-    if (!body.token) throw new BadRequestException('token is required');
+  async verifyEmail(@Body() body: { token?: unknown }) {
+    if (typeof body?.token !== 'string' || !body.token) throw new BadRequestException('token is required');
     return this.authService.verifyEmail(body.token);
   }
 }

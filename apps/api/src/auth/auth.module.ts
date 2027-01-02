@@ -1,7 +1,6 @@
 ﻿import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
-import { ThrottlerModule } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { AuthorizationService } from './authorization.service';
@@ -17,14 +16,6 @@ import { EmailService } from '../email/email.service';
       secret: process.env.JWT_SECRET ?? 'change-me-in-production',
       signOptions: { expiresIn: '15m' },
     }),
-    ThrottlerModule.forRoot([
-      {
-        // login/register: max 10 requests per minute per IP
-        name: 'auth',
-        ttl: 60_000,
-        limit: 10,
-      },
-    ]),
   ],
   controllers: [AuthController],
   providers: [

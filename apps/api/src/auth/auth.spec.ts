@@ -405,9 +405,9 @@ describeWithDb('Authentication & Authorization — Phase 0.3A', () => {
     const [row] = await prisma.$queryRaw<[{ password: string }]>`
       SELECT password FROM users WHERE email = ${email} LIMIT 1
     `;
-    expect(row.password.startsWith('$2b$')).toBe(true);
-    const valid = await bcrypt.compare(PASSWORD, row.password);
-    expect(valid).toBe(true);
+    // Laravel reads the same table and refuses any other prefix.
+    expect(row.password).toMatch(/^\$2y\$12\$/);
+    expect(await authService.validateCredentials(email, PASSWORD)).toMatchObject({ id: newUser.id });
 
     // Cleanup
     await prisma.$executeRaw`DELETE FROM users WHERE email = ${email}`;
